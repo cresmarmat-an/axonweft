@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { getThemePreset } from '../../lib/appearance';
+import { resolveActiveModelSelection } from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { QuotaWindow } from '../../types/domain';
@@ -116,10 +117,12 @@ export function StatusBar() {
     };
   }, [usageOpen]);
 
-  const activeProviderId = config?.defaultProvider ?? 'claude';
-  const activeModel = config?.defaultModel ?? 'claude-sonnet-5-5';
-  const activeProvider = providers.find((p) => p.id === activeProviderId);
-  const ready = Boolean(activeProvider?.installed && activeProvider?.authenticated);
+  const resolvedSelection = resolveActiveModelSelection(providers, config);
+  const activeProviderId = resolvedSelection.providerId;
+  const activeModel = resolvedSelection.model;
+  const activeProvider =
+    resolvedSelection.provider ?? providers.find((p) => p.id === activeProviderId);
+  const ready = resolvedSelection.connected;
   const shortSpec = (spec?.hash ?? 'none').replace('sha256:', '');
   const runningTasks = tasks.filter((t) => t.status === 'running').length;
   const gitChangedCount = gitStatus?.changes.length ?? 0;
@@ -363,10 +366,10 @@ export function StatusBar() {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  title={activeModel}
+                  title={activeModel || 'No CLI connected'}
                   className="font-mono text-[11px] text-[var(--muted-foreground)] truncate max-w-[116px]"
                 >
-                  {activeModel}
+                  {activeModel || 'No CLI connected'}
                 </span>
                 <button
                   type="button"

@@ -24,11 +24,15 @@ import {
   MAX_NODE_PORTS,
   portSemanticColor,
 } from '../../lib/nodePorts';
+import {
+  getConnectedProviders,
+  resolveActiveModelSelection,
+} from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { FlowNode, NodeRunState } from '../../types/domain';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
-import { nodeAccentColor, NodeTypeIcon, ProviderIcon } from '../ui/ProviderIcon';
+import { NodeTypeIcon, ProviderIcon } from '../ui/ProviderIcon';
 
 export type LogicNodeData = {
   node: FlowNode;
@@ -108,7 +112,15 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   ]);
 
   const badge = RUN_BADGE[node.runState];
-  const accent = node.accentColor || nodeAccentColor(node.type);
+  const headerTint =
+    node.accentColor ||
+    (node.type === 'decision'
+      ? 'var(--warning)'
+      : node.type === 'error'
+        ? 'var(--error)'
+        : node.type === 'constraint'
+          ? 'var(--success)'
+          : null);
 
   const startEdit = (field: 'title' | 'tag' | 'contract') => {
     setEditingPort(null);
@@ -164,30 +176,31 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     }));
   };
 
+  const connectedProviders = getConnectedProviders(providers);
+  const resolvedDefault = resolveActiveModelSelection(providers, config);
+
   const modelSections: PopoverSection[] = [
     {
       items: [
         {
           id: 'inherit',
-          label: `Inherit Default (${config?.defaultModel ?? 'auto'})`,
+          label: `Inherit Default (${resolvedDefault.model || 'Connect CLI'})`,
           active: !node.provider && !node.model,
           onSelect: () => setNodeRoute(null, null),
         },
       ],
     },
-    ...providers
-      .filter((p) => p.enabled)
-      .map((p) => ({
-        title: `${p.name} (${p.models.length})`,
-        items: p.models.map((m) => ({
-          id: `${p.id}:${m}`,
-          label: m,
-          icon: <ProviderIcon providerId={p.id} size={12} />,
-          statusDot: (p.installed && p.authenticated ? 'ready' : 'warn') as 'ready' | 'warn',
-          active: node.provider === p.id && node.model === m,
-          onSelect: () => setNodeRoute(p.id, m),
-        })),
+    ...connectedProviders.map((p) => ({
+      title: `${p.name} (${p.models.length})`,
+      items: p.models.map((m) => ({
+        id: `${p.id}:${m}`,
+        label: m,
+        icon: <ProviderIcon providerId={p.id} size={12} />,
+        statusDot: 'ready' as const,
+        active: node.provider === p.id && node.model === m,
+        onSelect: () => setNodeRoute(p.id, m),
       })),
+    })),
   ];
 
   const borderTone =
@@ -201,10 +214,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/35'
             : 'border-[var(--card-border)] hover:border-[var(--muted-foreground)]';
 
-  const activeProviderId = node.provider ?? config?.defaultProvider ?? 'claude';
+  const activeProviderId = node.provider ?? resolvedDefault.providerId;
   const activeModelLabel = node.model
     ? node.model
-    : `Inherit (${config?.defaultModel ?? 'default'})`;
+    : `Inherit (${resolvedDefault.model || 'Connect CLI'})`;
 
   const showPlugsSection = inputs.length > 0 || outputs.length > 0 || Boolean(selected);
 
@@ -261,14 +274,21 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         className={`relative rounded-xl bg-[var(--card)] border surface-elevated transition-shadow ${borderTone}`}
       >
         <div
-          style={{ backgroundColor: accent }}
-          className="pointer-events-none absolute inset-y-0 left-0 w-[3px] rounded-l-xl"
-        />
-
-        <div className="pl-3.5 pr-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">
+          style={{
+            borderTopLeftRadius: 'max(0px, calc(var(--radius-xl, 10px) - 1px))',
+            borderTopRightRadius: 'max(0px, calc(var(--radius-xl, 10px) - 1px))',
+            background: headerTint
+              ? `linear-gradient(180deg, color-mix(in srgb, ${headerTint} 26%, var(--card)) 0%, color-mix(in srgb, ${headerTint} 16%, var(--card)) 100%)`
+              : 'color-mix(in srgb, var(--foreground) 4%, var(--card))',
+            borderBottomColor: headerTint
+              ? `color-mix(in srgb, ${headerTint} 34%, var(--border))`
+              : 'var(--border)',
+          }}
+          className="px-3 py-2 border-b flex items-center justify-between gap-2"
+        >
           <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-semibold tracking-[-0.01em] text-[var(--foreground)]">
             <span className="shrink-0 flex items-center">
-              <NodeTypeIcon type={node.type} size={13} />
+              <NodeTypeIcon type={node.type} size={13} tint={headerTint} />
             </span>
             {editingField === 'title' ? (
               <input
@@ -324,10 +344,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                   startEdit('tag');
                 }}
                 title="Double-click to edit tag"
-                className={`font-mono text-[11px] cursor-text ${
+                className={`px-1.5 py-0.5 rounded bg-[var(--background)]/55 border border-[var(--border)]/70 font-mono text-[10px] leading-none cursor-text ${
                   node.tag
-                    ? 'text-[var(--muted-foreground)]'
-                    : 'text-[var(--muted-foreground)]/40'
+                    ? 'text-[var(--foreground)]/85'
+                    : 'text-[var(--muted-foreground)]/45'
                 }`}
               >
                 {node.tag || 'TAG'}
@@ -336,7 +356,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </div>
         </div>
 
-        <div className="pl-3.5 pr-3 py-2.5 min-h-[46px] text-xs text-[var(--muted-foreground)] leading-relaxed">
+        <div className="px-3 py-2.5 min-h-[46px] text-xs text-[var(--muted-foreground)] leading-relaxed">
           {editingField === 'contract' ? (
             <textarea
               autoFocus
@@ -618,10 +638,9 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           anchorRef={modelBtnRef}
           onClose={() => setModelPopOpen(false)}
           searchable
-          searchPlaceholder="Search or type any model ID..."
+          searchPlaceholder="Filter connected CLI models..."
           sections={modelSections}
           minWidth={252}
-          onSelectCustom={(customModel) => setNodeRoute(activeProviderId, customModel)}
         />
       </div>
     </div>

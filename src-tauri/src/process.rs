@@ -87,6 +87,7 @@ fn locate_binary_on_host(binary_name: &str) -> Option<PathBuf> {
     if let Some(home) = dirs::home_dir() {
         extra_dirs.push(home.join(".local").join("bin"));
         extra_dirs.push(home.join(".cargo").join("bin"));
+        extra_dirs.push(home.join(".gemini").join("bin"));
     }
     if let Some(config) = dirs::config_dir() {
         extra_dirs.push(config.join("npm"));

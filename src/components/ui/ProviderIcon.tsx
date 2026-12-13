@@ -86,20 +86,71 @@ export function ProviderIcon({ providerId, size = 14 }: ProviderIconProps) {
   return <Terminal size={size} strokeWidth={1.75} />;
 }
 
-export function NodeTypeIcon({ type, size = 14 }: { type: NodeType; size?: number }) {
+export function NodeTypeIcon({
+  type,
+  size = 14,
+  tint,
+}: {
+  type: NodeType;
+  size?: number;
+  tint?: string | null;
+}) {
+  const tintStyle = tint ? { color: tint } : undefined;
   switch (type) {
     case 'node':
-      return <Box size={size} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />;
+      return (
+        <Box
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--muted-foreground)]'}
+        />
+      );
     case 'trigger':
-      return <Play size={size} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />;
+      return (
+        <Play
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--muted-foreground)]'}
+        />
+      );
     case 'decision':
-      return <GitBranch size={size} strokeWidth={1.75} className="text-[var(--warning)]" />;
+      return (
+        <GitBranch
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--warning)]'}
+        />
+      );
     case 'action':
-      return <Zap size={size} strokeWidth={1.75} className="text-[var(--foreground)]" />;
+      return (
+        <Zap
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--foreground)]'}
+        />
+      );
     case 'error':
-      return <AlertTriangle size={size} strokeWidth={1.75} className="text-[var(--error)]" />;
+      return (
+        <AlertTriangle
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--error)]'}
+        />
+      );
     case 'constraint':
-      return <CheckCircle2 size={size} strokeWidth={1.75} className="text-[var(--success)]" />;
+      return (
+        <CheckCircle2
+          size={size}
+          strokeWidth={1.75}
+          style={tintStyle}
+          className={tint ? undefined : 'text-[var(--success)]'}
+        />
+      );
   }
 }
 

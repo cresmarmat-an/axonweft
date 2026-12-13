@@ -838,7 +838,11 @@ export function SettingsModal() {
                                   }`}
                                 />
                                 <span className="font-mono text-xs text-[var(--muted-foreground)]">
-                                  {p.models.length} models
+                                  {ready && p.models.length > 0
+                                    ? `${p.models.length} live models`
+                                    : ready
+                                      ? '0 models'
+                                      : 'Not connected'}
                                 </span>
                               </div>
                               <div className="text-xs text-[var(--muted-foreground)] truncate">
@@ -1014,11 +1018,19 @@ export function SettingsModal() {
                                 )}
 
                                 <div className="text-xs text-[var(--muted-foreground)]">
-                                  Available models:{' '}
-                                  <span className="font-mono text-[var(--foreground)]/85">
-                                    {p.models.slice(0, 6).join(', ')}
-                                    {p.models.length > 6 ? ` +${p.models.length - 6} more` : ''}
-                                  </span>
+                                  {p.models.length > 0 ? (
+                                    <>
+                                      Offered models:{' '}
+                                      <span className="font-mono text-[var(--foreground)]/85">
+                                        {p.models.slice(0, 6).join(', ')}
+                                        {p.models.length > 6 ? ` +${p.models.length - 6} more` : ''}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span>
+                                      Sign in and click Detect to load models offered by this CLI.
+                                    </span>
+                                  )}
                                 </div>
 
                                 {p.kind === 'custom_cli' && globalConfig && (

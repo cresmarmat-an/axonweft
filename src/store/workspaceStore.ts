@@ -10,6 +10,11 @@ import {
 import { computeTidyLayout, previewSpecClient } from '../lib/compiler';
 import { buildPortList, getNodeInputs, getNodeOutputs } from '../lib/nodePorts';
 import {
+  computeConfigModelReconciliation,
+  getConnectedProviders,
+  resolveActiveModelSelection,
+} from '../lib/providers';
+import {
   formatIpcError,
   pickExternalFilesDialog,
   pickFolderDialog,
@@ -683,6 +688,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     try {
       const providers = await tauriApi.detectProviders(get().rootPath);
       set({ providers, detectingProviders: false });
+      const patch = computeConfigModelReconciliation(providers, get().config);
+      if (patch) {
+        if (get().rootPath) {
+          await get().updateProjectConfig(patch);
+        } else if (get().config) {
+          set({ config: { ...get().config!, ...patch } });
+        }
+        void get().refreshQuotaUsage();
+      }
     } catch (err) {
       set({ detectingProviders: false });
       get().showToast(formatIpcError(err), 'error');
@@ -690,8 +704,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   refreshQuotaUsage: async () => {
-    const providerId = get().config?.defaultProvider ?? 'claude';
-    const model = get().config?.defaultModel ?? 'claude-sonnet-5-5';
+    const resolved = resolveActiveModelSelection(get().providers, get().config);
+    const providerId = resolved.providerId;
+    const model = resolved.model || (get().config?.defaultModel ?? '');
+    if (!providerId) {
+      set({ quotaUsage: null, loadingQuota: false });
+      return;
+    }
     set({ loadingQuota: true });
     try {
       const quota = await tauriApi.getProviderQuotaUsage(providerId, model);
@@ -2383,6 +2402,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       return;
     }
     if (!get().requireTrust(() => void get().sendChat(trimmed))) return;
+    if (getConnectedProviders(state.providers).length === 0) {
+      get().showToast(
+        'No connected CLI available. Connect and sign in to a CLI in Settings -> Providers.',
+        'error'
+      );
+      get().openSettings('providers');
+      return;
+    }
 
     const targetSessionId = state.activeChatSessionId;
     const activeSession =
@@ -2756,6 +2783,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const state = get();
     if (!state.rootPath || !state.graph) return;
     if (!planOnly && !get().requireTrust(() => void get().runFlow(planOnly, retryFromNodeId))) {
+      return;
+    }
+    if (getConnectedProviders(state.providers).length === 0) {
+      get().showToast(
+        'No connected CLI available. Connect and sign in to a CLI in Settings -> Providers.',
+        'error'
+      );
+      get().openSettings('providers');
       return;
     }
 

@@ -8,6 +8,10 @@ import {
   MAX_NODE_PORTS,
   portSemanticColor,
 } from '../../lib/nodePorts';
+import {
+  getConnectedProviders,
+  resolveActiveModelSelection,
+} from '../../lib/providers';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { ProviderIcon } from '../ui/ProviderIcon';
@@ -91,32 +95,32 @@ export function InspectorPanel() {
     setManualFileDraft('');
   };
 
-  const activeProviderId = node.provider ?? config?.defaultProvider ?? 'claude';
+  const connectedProviders = getConnectedProviders(providers);
+  const resolvedDefault = resolveActiveModelSelection(providers, config);
+  const activeProviderId = node.provider ?? resolvedDefault.providerId;
 
   const modelSections: PopoverSection[] = [
     {
       items: [
         {
           id: 'inherit',
-          label: `Inherit Default (${config?.defaultModel ?? 'auto'})`,
+          label: `Inherit Default (${resolvedDefault.model || 'Connect CLI'})`,
           active: !node.provider && !node.model,
           onSelect: () => updateField({ provider: null, model: null }),
         },
       ],
     },
-    ...providers
-      .filter((p) => p.enabled)
-      .map((p) => ({
-        title: `${p.name} (${p.models.length})`,
-        items: p.models.map((m) => ({
-          id: `${p.id}:${m}`,
-          label: m,
-          icon: <ProviderIcon providerId={p.id} size={12} />,
-          statusDot: (p.installed && p.authenticated ? 'ready' : 'warn') as 'ready' | 'warn',
-          active: node.provider === p.id && node.model === m,
-          onSelect: () => updateField({ provider: p.id, model: m }),
-        })),
+    ...connectedProviders.map((p) => ({
+      title: `${p.name} (${p.models.length})`,
+      items: p.models.map((m) => ({
+        id: `${p.id}:${m}`,
+        label: m,
+        icon: <ProviderIcon providerId={p.id} size={12} />,
+        statusDot: 'ready' as const,
+        active: node.provider === p.id && node.model === m,
+        onSelect: () => updateField({ provider: p.id, model: m }),
       })),
+    })),
   ];
 
   return (
@@ -308,7 +312,7 @@ export function InspectorPanel() {
       </div>
 
       <div className="space-y-1">
-        <label className="text-xs text-[var(--muted-foreground)]">Accent Stripe</label>
+        <label className="text-xs text-[var(--muted-foreground)]">Title Background</label>
         <div className="flex flex-wrap items-center gap-1.5">
           {ACCENT_SWATCHES.map((swatch) => {
             const active = (node.accentColor ?? null) === swatch.value;
@@ -351,7 +355,7 @@ export function InspectorPanel() {
             <span className="truncate font-mono">
               {node.model
                 ? `${node.provider ?? 'cli'} / ${node.model}`
-                : `Inherit (${config?.defaultModel ?? 'default'})`}
+                : `Inherit (${resolvedDefault.model || 'Connect CLI'})`}
             </span>
           </span>
           <ChevronDown size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
@@ -480,10 +484,9 @@ export function InspectorPanel() {
         anchorRef={modelRef}
         onClose={() => setModelOpen(false)}
         searchable
-        searchPlaceholder="Search or type any model ID..."
+        searchPlaceholder="Filter connected CLI models..."
         minWidth={252}
         sections={modelSections}
-        onSelectCustom={(customModel) => updateField({ provider: activeProviderId, model: customModel })}
       />
     </div>
   );

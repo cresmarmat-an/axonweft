@@ -29,12 +29,34 @@ pub async fn run(
 
     let mut cmd = Command::new(&resolved.program);
     cmd.args(&resolved.prefix_args);
-    for arg in &custom.args_template {
+    let model_val = if req.model.trim() == "default" {
+        ""
+    } else {
+        req.model.trim()
+    };
+    let mut expanded_args: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < custom.args_template.len() {
+        let arg = &custom.args_template[idx];
+        if (arg == "--model" || arg == "-m")
+            && custom
+                .args_template
+                .get(idx + 1)
+                .is_some_and(|next| next == "{model}")
+            && model_val.is_empty()
+        {
+            idx += 2;
+            continue;
+        }
         let expanded = arg
-            .replace("{model}", &req.model)
+            .replace("{model}", model_val)
             .replace("{effort}", req.effort.as_cli_flag());
-        cmd.arg(expanded);
+        if !expanded.is_empty() {
+            expanded_args.push(expanded);
+        }
+        idx += 1;
     }
+    cmd.args(expanded_args);
 
     cmd.current_dir(&req.workspace_root);
     cmd.stdin(Stdio::piped());

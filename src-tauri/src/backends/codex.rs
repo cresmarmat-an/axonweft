@@ -42,8 +42,9 @@ pub async fn run(
         "--ask-for-approval",
         approval,
     ]);
-    if !req.model.trim().is_empty() {
-        cmd.args(["--model", req.model.trim()]);
+    let model_trim = req.model.trim();
+    if !model_trim.is_empty() && model_trim != "default" {
+        cmd.args(["--model", model_trim]);
     }
     cmd.arg("-");
 

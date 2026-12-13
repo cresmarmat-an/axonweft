@@ -462,7 +462,7 @@ impl Default for ProjectConfig {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             default_provider: "claude".to_string(),
-            default_model: "claude-sonnet-5-5".to_string(),
+            default_model: String::new(),
             effort: ReasoningEffort::High,
             approval_mode: ApprovalMode::Default,
             execution_mode: ExecutionMode::Dag,
@@ -563,7 +563,7 @@ impl Default for GlobalConfig {
             custom_binary_paths: HashMap::new(),
             custom_clis: Vec::new(),
             direct_api_vendor: DirectApiVendor::Anthropic,
-            direct_api_model: "claude-sonnet-5-5".to_string(),
+            direct_api_model: String::new(),
             direct_api_base_url: None,
             update_channel: "stable".to_string(),
             layout_json: None,

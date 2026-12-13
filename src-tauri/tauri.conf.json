@@ -48,6 +48,12 @@
         "type": "downloadBootstrapper"
       },
       "digestAlgorithm": "sha256",
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh",
+        "installMode": "currentUser"
+      },
       "signCommand": {
         "cmd": "powershell.exe",
         "args": [

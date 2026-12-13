@@ -50,8 +50,9 @@ pub async fn run(
         "stdio",
     ]);
 
-    if !req.model.trim().is_empty() {
-        cmd.args(["--model", req.model.trim()]);
+    let model_trim = req.model.trim();
+    if !model_trim.is_empty() && model_trim != "default" {
+        cmd.args(["--model", model_trim]);
     }
     cmd.args(["--effort", req.effort.as_cli_flag()]);
     if let Some(session_id) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) {

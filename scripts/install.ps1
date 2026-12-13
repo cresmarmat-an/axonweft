@@ -65,6 +65,7 @@ try {
         throw "SHA-256 verification failed for $($setupAsset.name). Expected $expectedHash, got $actualHash."
     }
     Write-Host "Verified SHA-256 ($actualHash)."
+    Unblock-File -LiteralPath $installerPath -ErrorAction SilentlyContinue
 
     $procArgs = if ($Interactive) { @() } else { @('/S') }
     Write-Host "Installing Axonweft $($release.tag_name)..."

@@ -167,14 +167,15 @@ async fn run_acp(
                 });
             }
 
-            if !req.model.trim().is_empty() {
+            let model_trim = req.model.trim();
+            if !model_trim.is_empty() && model_trim != "default" {
                 let set_model_req = serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": 20,
                     "method": "session/set_model",
                     "params": {
                         "sessionId": active_session_id,
-                        "modelId": req.model.trim()
+                        "modelId": model_trim
                     }
                 });
                 let _ = write_jsonrpc_line(&mut stdin, &set_model_req).await;
@@ -494,8 +495,9 @@ async fn run_stream_json(
         "--effort",
         req.effort.as_cli_flag(),
     ]);
-    if !req.model.trim().is_empty() {
-        cmd.args(["--model", req.model.trim()]);
+    let model_trim = req.model.trim();
+    if !model_trim.is_empty() && model_trim != "default" {
+        cmd.args(["--model", model_trim]);
     }
     if let Some(conv) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
         cmd.args(["--conversation", conv]);

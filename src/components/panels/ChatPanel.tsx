@@ -39,6 +39,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  getConnectedProviders,
+  resolveActiveModelSelection,
+} from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -852,27 +856,39 @@ export function ChatPanel() {
   }, [plusMenuOpen]);
 
   const scopedNode = graph?.nodes.find((n) => n.id === scopedNodeId) ?? null;
-  const activeProviderId = config?.defaultProvider ?? 'claude';
-  const activeModel = config?.defaultModel ?? 'claude-sonnet-5-5';
+  const connectedProviders = getConnectedProviders(providers);
+  const resolvedSelection = resolveActiveModelSelection(providers, config);
+  const activeProviderId = resolvedSelection.providerId;
+  const activeModel = resolvedSelection.model;
   const activeEffort = config?.effort ?? 'High';
   const activeMode = config?.approvalMode ?? 'default';
-  const activeProviderObj = providers.find((p) => p.id === activeProviderId);
-  const providerReady = Boolean(activeProviderObj?.installed && activeProviderObj?.authenticated);
+  const providerReady = resolvedSelection.connected;
 
   const modelSections: PopoverSection[] = [
-    ...providers
-      .filter((p) => p.enabled)
-      .map((p) => ({
-        title: `${p.name} (${p.installed && p.authenticated ? 'Ready' : 'Setup'} · ${p.models.length})`,
-        items: p.models.map((m) => ({
-          id: `${p.id}:${m}`,
-          label: m,
-          icon: <ProviderIcon providerId={p.id} size={12} />,
-          statusDot: (p.installed && p.authenticated ? 'ready' : 'warn') as 'ready' | 'warn',
-          active: activeProviderId === p.id && activeModel === m,
-          onSelect: () => void setActiveModel(p.id, m),
-        })),
-      })),
+    ...(connectedProviders.length > 0
+      ? connectedProviders.map((p) => ({
+          title: `${p.name} (${p.models.length})`,
+          items: p.models.map((m) => ({
+            id: `${p.id}:${m}`,
+            label: m,
+            icon: <ProviderIcon providerId={p.id} size={12} />,
+            statusDot: 'ready' as const,
+            active: activeProviderId === p.id && activeModel === m,
+            onSelect: () => void setActiveModel(p.id, m),
+          })),
+        }))
+      : [
+          {
+            items: [
+              {
+                id: 'no-connected-cli',
+                label: 'No connected CLI models - click to configure',
+                statusDot: 'warn' as const,
+                onSelect: () => openSettings('providers'),
+              },
+            ],
+          },
+        ]),
     {
       items: [
         {
@@ -1875,7 +1891,7 @@ export function ChatPanel() {
                   <span className="text-[var(--muted-foreground)] shrink-0 flex items-center">
                     <ProviderIcon providerId={activeProviderId} size={12} />
                   </span>
-                  <span className="font-medium truncate">{activeModel}</span>
+                  <span className="font-medium truncate">{activeModel || 'Connect CLI'}</span>
                   <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
                 </button>
 
@@ -1933,11 +1949,10 @@ export function ChatPanel() {
         anchorRef={modelRef}
         onClose={() => setModelOpen(false)}
         searchable
-        searchPlaceholder="Search or type any model ID..."
+        searchPlaceholder="Filter connected CLI models..."
         preferAbove
         minWidth={264}
         sections={modelSections}
-        onSelectCustom={(customModel) => void setActiveModel(activeProviderId, customModel)}
       />
 
       <PopoverMenu
@@ -2000,10 +2015,10 @@ export function ChatPanel() {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  title={activeModel}
+                  title={activeModel || 'No CLI connected'}
                   className="font-mono text-[11px] text-[var(--muted-foreground)] truncate max-w-[116px]"
                 >
-                  {activeModel}
+                  {activeModel || 'No CLI'}
                 </span>
                 <button
                   type="button"

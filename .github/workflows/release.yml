@@ -66,12 +66,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HAS_CI_CERT: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 != '' }}
         run: |
-          if ($env:HAS_CI_CERT -eq 'true') {
-            "has_assets=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            exit 0
-          }
           $tag = $env:GITHUB_REF_NAME
           $json = gh release view $tag --json assets 2>$null
           if ($LASTEXITCODE -eq 0 -and $json) {

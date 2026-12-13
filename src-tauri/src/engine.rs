@@ -422,12 +422,17 @@ impl ExecutionEngine {
             Some(parts.join(" · "))
         };
 
+        let display_model = if model.trim().is_empty() {
+            "default"
+        } else {
+            model.trim()
+        };
         let assistant_msg = ChatMessage {
             id: format!("msg-{}", Uuid::new_v4()),
             timestamp: Utc::now().to_rfc3339(),
             role: "assistant".to_string(),
             text: strip_flow_patch_fences(&response_text),
-            meta: Some(format!("{provider_id} / {model} ({:?})", config.effort)),
+            meta: Some(format!("{provider_id} / {display_model} ({:?})", config.effort)),
             scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
             attachments: Vec::new(),
             thinking_text: thinking_opt,
@@ -612,7 +617,14 @@ impl ExecutionEngine {
                                     timestamp: Utc::now().to_rfc3339(),
                                     role: "assistant".to_string(),
                                     text,
-                                    meta: Some(format!("{kind} · {provider_id} / {}", config.default_model)),
+                                    meta: Some(format!(
+                                        "{kind} · {provider_id} / {}",
+                                        if config.default_model.trim().is_empty() {
+                                            "default"
+                                        } else {
+                                            config.default_model.trim()
+                                        }
+                                    )),
                                     scope_node_title: None,
                                     attachments: Vec::new(),
                                     thinking_text: None,
@@ -809,7 +821,11 @@ impl ExecutionEngine {
                                 text,
                                 meta: Some(format!(
                                     "Repair {attempt}/{max_attempts} · {provider_id} / {}",
-                                    config.default_model
+                                    if config.default_model.trim().is_empty() {
+                                        "default"
+                                    } else {
+                                        config.default_model.trim()
+                                    }
                                 )),
                                 scope_node_title: None,
                                 attachments: Vec::new(),
