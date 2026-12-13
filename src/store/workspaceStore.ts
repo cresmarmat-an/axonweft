@@ -1,0 +1,3206 @@
+import { create } from 'zustand';
+import {
+  applyAppearanceToDom,
+  DEFAULT_APPEARANCE,
+  normalizeAppearance,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+} from '../lib/appearance';
+import { computeTidyLayout, previewSpecClient } from '../lib/compiler';
+import { buildPortList, getNodeInputs, getNodeOutputs } from '../lib/nodePorts';
+import {
+  formatIpcError,
+  pickExternalFilesDialog,
+  pickFolderDialog,
+  pickOpenFlowJsonDialog,
+  pickSaveChatMarkdownDialog,
+  pickSaveFlowJsonDialog,
+  pickSkillFileDialog,
+  pickSkillFolderDialog,
+  tauriApi,
+} from '../lib/tauriApi';
+import type {
+  ActivityStep,
+  AgentEvent,
+  AppearanceConfig,
+  ApprovalMode,
+  BackgroundTaskInfo,
+  BrowserFetchResult,
+  BrowserTab,
+  ChatAttachment,
+  ChatMessage,
+  ChatSession,
+  CompiledSpec,
+  DiffPayload,
+  ExecutionMode,
+  FileEntry,
+  FilePreview,
+  FlowGraph,
+  GitWorkspaceStatus,
+  GlobalConfig,
+  ModelUsageStats,
+  NodePort,
+  NodeRunState,
+  ProjectConfig,
+  ProviderDetection,
+  ProviderQuotaUsage,
+  ReasoningEffort,
+  RunRecord,
+  SearchMatch,
+  SkillInfo,
+  SnapshotMeta,
+} from '../types/domain';
+import { useLayoutStore } from './layoutStore';
+
+export type SettingsTab = 'providers' | 'appearance' | 'safety' | 'workspace' | 'extensions';
+export type ToastTone = 'info' | 'success' | 'error';
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: ToastTone;
+}
+
+export interface CreateNodeInput {
+  title?: string;
+  tag?: string;
+  contract?: string;
+  inputs?: NodePort[];
+  outputs?: NodePort[];
+  accentColor?: string | null;
+  verifyCommand?: string | null;
+  pos?: { x: number; y: number };
+}
+
+export interface StreamingTurnState {
+  provider: string;
+  statusLabel: string;
+  thinkingText: string;
+  text: string;
+  steps: ActivityStep[];
+  pendingDiff: DiffPayload | null;
+  startedAtMs: number;
+}
+
+interface WorkspaceStore {
+  initialized: boolean;
+  globalConfig: GlobalConfig | null;
+  appearance: AppearanceConfig;
+  trustedFolders: string[];
+  providers: ProviderDetection[];
+  detectingProviders: boolean;
+
+  rootPath: string | null;
+  folderName: string;
+  parentPath: string;
+  trusted: boolean;
+  gitBranch: string | null;
+  gitStatus: GitWorkspaceStatus | null;
+  selectedGitDiff: { path: string; diff: string } | null;
+
+  graph: FlowGraph | null;
+  undoStack: FlowGraph[];
+  redoStack: FlowGraph[];
+  selectedNodeId: string | null;
+  selectedNodeIds: string[];
+  scopedNodeId: string | null;
+
+  config: ProjectConfig | null;
+  spec: CompiledSpec | null;
+  chat: ChatMessage[];
+  chatSessions: ChatSession[];
+  activeChatSessionId: string;
+  runningChatSessionId: string | null;
+  pendingAttachments: ChatAttachment[];
+  runs: RunRecord[];
+  snapshots: SnapshotMeta[];
+  files: FileEntry[];
+  fileFilter: string;
+  selectedFilePath: string | null;
+  filePreview: FilePreview | null;
+  openFilePaths: string[];
+  editorDrafts: Record<string, string>;
+  searchQuery: string;
+  searchResults: SearchMatch[];
+  searchingFiles: boolean;
+
+  isRunning: boolean;
+  runProgressLabel: string | null;
+  streamingTurn: StreamingTurnState | null;
+  contextPct: number;
+  modelUsage: ModelUsageStats;
+  quotaUsage: ProviderQuotaUsage | null;
+  loadingQuota: boolean;
+  showMinimap: boolean;
+  terminalCommandQueue: { id: number; command: string } | null;
+
+  tasks: BackgroundTaskInfo[];
+  taskLogs: Record<string, string[]>;
+  skills: SkillInfo[];
+  browserTabs: BrowserTab[];
+  activeBrowserTabId: string;
+  browserUrl: string;
+  browserLoading: boolean;
+  browserFetchResult: BrowserFetchResult | null;
+  browserNonce: number;
+
+  settingsOpen: boolean;
+  settingsTab: SettingsTab;
+  paletteOpen: boolean;
+  trustModalOpen: boolean;
+  shortcutsOpen: boolean;
+  overlayBlockCount: number;
+  pendingTrustCallback: (() => void) | null;
+  fullDiffPayload: { messageId?: string; diff: DiffPayload } | null;
+  toasts: ToastItem[];
+
+  initializeApp: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
+  refreshQuotaUsage: () => Promise<void>;
+  openFolderPicker: () => Promise<void>;
+  openWorkspaceFolder: (folderPath: string) => Promise<void>;
+  trustCurrentFolder: () => Promise<void>;
+  revokeFolderTrust: (folderPath: string) => Promise<void>;
+  requireTrust: (action: () => void) => boolean;
+
+  selectNode: (nodeId: string | null) => void;
+  setSelectedNodes: (nodeIds: string[]) => void;
+  selectAllNodes: () => void;
+  setScopedNode: (nodeId: string | null) => void;
+  updateGraph: (updater: (prev: FlowGraph) => FlowGraph, pushUndo?: boolean) => void;
+  addNode: (input?: CreateNodeInput) => void;
+  setNodePorts: (nodeId: string, direction: 'inputs' | 'outputs', nextPorts: NodePort[]) => void;
+  duplicateNode: (nodeId: string) => void;
+  duplicateSelectedNodes: () => void;
+  deleteNode: (nodeId: string) => void;
+  deleteSelectedNodes: () => void;
+  clearCanvas: () => void;
+  loadStarterFlow: () => void;
+  resetWorkspaceClean: () => Promise<void>;
+  undo: () => void;
+  redo: () => void;
+  tidyGraph: () => void;
+  toggleMinimap: () => void;
+
+  updateProjectConfig: (patch: Partial<ProjectConfig>) => Promise<void>;
+  updateGlobalConfig: (patch: Partial<GlobalConfig>) => Promise<void>;
+  updateAppearance: (patch: Partial<AppearanceConfig>) => Promise<void>;
+  resetAppearance: () => Promise<void>;
+  zoomInApp: () => Promise<void>;
+  zoomOutApp: () => Promise<void>;
+  resetAppZoom: () => Promise<void>;
+  setActiveModel: (providerId: string, model: string) => Promise<void>;
+  setEffort: (effort: ReasoningEffort) => Promise<void>;
+  setApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  toggleExecutionMode: () => Promise<void>;
+
+  setFileFilter: (filter: string) => Promise<void>;
+  refreshFiles: () => Promise<void>;
+  refreshGitStatus: () => Promise<void>;
+  inspectGitDiff: (relPath: string) => Promise<void>;
+  discardGitFile: (relPath: string) => Promise<boolean>;
+  gitStageFile: (relPath: string) => Promise<void>;
+  gitUnstageFile: (relPath: string) => Promise<void>;
+  gitStageAll: () => Promise<void>;
+  gitCommit: (message: string) => Promise<boolean>;
+  selectFile: (relPath: string, openEditorPanel?: boolean) => Promise<void>;
+  setEditorDraft: (relPath: string, content: string) => void;
+  revertEditorDraft: (relPath: string) => void;
+  closeOpenFile: (relPath: string) => void;
+  saveWorkspaceFile: (relPath: string, content: string) => Promise<boolean>;
+  createWorkspaceFile: (relPath: string) => Promise<boolean>;
+  createWorkspaceDir: (relPath: string) => Promise<boolean>;
+  renameWorkspaceFile: (oldRelPath: string, newRelPath: string) => Promise<boolean>;
+  renameWorkspaceDir: (oldRelPath: string, newRelPath: string) => Promise<boolean>;
+  duplicateWorkspaceFile: (relPath: string) => Promise<boolean>;
+  deleteWorkspaceFile: (relPath: string) => Promise<boolean>;
+  deleteWorkspaceDir: (relPath: string) => Promise<boolean>;
+  runWorkspaceSearch: (query: string) => Promise<void>;
+  attachFileToSelectedNode: (relPath: string) => void;
+  attachExternalFilesToNode: (nodeId: string) => Promise<void>;
+  removeFileFromNode: (nodeId: string, filePath: string) => void;
+
+  refreshTasks: () => Promise<void>;
+  startBackgroundTask: (label: string, command: string) => Promise<void>;
+  stopBackgroundTask: (id: string) => Promise<void>;
+  removeBackgroundTask: (id: string) => Promise<void>;
+  handleTaskOutput: (id: string, line: string) => void;
+  handleTaskStatus: (task: BackgroundTaskInfo) => void;
+
+  refreshSkills: () => Promise<void>;
+  createSkill: (scope: string, name: string, description: string, body: string) => Promise<void>;
+  installSkillFromGit: (scope: string, repoUrl: string) => Promise<void>;
+  installSkillFromFolder: (scope: string) => Promise<void>;
+  installSkillFromFile: (scope: string) => Promise<void>;
+  toggleSkill: (skill: SkillInfo) => Promise<void>;
+  deleteSkill: (skillId: string) => Promise<void>;
+
+  createBrowserTab: (url?: string, activate?: boolean) => void;
+  selectBrowserTab: (tabId: string) => void;
+  closeBrowserTab: (tabId: string) => void;
+  setBrowserTabMode: (tabId: string, mode: 'preview' | 'inspector') => void;
+  setBrowserTabZoom: (tabId: string, zoomPct: number) => void;
+  stepBrowserTabZoom: (tabId: string, delta: 'in' | 'out' | 'reset') => void;
+  navigateBrowser: (url: string, openPanel?: boolean, tabId?: string) => Promise<void>;
+  browserAction: (action: 'back' | 'forward' | 'reload') => Promise<void>;
+  inspectBrowserUrl: (url?: string, tabId?: string) => Promise<void>;
+  handleBrowserTabUpdate: (payload: {
+    tabId: string;
+    url?: string | null;
+    title?: string | null;
+    loading?: boolean | null;
+  }) => void;
+
+  createChatSession: () => void;
+  selectChatSession: (sessionId: string) => void;
+  closeChatSession: (sessionId: string) => void;
+  renameChatSession: (sessionId: string, title: string) => void;
+  toggleSessionSkillTag: (skillId: string) => void;
+  toggleSessionFileTag: (relPath: string) => void;
+  toggleSessionNodeTag: (nodeId: string) => void;
+  clearSessionTags: () => void;
+
+  pickChatAttachments: () => Promise<void>;
+  addInlineAttachment: (attachment: ChatAttachment) => void;
+  removePendingAttachment: (id: string) => void;
+
+  createManualSnapshot: (label?: string) => Promise<void>;
+  restoreSnapshot: (snapshotId: string) => Promise<void>;
+
+  sendChat: (prompt: string) => Promise<void>;
+  editAndResendMessage: (messageId: string, newText: string) => Promise<void>;
+  revertToBeforeMessage: (messageId: string) => Promise<void>;
+  clearChatSession: () => Promise<void>;
+  compactChatSession: () => Promise<void>;
+  exportChatMarkdown: () => Promise<void>;
+  exportFlowJson: () => Promise<void>;
+  importFlowJson: () => Promise<void>;
+  runFlow: (planOnly: boolean, retryFromNodeId?: string | null) => Promise<void>;
+  stopRun: () => Promise<void>;
+  resolveDiffApproval: (requestId: string, approved: boolean, messageId?: string) => Promise<void>;
+  applyFlowPatch: (messageId: string, accept: boolean) => Promise<void>;
+  queueTerminalCommand: (command: string) => void;
+  consumeTerminalCommand: (id: number) => void;
+
+  handleAgentEvent: (event: AgentEvent) => void;
+  handleNodeStateEvent: (nodeId: string, state: NodeRunState, progressLabel?: string | null) => void;
+  handleRunComplete: (record: RunRecord) => void;
+  handleChatMessage: (message: ChatMessage) => void;
+
+  openSettings: (tab?: SettingsTab) => void;
+  closeSettings: () => void;
+  setPaletteOpen: (open: boolean) => void;
+  setTrustModalOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  pushOverlayBlock: () => void;
+  popOverlayBlock: () => void;
+  setFullDiffPayload: (payload: { messageId?: string; diff: DiffPayload } | null) => void;
+  showToast: (message: string, tone?: ToastTone) => void;
+  dismissToast: (id: string) => void;
+}
+
+let persistGraphTimer: number | null = null;
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function normalizeBrowserInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'https://www.google.com';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+  if (
+    trimmed.startsWith('localhost') ||
+    trimmed.startsWith('127.0.0.1') ||
+    trimmed.startsWith('[::1]')
+  ) {
+    return `http://${trimmed}`;
+  }
+  const hasWhitespace = /\s/.test(trimmed);
+  if (!hasWhitespace && trimmed.includes('.')) {
+    return `https://${trimmed}`;
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+}
+
+function titleFromUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.hostname.includes('google.') && u.searchParams.get('q')) {
+      return `Search: ${u.searchParams.get('q')}`;
+    }
+    return u.hostname.replace(/^www\./, '') || raw;
+  } catch {
+    return raw.slice(0, 24) || 'New Tab';
+  }
+}
+
+function emptyUsage(): ModelUsageStats {
+  return {
+    contextUsed: 0,
+    contextSize: 0,
+    contextPct: 0,
+    sessionInputTokens: 0,
+    sessionOutputTokens: 0,
+    sessionCostUsd: 0,
+    turns: 0,
+    rateLimitStatus: null,
+    rateLimitUtilization: null,
+    rateLimitResetsAt: null,
+    rateLimitType: null,
+    fiveHourUtilization: null,
+    fiveHourResetsAt: null,
+    weeklyUtilization: null,
+    weeklyResetsAt: null,
+    lastProvider: null,
+    lastModel: null,
+  };
+}
+
+function createEmptyChatSession(index: number, messages: ChatMessage[] = []): ChatSession {
+  const now = new Date().toISOString();
+  return {
+    id: `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    title: `Chat ${index}`,
+    createdAt: now,
+    updatedAt: now,
+    messages,
+    sessionIds: {},
+    taggedSkills: [],
+    taggedFiles: [],
+    taggedNodeIds: [],
+    contextUsed: 0,
+    contextSize: 0,
+    sessionInputTokens: 0,
+    sessionOutputTokens: 0,
+    sessionCostUsd: 0,
+    turns: 0,
+    rateLimitStatus: null,
+    rateLimitUtilization: null,
+    rateLimitResetsAt: null,
+    rateLimitType: null,
+    fiveHourUtilization: null,
+    fiveHourResetsAt: null,
+    weeklyUtilization: null,
+    weeklyResetsAt: null,
+    lastProvider: null,
+    lastModel: null,
+  };
+}
+
+function usageFromSession(session: ChatSession | undefined): ModelUsageStats {
+  if (!session) return emptyUsage();
+  const contextPct =
+    session.contextSize > 0
+      ? Math.min(100, Math.round((session.contextUsed / session.contextSize) * 100))
+      : 0;
+  return {
+    contextUsed: session.contextUsed ?? 0,
+    contextSize: session.contextSize ?? 0,
+    contextPct,
+    sessionInputTokens: session.sessionInputTokens ?? 0,
+    sessionOutputTokens: session.sessionOutputTokens ?? 0,
+    sessionCostUsd: session.sessionCostUsd ?? 0,
+    turns: session.turns ?? 0,
+    rateLimitStatus: session.rateLimitStatus ?? null,
+    rateLimitUtilization: session.rateLimitUtilization ?? null,
+    rateLimitResetsAt: session.rateLimitResetsAt ?? null,
+    rateLimitType: session.rateLimitType ?? null,
+    fiveHourUtilization: session.fiveHourUtilization ?? null,
+    fiveHourResetsAt: session.fiveHourResetsAt ?? null,
+    weeklyUtilization: session.weeklyUtilization ?? null,
+    weeklyResetsAt: session.weeklyResetsAt ?? null,
+    lastProvider: session.lastProvider ?? null,
+    lastModel: session.lastModel ?? null,
+  };
+}
+
+const BROWSER_ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+function createInitialBrowserTab(rawUrl = 'https://www.google.com'): BrowserTab {
+  const url = normalizeBrowserInput(rawUrl);
+  return {
+    id: `btab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    title: titleFromUrl(url),
+    url,
+    loading: false,
+    fetchResult: null,
+    nonce: 1,
+    mode: 'preview',
+    zoomPct: 100,
+  };
+}
+
+const INITIAL_CHAT_SESSION = createEmptyChatSession(1);
+const INITIAL_BROWSER_TAB = createInitialBrowserTab('https://www.google.com');
+
+function cloneGraph(graph: FlowGraph): FlowGraph {
+  return JSON.parse(JSON.stringify(graph)) as FlowGraph;
+}
+
+function normalizeNodeFiles(node: { file?: string | null; files?: string[] }): string[] {
+  const out: string[] = [];
+  if (node.file && node.file.trim()) out.push(node.file.trim());
+  for (const f of node.files ?? []) {
+    const trimmed = f.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
+function formatToolInputPreview(input: unknown, target?: string | null): string | null {
+  const clip = (raw: string) => {
+    const collapsed = raw.replace(/\s+/g, ' ').trim();
+    return collapsed.length <= 84 ? collapsed : `${collapsed.slice(0, 81)}...`;
+  };
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const rec = input as Record<string, unknown>;
+    const preferred = [
+      'command',
+      'cmd',
+      'path',
+      'file_path',
+      'filePath',
+      'pattern',
+      'query',
+      'prompt',
+      'url',
+      'label',
+      'action',
+    ];
+    for (const key of preferred) {
+      const val = rec[key];
+      if (typeof val === 'string' && val.trim()) {
+        return `${key}=${clip(val)}`;
+      }
+    }
+    for (const [k, v] of Object.entries(rec)) {
+      if (typeof v === 'string' && v.trim()) {
+        return `${k}=${clip(v)}`;
+      }
+    }
+  }
+  if (target && target.trim()) return clip(target);
+  return null;
+}
+
+function createStarterTemplateGraph(): FlowGraph {
+  return {
+    schemaVersion: '1.0',
+    nodes: [
+      {
+        id: 'node-trigger-1',
+        type: 'node',
+        title: 'Entry Request',
+        tag: 'HTTP',
+        contract: 'Accept request payload and validate entry fields.',
+        inputs: [],
+        outputs: [{ id: 'out', label: 'Payload' }],
+        x: 72,
+        y: 160,
+        files: [],
+        notes: '',
+        accentColor: null,
+        runState: 'idle',
+      },
+      {
+        id: 'node-guard-1',
+        type: 'node',
+        title: 'Verify Input',
+        tag: 'CHECK',
+        contract: 'Validate schema, bounds, and permissions before mutating state.',
+        inputs: [{ id: 'in', label: 'Payload' }],
+        outputs: [
+          { id: 'true', label: 'Valid' },
+          { id: 'false', label: 'Invalid' },
+        ],
+        x: 384,
+        y: 160,
+        files: [],
+        notes: '',
+        accentColor: '#d99b38',
+        runState: 'idle',
+      },
+      {
+        id: 'node-action-1',
+        type: 'node',
+        title: 'Core Logic',
+        tag: 'STEP',
+        contract: 'Run deterministic transform and persist output atomically.',
+        inputs: [{ id: 'in', label: 'In' }],
+        outputs: [{ id: 'out', label: 'Result' }],
+        x: 696,
+        y: 88,
+        files: [],
+        notes: '',
+        accentColor: null,
+        runState: 'idle',
+      },
+      {
+        id: 'node-error-1',
+        type: 'node',
+        title: 'Return Error',
+        tag: 'ERR',
+        contract: 'Return structured 4xx error without partial writes.',
+        inputs: [{ id: 'in', label: 'Error' }],
+        outputs: [],
+        x: 696,
+        y: 264,
+        files: [],
+        notes: '',
+        accentColor: '#dc5b5b',
+        runState: 'idle',
+      },
+      {
+        id: 'node-test-1',
+        type: 'node',
+        title: 'Verify Invariants',
+        tag: 'TEST',
+        contract: 'Verify invalid inputs reject cleanly and valid inputs persist.',
+        inputs: [{ id: 'in', label: 'In' }],
+        outputs: [],
+        x: 1008,
+        y: 88,
+        files: [],
+        notes: '',
+        accentColor: '#3fb97c',
+        runState: 'idle',
+      },
+    ],
+    edges: [
+      { id: 'edge-1', source: 'node-trigger-1', sourcePort: 'out', target: 'node-guard-1', targetPort: 'in' },
+      { id: 'edge-2', source: 'node-guard-1', sourcePort: 'true', target: 'node-action-1', targetPort: 'in' },
+      { id: 'edge-3', source: 'node-guard-1', sourcePort: 'false', target: 'node-error-1', targetPort: 'in' },
+      { id: 'edge-4', source: 'node-action-1', sourcePort: 'out', target: 'node-test-1', targetPort: 'in' },
+    ],
+  };
+}
+
+export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
+  initialized: false,
+  globalConfig: null,
+  appearance: DEFAULT_APPEARANCE,
+  trustedFolders: [],
+  providers: [],
+  detectingProviders: false,
+
+  rootPath: null,
+  folderName: '',
+  parentPath: '',
+  trusted: false,
+  gitBranch: null,
+  gitStatus: null,
+  selectedGitDiff: null,
+
+  graph: null,
+  undoStack: [],
+  redoStack: [],
+  selectedNodeId: null,
+  selectedNodeIds: [],
+  scopedNodeId: null,
+
+  config: null,
+  spec: null,
+  chat: [],
+  chatSessions: [INITIAL_CHAT_SESSION],
+  activeChatSessionId: INITIAL_CHAT_SESSION.id,
+  runningChatSessionId: null,
+  pendingAttachments: [],
+  runs: [],
+  snapshots: [],
+  files: [],
+  fileFilter: '',
+  selectedFilePath: null,
+  filePreview: null,
+  openFilePaths: [],
+  editorDrafts: {},
+  searchQuery: '',
+  searchResults: [],
+  searchingFiles: false,
+
+  isRunning: false,
+  runProgressLabel: null,
+  streamingTurn: null,
+  contextPct: 0,
+  modelUsage: emptyUsage(),
+  quotaUsage: null,
+  loadingQuota: false,
+  showMinimap: true,
+  terminalCommandQueue: null,
+
+  tasks: [],
+  taskLogs: {},
+  skills: [],
+  browserTabs: [INITIAL_BROWSER_TAB],
+  activeBrowserTabId: INITIAL_BROWSER_TAB.id,
+  browserUrl: INITIAL_BROWSER_TAB.url,
+  browserLoading: false,
+  browserFetchResult: null,
+  browserNonce: 1,
+
+  settingsOpen: false,
+  settingsTab: 'providers',
+  paletteOpen: false,
+  trustModalOpen: false,
+  shortcutsOpen: false,
+  overlayBlockCount: 0,
+  pendingTrustCallback: null,
+  fullDiffPayload: null,
+  toasts: [],
+
+  initializeApp: async () => {
+    try {
+      const [globalConfig, trustedFolders] = await Promise.all([
+        tauriApi.getGlobalConfig(),
+        tauriApi.listTrustedFolders(),
+      ]);
+      if (globalConfig.layoutJson) {
+        useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
+      }
+      const appearance = applyAppearanceToDom(globalConfig.appearance);
+      set({
+        globalConfig: { ...globalConfig, appearance },
+        appearance,
+        trustedFolders,
+        initialized: true,
+      });
+      await Promise.all([
+        get().refreshProviders(),
+        get().refreshSkills(),
+        get().refreshTasks(),
+        get().refreshGitStatus(),
+        get().refreshQuotaUsage(),
+      ]);
+    } catch (err) {
+      set({ initialized: true });
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshProviders: async () => {
+    set({ detectingProviders: true });
+    try {
+      const providers = await tauriApi.detectProviders(get().rootPath);
+      set({ providers, detectingProviders: false });
+    } catch (err) {
+      set({ detectingProviders: false });
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshQuotaUsage: async () => {
+    const providerId = get().config?.defaultProvider ?? 'claude';
+    const model = get().config?.defaultModel ?? 'claude-sonnet-5-5';
+    set({ loadingQuota: true });
+    try {
+      const quota = await tauriApi.getProviderQuotaUsage(providerId, model);
+      set({ quotaUsage: quota, loadingQuota: false });
+    } catch {
+      set({ loadingQuota: false });
+    }
+  },
+
+  openFolderPicker: async () => {
+    const selected = await pickFolderDialog();
+    if (selected) {
+      await get().openWorkspaceFolder(selected);
+    }
+  },
+
+  openWorkspaceFolder: async (folderPath) => {
+    try {
+      const loaded = await tauriApi.openWorkspace(folderPath);
+      const firstFile = loaded.files.find((f) => !f.isDir && !f.isAxonweft)?.path ?? null;
+      const globalConfig = await tauriApi.getGlobalConfig();
+
+      const normalizedGraph: FlowGraph = {
+        ...loaded.graph,
+        nodes: loaded.graph.nodes.map((n) => ({
+          ...n,
+          files: normalizeNodeFiles(n),
+          notes: n.notes ?? '',
+        })),
+      };
+
+      const firstNodeId = normalizedGraph.nodes[0]?.id ?? null;
+      const sessions =
+        loaded.chatSessions && loaded.chatSessions.length > 0
+          ? loaded.chatSessions
+          : [createEmptyChatSession(1, loaded.chat ?? [])];
+      const activeSession = sessions[0];
+      const initialUsage = usageFromSession(activeSession);
+
+      set({
+        globalConfig,
+        rootPath: loaded.rootPath,
+        folderName: loaded.name,
+        parentPath: loaded.parentPath,
+        trusted: loaded.trusted,
+        gitBranch: loaded.gitBranch ?? null,
+        gitStatus: null,
+        selectedGitDiff: null,
+        graph: normalizedGraph,
+        undoStack: [],
+        redoStack: [],
+        selectedNodeId: firstNodeId,
+        selectedNodeIds: firstNodeId ? [firstNodeId] : [],
+        scopedNodeId: null,
+        config: loaded.config,
+        spec: loaded.spec,
+        chat: activeSession.messages,
+        chatSessions: sessions,
+        activeChatSessionId: activeSession.id,
+        runningChatSessionId: null,
+        contextPct: initialUsage.contextPct,
+        modelUsage: initialUsage,
+        pendingAttachments: [],
+        runs: loaded.runs,
+        snapshots: loaded.snapshots,
+        files: loaded.files,
+        fileFilter: '',
+        searchQuery: '',
+        searchResults: [],
+        selectedFilePath: firstFile,
+        filePreview: null,
+        openFilePaths: firstFile ? [firstFile] : [],
+        editorDrafts: {},
+        trustModalOpen: !loaded.trusted,
+        pendingTrustCallback: null,
+      });
+
+      if (firstFile) {
+        await get().selectFile(firstFile, false);
+      }
+      await Promise.all([
+        get().refreshProviders(),
+        get().refreshSkills(),
+        get().refreshTasks(),
+        get().refreshGitStatus(),
+        get().refreshQuotaUsage(),
+      ]);
+      get().showToast(`Opened ${loaded.name}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  trustCurrentFolder: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const trustedFolders = await tauriApi.trustWorkspace(root);
+      const cb = get().pendingTrustCallback;
+      set({
+        trusted: true,
+        trustedFolders,
+        trustModalOpen: false,
+        pendingTrustCallback: null,
+      });
+      get().showToast(`Trusted ${get().folderName}`, 'success');
+      if (cb) cb();
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  revokeFolderTrust: async (folderPath) => {
+    try {
+      const trustedFolders = await tauriApi.revokeWorkspaceTrust(folderPath);
+      const current = get().rootPath;
+      const revokedCurrent =
+        current && current.toLowerCase() === folderPath.toLowerCase();
+      set({
+        trustedFolders,
+        trusted: revokedCurrent ? false : get().trusted,
+      });
+      get().showToast('Revoked folder trust');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  requireTrust: (action) => {
+    if (get().trusted) return true;
+    set({ trustModalOpen: true, pendingTrustCallback: action });
+    return false;
+  },
+
+  selectNode: (nodeId) =>
+    set({
+      selectedNodeId: nodeId,
+      selectedNodeIds: nodeId ? [nodeId] : [],
+    }),
+
+  setSelectedNodes: (nodeIds) =>
+    set({
+      selectedNodeIds: nodeIds,
+      selectedNodeId: nodeIds.length > 0 ? nodeIds[nodeIds.length - 1] : null,
+    }),
+
+  selectAllNodes: () => {
+    const ids = (get().graph?.nodes ?? []).map((n) => n.id);
+    set({
+      selectedNodeIds: ids,
+      selectedNodeId: ids[0] ?? null,
+    });
+  },
+
+  setScopedNode: (nodeId) => set({ scopedNodeId: nodeId }),
+
+  updateGraph: (updater, pushUndo = true) => {
+    const state = get();
+    if (!state.graph || !state.rootPath) return;
+    const prev = cloneGraph(state.graph);
+    const next = updater(cloneGraph(state.graph));
+    const specPreview = previewSpecClient(state.folderName, next, state.spec?.hash);
+
+    set({
+      graph: next,
+      spec: specPreview,
+      undoStack: pushUndo ? [...state.undoStack.slice(-29), prev] : state.undoStack,
+      redoStack: pushUndo ? [] : state.redoStack,
+    });
+
+    const folderPath = state.rootPath;
+    if (persistGraphTimer !== null) {
+      window.clearTimeout(persistGraphTimer);
+    }
+    persistGraphTimer = window.setTimeout(() => {
+      tauriApi
+        .persistGraph(folderPath, next)
+        .then((compiled) => {
+          set({ spec: compiled });
+        })
+        .catch((err) => get().showToast(formatIpcError(err), 'error'));
+    }, 260);
+  },
+
+  addNode: (input) => {
+    const id = `node-${Date.now().toString(36)}`;
+    const title = input?.title?.trim() || 'New Node';
+    const tag = (input?.tag ?? 'NODE').trim().toUpperCase().slice(0, 12);
+    const contract = input?.contract ?? '';
+    const inputs = input?.inputs ? input.inputs.map((p) => ({ ...p })) : buildPortList('in', 1);
+    const outputs = input?.outputs ? input.outputs.map((p) => ({ ...p })) : buildPortList('out', 1);
+    const pos = input?.pos;
+
+    get().updateGraph((prev) => {
+      const x = pos ? Math.round(pos.x / 8) * 8 : 80 + (prev.nodes.length % 4) * 304;
+      const y = pos ? Math.round(pos.y / 8) * 8 : 88 + Math.floor(prev.nodes.length / 4) * 208;
+      return {
+        ...prev,
+        nodes: [
+          ...prev.nodes,
+          {
+            id,
+            type: 'node',
+            title,
+            tag,
+            contract,
+            inputs,
+            outputs,
+            x,
+            y,
+            file: null,
+            files: [],
+            notes: '',
+            accentColor: input?.accentColor ?? null,
+            verifyCommand: input?.verifyCommand?.trim() || null,
+            provider: null,
+            model: null,
+            runState: 'idle',
+          },
+        ],
+      };
+    });
+    set({ selectedNodeId: id, selectedNodeIds: [id] });
+  },
+
+  setNodePorts: (nodeId, direction, nextPorts) => {
+    const validIds = new Set(nextPorts.map((p) => p.id));
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              [direction]: nextPorts.map((p) => ({ ...p })),
+            }
+          : n
+      ),
+      edges: prev.edges.filter((edge) => {
+        if (direction === 'inputs' && edge.target === nodeId) {
+          return validIds.has(edge.targetPort);
+        }
+        if (direction === 'outputs' && edge.source === nodeId) {
+          return validIds.has(edge.sourcePort);
+        }
+        return true;
+      }),
+    }));
+  },
+
+  duplicateNode: (nodeId) => {
+    const graph = get().graph;
+    const orig = graph?.nodes.find((n) => n.id === nodeId);
+    if (!orig) return;
+    const newId = `node-${Date.now().toString(36)}`;
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: [
+        ...prev.nodes,
+        {
+          ...orig,
+          id: newId,
+          type: 'node',
+          title: `${orig.title} Copy`,
+          x: orig.x + 32,
+          y: orig.y + 32,
+          inputs: getNodeInputs(orig).map((p) => ({ ...p })),
+          outputs: getNodeOutputs(orig).map((p) => ({ ...p })),
+          files: [...(orig.files ?? [])],
+          runState: 'idle',
+        },
+      ],
+    }));
+    set({ selectedNodeId: newId, selectedNodeIds: [newId] });
+  },
+
+  duplicateSelectedNodes: () => {
+    const { graph, selectedNodeIds } = get();
+    if (!graph || selectedNodeIds.length === 0) return;
+    const targets = graph.nodes.filter((n) => selectedNodeIds.includes(n.id));
+    if (targets.length === 0) return;
+
+    const idMap = new Map<string, string>();
+    const stamp = Date.now().toString(36);
+    const clonedNodes = targets.map((orig, i) => {
+      const newId = `node-${stamp}-${i}`;
+      idMap.set(orig.id, newId);
+      return {
+        ...orig,
+        id: newId,
+        type: 'node' as const,
+        title: `${orig.title} Copy`,
+        x: orig.x + 40,
+        y: orig.y + 40,
+        inputs: getNodeInputs(orig).map((p) => ({ ...p })),
+        outputs: getNodeOutputs(orig).map((p) => ({ ...p })),
+        files: [...(orig.files ?? [])],
+        runState: 'idle' as NodeRunState,
+      };
+    });
+
+    const clonedEdges = graph.edges
+      .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+      .map((e, i) => ({
+        ...e,
+        id: `edge-${stamp}-${i}`,
+        source: idMap.get(e.source)!,
+        target: idMap.get(e.target)!,
+      }));
+
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, ...clonedNodes],
+      edges: [...prev.edges, ...clonedEdges],
+    }));
+    const newIds = clonedNodes.map((n) => n.id);
+    set({ selectedNodeIds: newIds, selectedNodeId: newIds[0] ?? null });
+    get().showToast(`Duplicated ${clonedNodes.length} nodes`);
+  },
+
+  deleteNode: (nodeId) => {
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.filter((n) => n.id !== nodeId),
+      edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+    }));
+    const remainingIds = get().selectedNodeIds.filter((id) => id !== nodeId);
+    set({
+      selectedNodeIds: remainingIds,
+      selectedNodeId: remainingIds[0] ?? null,
+      scopedNodeId: get().scopedNodeId === nodeId ? null : get().scopedNodeId,
+    });
+  },
+
+  deleteSelectedNodes: () => {
+    const ids = get().selectedNodeIds;
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.filter((n) => !idSet.has(n.id)),
+      edges: prev.edges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target)),
+    }));
+    set({
+      selectedNodeIds: [],
+      selectedNodeId: null,
+      scopedNodeId: get().scopedNodeId && idSet.has(get().scopedNodeId!) ? null : get().scopedNodeId,
+    });
+    get().showToast(`Deleted ${ids.length} ${ids.length === 1 ? 'node' : 'nodes'}`);
+  },
+
+  clearCanvas: () => {
+    if (!get().graph || get().graph!.nodes.length === 0) return;
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: [],
+      edges: [],
+    }));
+    set({ selectedNodeId: null, selectedNodeIds: [], scopedNodeId: null });
+    get().showToast('Cleared canvas (Ctrl+Z to undo)');
+  },
+
+  loadStarterFlow: () => {
+    const starter = createStarterTemplateGraph();
+    get().updateGraph(() => starter);
+    set({
+      selectedNodeId: starter.nodes[0]?.id ?? null,
+      selectedNodeIds: starter.nodes[0] ? [starter.nodes[0].id] : [],
+    });
+    get().showToast('Loaded starter flow');
+  },
+
+  resetWorkspaceClean: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const [graph, spec] = await tauriApi.resetWorkspaceClean(root);
+      const freshSession = createEmptyChatSession(1);
+      set({
+        graph,
+        spec,
+        chat: [],
+        chatSessions: [freshSession],
+        activeChatSessionId: freshSession.id,
+        runningChatSessionId: null,
+        pendingAttachments: [],
+        selectedNodeId: null,
+        selectedNodeIds: [],
+        scopedNodeId: null,
+        undoStack: [],
+        redoStack: [],
+        contextPct: 0,
+        modelUsage: emptyUsage(),
+      });
+      await get().refreshFiles();
+      get().showToast('Reset canvas and chat to a clean workspace', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  undo: () => {
+    const state = get();
+    if (!state.graph || state.undoStack.length === 0 || !state.rootPath) return;
+    const previous = state.undoStack[state.undoStack.length - 1];
+    const current = cloneGraph(state.graph);
+    set({
+      graph: previous,
+      undoStack: state.undoStack.slice(0, -1),
+      redoStack: [...state.redoStack, current],
+    });
+    void tauriApi.persistGraph(state.rootPath, previous).then((spec) => set({ spec }));
+  },
+
+  redo: () => {
+    const state = get();
+    if (!state.graph || state.redoStack.length === 0 || !state.rootPath) return;
+    const next = state.redoStack[state.redoStack.length - 1];
+    const current = cloneGraph(state.graph);
+    set({
+      graph: next,
+      redoStack: state.redoStack.slice(0, -1),
+      undoStack: [...state.undoStack, current],
+    });
+    void tauriApi.persistGraph(state.rootPath, next).then((spec) => set({ spec }));
+  },
+
+  tidyGraph: () => {
+    get().updateGraph((prev) => computeTidyLayout(prev));
+    get().showToast('Aligned flow layout');
+  },
+
+  toggleMinimap: () => set((s) => ({ showMinimap: !s.showMinimap })),
+
+  updateProjectConfig: async (patch) => {
+    const state = get();
+    if (!state.rootPath || !state.config) return;
+    const next: ProjectConfig = { ...state.config, ...patch };
+    set({ config: next });
+    try {
+      await tauriApi.persistProjectConfig(state.rootPath, next);
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  updateGlobalConfig: async (patch) => {
+    const state = get();
+    if (!state.globalConfig) return;
+    const next: GlobalConfig = { ...state.globalConfig, ...patch };
+    set({ globalConfig: next });
+    try {
+      await tauriApi.updateGlobalConfig(next);
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  updateAppearance: async (patch) => {
+    const next = normalizeAppearance({ ...get().appearance, ...patch });
+    applyAppearanceToDom(next);
+    set({ appearance: next });
+    if (get().globalConfig) {
+      await get().updateGlobalConfig({ appearance: next });
+    }
+  },
+
+  resetAppearance: async () => {
+    await get().updateAppearance(DEFAULT_APPEARANCE);
+    get().showToast('Reset appearance to defaults');
+  },
+
+  zoomInApp: async () => {
+    const current = get().appearance.zoomPct;
+    const nextZoom = Math.min(ZOOM_MAX, current + ZOOM_STEP);
+    if (nextZoom === current) return;
+    await get().updateAppearance({ zoomPct: nextZoom });
+  },
+
+  zoomOutApp: async () => {
+    const current = get().appearance.zoomPct;
+    const nextZoom = Math.max(ZOOM_MIN, current - ZOOM_STEP);
+    if (nextZoom === current) return;
+    await get().updateAppearance({ zoomPct: nextZoom });
+  },
+
+  resetAppZoom: async () => {
+    if (get().appearance.zoomPct === 100) return;
+    await get().updateAppearance({ zoomPct: 100 });
+  },
+
+  setActiveModel: async (providerId, model) => {
+    await get().updateProjectConfig({
+      defaultProvider: providerId,
+      defaultModel: model,
+    });
+    void get().refreshQuotaUsage();
+    get().showToast(`Active model: ${providerId} / ${model}`);
+  },
+
+  setEffort: async (effort) => {
+    await get().updateProjectConfig({ effort });
+    get().showToast(`Reasoning effort: ${effort}`);
+  },
+
+  setApprovalMode: async (approvalMode) => {
+    await get().updateProjectConfig({ approvalMode });
+    get().showToast(`Approval mode: ${approvalMode}`);
+  },
+
+  toggleExecutionMode: async () => {
+    const current = get().config?.executionMode ?? 'dag';
+    const next: ExecutionMode = current === 'dag' ? 'single-shot' : 'dag';
+    await get().updateProjectConfig({ executionMode: next });
+    get().showToast(
+      `Execution engine: ${next === 'dag' ? 'Stage-by-Stage DAG' : 'Single-Shot Spec'}`
+    );
+  },
+
+  setFileFilter: async (filter) => {
+    set({ fileFilter: filter });
+    await get().refreshFiles();
+  },
+
+  refreshFiles: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const files = await tauriApi.scanFiles(root, get().fileFilter);
+      set({ files });
+      void get().refreshGitStatus();
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshGitStatus: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const status = await tauriApi.gitWorkspaceStatus(root);
+      const activeDiff = get().selectedGitDiff;
+      const stillChanged =
+        activeDiff && status.changes.some((c) => c.path === activeDiff.path);
+      set({
+        gitStatus: status,
+        gitBranch: status.branch ?? null,
+        selectedGitDiff: stillChanged ? activeDiff : null,
+      });
+    } catch {
+      /* ignore non-fatal git status probe failure */
+    }
+  },
+
+  inspectGitDiff: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const diff = await tauriApi.gitFileDiff(root, relPath);
+      set({ selectedGitDiff: { path: relPath, diff } });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  discardGitFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().discardGitFile(relPath))) return false;
+    try {
+      await tauriApi.gitDiscardFile(root, relPath);
+      if (get().selectedGitDiff?.path === relPath) {
+        set({ selectedGitDiff: null });
+      }
+      await get().refreshFiles();
+      if (get().selectedFilePath === relPath) {
+        try {
+          const refreshed = await tauriApi.readFilePreview(root, relPath);
+          set({ filePreview: refreshed });
+        } catch {
+          set({ selectedFilePath: null, filePreview: null });
+        }
+      }
+      get().showToast(`Reverted ${relPath}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  selectFile: async (relPath, openEditorPanel = true) => {
+    const root = get().rootPath;
+    if (!root) return;
+    if (openEditorPanel) {
+      useLayoutStore.getState().openPanel('editor');
+    }
+    set((s) => ({
+      selectedFilePath: relPath,
+      openFilePaths: s.openFilePaths.includes(relPath)
+        ? s.openFilePaths
+        : [...s.openFilePaths, relPath],
+    }));
+    try {
+      const filePreview = await tauriApi.readFilePreview(root, relPath);
+      set((s) => ({
+        filePreview,
+        editorDrafts:
+          s.editorDrafts[relPath] !== undefined
+            ? s.editorDrafts
+            : { ...s.editorDrafts, [relPath]: filePreview.content },
+      }));
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  setEditorDraft: (relPath, content) =>
+    set((s) => ({
+      editorDrafts: { ...s.editorDrafts, [relPath]: content },
+    })),
+
+  revertEditorDraft: (relPath) =>
+    set((s) => {
+      if (s.filePreview?.path !== relPath) return {};
+      return {
+        editorDrafts: { ...s.editorDrafts, [relPath]: s.filePreview.content },
+      };
+    }),
+
+  closeOpenFile: (relPath) => {
+    const state = get();
+    const remaining = state.openFilePaths.filter((p) => p !== relPath);
+    const nextDrafts = { ...state.editorDrafts };
+    delete nextDrafts[relPath];
+    if (state.selectedFilePath !== relPath) {
+      set({ openFilePaths: remaining, editorDrafts: nextDrafts });
+      return;
+    }
+    const nextSelected = remaining[remaining.length - 1] ?? null;
+    set({
+      openFilePaths: remaining,
+      editorDrafts: nextDrafts,
+      selectedFilePath: nextSelected,
+      filePreview: nextSelected ? state.filePreview : null,
+    });
+    if (nextSelected) {
+      void get().selectFile(nextSelected, false);
+    }
+  },
+
+  saveWorkspaceFile: async (relPath, content) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().saveWorkspaceFile(relPath, content))) return false;
+    try {
+      const updated = await tauriApi.writeWorkspaceFile(root, relPath, content);
+      set((s) => ({
+        filePreview: s.selectedFilePath === relPath ? updated : s.filePreview,
+        editorDrafts: { ...s.editorDrafts, [relPath]: updated.content },
+      }));
+      void get().refreshGitStatus();
+      get().showToast(`Saved ${relPath}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  createWorkspaceFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().createWorkspaceFile(relPath))) return false;
+    try {
+      const created = await tauriApi.createWorkspaceFile(root, relPath);
+      await get().refreshFiles();
+      useLayoutStore.getState().openPanel('editor');
+      set((s) => ({
+        selectedFilePath: created.path,
+        filePreview: created,
+        openFilePaths: s.openFilePaths.includes(created.path)
+          ? s.openFilePaths
+          : [...s.openFilePaths, created.path],
+        editorDrafts: { ...s.editorDrafts, [created.path]: created.content },
+      }));
+      get().showToast(`Created ${created.path}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  createWorkspaceDir: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().createWorkspaceDir(relPath))) return false;
+    try {
+      const created = await tauriApi.createWorkspaceDir(root, relPath);
+      await get().refreshFiles();
+      get().showToast(`Created folder ${created}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  renameWorkspaceFile: async (oldRelPath, newRelPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().renameWorkspaceFile(oldRelPath, newRelPath))) {
+      return false;
+    }
+    try {
+      const renamed = await tauriApi.renameWorkspaceFile(root, oldRelPath, newRelPath);
+      await get().refreshFiles();
+      let sessionsChanged = false;
+      set((s) => {
+        const nextOpen = s.openFilePaths.map((p) => (p === oldRelPath ? renamed.path : p));
+        const nextDrafts = { ...s.editorDrafts };
+        if (nextDrafts[oldRelPath] !== undefined) {
+          nextDrafts[renamed.path] = renamed.content;
+          delete nextDrafts[oldRelPath];
+        }
+        const nextSessions = s.chatSessions.map((sess) => {
+          if (!sess.taggedFiles.includes(oldRelPath)) return sess;
+          sessionsChanged = true;
+          const mapped = sess.taggedFiles.map((fp) => (fp === oldRelPath ? renamed.path : fp));
+          return { ...sess, taggedFiles: Array.from(new Set(mapped)) };
+        });
+        return {
+          openFilePaths: nextOpen,
+          editorDrafts: nextDrafts,
+          chatSessions: nextSessions,
+          ...(s.selectedFilePath === oldRelPath
+            ? { selectedFilePath: renamed.path, filePreview: renamed }
+            : {}),
+        };
+      });
+      if (sessionsChanged) {
+        void tauriApi.persistChatSessions(root, get().chatSessions);
+      }
+      const g = get().graph;
+      if (g && g.nodes.some((n) => normalizeNodeFiles(n).includes(oldRelPath))) {
+        get().updateGraph(
+          (prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) => {
+              const cur = normalizeNodeFiles(n);
+              if (!cur.includes(oldRelPath)) return n;
+              const next = Array.from(
+                new Set(cur.map((fp) => (fp === oldRelPath ? renamed.path : fp)))
+              );
+              return { ...n, files: next, file: next[0] ?? null };
+            }),
+          }),
+          false
+        );
+      }
+      get().showToast(`Renamed to ${renamed.path}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  renameWorkspaceDir: async (oldRelPath, newRelPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().renameWorkspaceDir(oldRelPath, newRelPath))) {
+      return false;
+    }
+    try {
+      const renamedDir = await tauriApi.renameWorkspaceDir(root, oldRelPath, newRelPath);
+      await get().refreshFiles();
+      const remap = (p: string) =>
+        p === oldRelPath
+          ? renamedDir
+          : p.startsWith(`${oldRelPath}/`)
+            ? `${renamedDir}${p.slice(oldRelPath.length)}`
+            : p;
+      let sessionsChanged = false;
+      set((s) => {
+        const nextOpen = s.openFilePaths.map(remap);
+        const nextDrafts: Record<string, string> = {};
+        for (const [k, v] of Object.entries(s.editorDrafts)) {
+          nextDrafts[remap(k)] = v;
+        }
+        const nextSelected = s.selectedFilePath ? remap(s.selectedFilePath) : null;
+        const nextPreview =
+          s.filePreview && nextSelected && remap(s.filePreview.path) !== s.filePreview.path
+            ? { ...s.filePreview, path: remap(s.filePreview.path) }
+            : s.filePreview;
+        const nextSessions = s.chatSessions.map((sess) => {
+          const mapped = sess.taggedFiles.map(remap);
+          const changed = mapped.some((v, idx) => v !== sess.taggedFiles[idx]);
+          if (!changed) return sess;
+          sessionsChanged = true;
+          return { ...sess, taggedFiles: Array.from(new Set(mapped)) };
+        });
+        return {
+          openFilePaths: nextOpen,
+          editorDrafts: nextDrafts,
+          selectedFilePath: nextSelected,
+          filePreview: nextPreview,
+          chatSessions: nextSessions,
+        };
+      });
+      if (sessionsChanged) {
+        void tauriApi.persistChatSessions(root, get().chatSessions);
+      }
+      const g = get().graph;
+      if (
+        g &&
+        g.nodes.some((n) => normalizeNodeFiles(n).some((fp) => remap(fp) !== fp))
+      ) {
+        get().updateGraph(
+          (prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) => {
+              const cur = normalizeNodeFiles(n);
+              if (!cur.some((fp) => remap(fp) !== fp)) return n;
+              const next = Array.from(new Set(cur.map(remap)));
+              return { ...n, files: next, file: next[0] ?? null };
+            }),
+          }),
+          false
+        );
+      }
+      get().showToast(`Renamed folder to ${renamedDir}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  duplicateWorkspaceFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().duplicateWorkspaceFile(relPath))) return false;
+    try {
+      const created = await tauriApi.duplicateWorkspaceFile(root, relPath);
+      await get().refreshFiles();
+      useLayoutStore.getState().openPanel('editor');
+      set((s) => ({
+        selectedFilePath: created.path,
+        filePreview: created,
+        openFilePaths: s.openFilePaths.includes(created.path)
+          ? s.openFilePaths
+          : [...s.openFilePaths, created.path],
+        editorDrafts: { ...s.editorDrafts, [created.path]: created.content },
+      }));
+      get().showToast(`Duplicated to ${created.path}`, 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  deleteWorkspaceFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().deleteWorkspaceFile(relPath))) return false;
+    try {
+      await tauriApi.deleteWorkspaceFile(root, relPath);
+      await get().refreshFiles();
+      const state = get();
+      const remaining = state.openFilePaths.filter((p) => p !== relPath);
+      const nextDrafts = { ...state.editorDrafts };
+      delete nextDrafts[relPath];
+      const nextSel =
+        state.selectedFilePath === relPath
+          ? remaining[remaining.length - 1] ?? null
+          : state.selectedFilePath;
+      let sessionsChanged = false;
+      const nextSessions = state.chatSessions.map((sess) => {
+        if (!sess.taggedFiles.includes(relPath)) return sess;
+        sessionsChanged = true;
+        return {
+          ...sess,
+          taggedFiles: sess.taggedFiles.filter((fp) => fp !== relPath),
+        };
+      });
+      set({
+        openFilePaths: remaining,
+        editorDrafts: nextDrafts,
+        selectedFilePath: nextSel,
+        filePreview: state.selectedFilePath === relPath ? null : state.filePreview,
+        chatSessions: nextSessions,
+      });
+      if (sessionsChanged) {
+        void tauriApi.persistChatSessions(root, nextSessions);
+      }
+      if (state.graph && state.graph.nodes.some((n) => normalizeNodeFiles(n).includes(relPath))) {
+        get().updateGraph(
+          (prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) => {
+              const cur = normalizeNodeFiles(n);
+              if (!cur.includes(relPath)) return n;
+              const next = cur.filter((fp) => fp !== relPath);
+              return { ...n, files: next, file: next[0] ?? null };
+            }),
+          }),
+          false
+        );
+      }
+      if (state.selectedFilePath === relPath && nextSel) {
+        void get().selectFile(nextSel, false);
+      }
+      get().showToast(`Deleted ${relPath}`);
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  deleteWorkspaceDir: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().deleteWorkspaceDir(relPath))) return false;
+    try {
+      await tauriApi.deleteWorkspaceDir(root, relPath);
+      await get().refreshFiles();
+      const state = get();
+      const matchesDir = (p: string) => p === relPath || p.startsWith(`${relPath}/`);
+      const remaining = state.openFilePaths.filter((p) => !matchesDir(p));
+      const nextDrafts: Record<string, string> = {};
+      for (const [k, v] of Object.entries(state.editorDrafts)) {
+        if (!matchesDir(k)) nextDrafts[k] = v;
+      }
+      const activeDeleted = Boolean(state.selectedFilePath && matchesDir(state.selectedFilePath));
+      const nextSel = activeDeleted ? remaining[remaining.length - 1] ?? null : state.selectedFilePath;
+      let sessionsChanged = false;
+      const nextSessions = state.chatSessions.map((sess) => {
+        if (!sess.taggedFiles.some(matchesDir)) return sess;
+        sessionsChanged = true;
+        return {
+          ...sess,
+          taggedFiles: sess.taggedFiles.filter((fp) => !matchesDir(fp)),
+        };
+      });
+      set({
+        openFilePaths: remaining,
+        editorDrafts: nextDrafts,
+        selectedFilePath: nextSel,
+        filePreview: activeDeleted ? null : state.filePreview,
+        chatSessions: nextSessions,
+      });
+      if (sessionsChanged) {
+        void tauriApi.persistChatSessions(root, nextSessions);
+      }
+      if (state.graph && state.graph.nodes.some((n) => normalizeNodeFiles(n).some(matchesDir))) {
+        get().updateGraph(
+          (prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) => {
+              const cur = normalizeNodeFiles(n);
+              if (!cur.some(matchesDir)) return n;
+              const next = cur.filter((fp) => !matchesDir(fp));
+              return { ...n, files: next, file: next[0] ?? null };
+            }),
+          }),
+          false
+        );
+      }
+      if (activeDeleted && nextSel) {
+        void get().selectFile(nextSel, false);
+      }
+      get().showToast(`Deleted folder ${relPath}`);
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  runWorkspaceSearch: async (query) => {
+    const root = get().rootPath;
+    set({ searchQuery: query });
+    if (!root || !query.trim()) {
+      set({ searchResults: [], searchingFiles: false });
+      return;
+    }
+    set({ searchingFiles: true });
+    try {
+      const results = await tauriApi.searchWorkspaceFiles(root, query);
+      if (get().searchQuery === query) {
+        set({ searchResults: results, searchingFiles: false });
+      }
+    } catch (err) {
+      set({ searchingFiles: false });
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  gitStageFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return;
+    if (!get().requireTrust(() => void get().gitStageFile(relPath))) return;
+    try {
+      await tauriApi.gitStageFile(root, relPath);
+      await get().refreshGitStatus();
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  gitUnstageFile: async (relPath) => {
+    const root = get().rootPath;
+    if (!root) return;
+    if (!get().requireTrust(() => void get().gitUnstageFile(relPath))) return;
+    try {
+      await tauriApi.gitUnstageFile(root, relPath);
+      await get().refreshGitStatus();
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  gitStageAll: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    if (!get().requireTrust(() => void get().gitStageAll())) return;
+    try {
+      await tauriApi.gitStageAll(root);
+      await get().refreshGitStatus();
+      get().showToast('Staged all changes', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  gitCommit: async (message) => {
+    const root = get().rootPath;
+    if (!root) return false;
+    if (!get().requireTrust(() => void get().gitCommit(message))) return false;
+    try {
+      const summary = await tauriApi.gitCommit(root, message);
+      await get().refreshGitStatus();
+      set({ selectedGitDiff: null });
+      get().showToast(summary || 'Committed changes', 'success');
+      return true;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return false;
+    }
+  },
+
+  refreshTasks: async () => {
+    try {
+      const tasks = await tauriApi.listBackgroundTasks();
+      const nextLogs: Record<string, string[]> = { ...get().taskLogs };
+      for (const t of tasks) {
+        if (!nextLogs[t.id] || nextLogs[t.id].length === 0) {
+          nextLogs[t.id] = t.logTail;
+        }
+      }
+      set({ tasks, taskLogs: nextLogs });
+    } catch {
+      /* ignore before backend ready */
+    }
+  },
+
+  startBackgroundTask: async (label, command) => {
+    const root = get().rootPath;
+    if (!root) return;
+    if (!get().requireTrust(() => void get().startBackgroundTask(label, command))) return;
+    try {
+      const info = await tauriApi.startBackgroundTask(root, label, command);
+      set((s) => ({
+        tasks: [info, ...s.tasks.filter((t) => t.id !== info.id)],
+        taskLogs: { ...s.taskLogs, [info.id]: info.logTail },
+      }));
+      get().showToast(`Started task: ${info.label}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  stopBackgroundTask: async (id) => {
+    try {
+      await tauriApi.stopBackgroundTask(id);
+      await get().refreshTasks();
+      get().showToast('Stopped background task');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  removeBackgroundTask: async (id) => {
+    try {
+      await tauriApi.removeBackgroundTask(id);
+      set((s) => {
+        const nextLogs = { ...s.taskLogs };
+        delete nextLogs[id];
+        return {
+          tasks: s.tasks.filter((t) => t.id !== id),
+          taskLogs: nextLogs,
+        };
+      });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  handleTaskOutput: (id, line) => {
+    set((s) => {
+      const prev = s.taskLogs[id] ?? [];
+      const next = prev.length >= 400 ? [...prev.slice(prev.length - 399), line] : [...prev, line];
+      return { taskLogs: { ...s.taskLogs, [id]: next } };
+    });
+  },
+
+  handleTaskStatus: (task) => {
+    set((s) => {
+      const exists = s.tasks.some((t) => t.id === task.id);
+      const tasks = exists
+        ? s.tasks.map((t) => (t.id === task.id ? task : t))
+        : [task, ...s.tasks];
+      return { tasks };
+    });
+  },
+
+  refreshSkills: async () => {
+    try {
+      const skills = await tauriApi.listSkills(get().rootPath);
+      set({ skills });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  createSkill: async (scope, name, description, body) => {
+    try {
+      await tauriApi.createSkill(get().rootPath, scope, name, description, body);
+      await get().refreshSkills();
+      get().showToast(`Created skill: ${name}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  installSkillFromGit: async (scope, repoUrl) => {
+    try {
+      const installed = await tauriApi.installSkillFromGit(get().rootPath, scope, repoUrl);
+      await get().refreshSkills();
+      get().showToast(`Installed ${installed.length} skill(s)`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  installSkillFromFolder: async (scope) => {
+    const folder = await pickSkillFolderDialog();
+    if (!folder) return;
+    try {
+      const skill = await tauriApi.installSkillFromPath(get().rootPath, scope, folder);
+      await get().refreshSkills();
+      get().showToast(`Installed skill: ${skill.name}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  installSkillFromFile: async (scope) => {
+    const file = await pickSkillFileDialog();
+    if (!file) return;
+    try {
+      const skill = await tauriApi.installSkillFromPath(get().rootPath, scope, file);
+      await get().refreshSkills();
+      get().showToast(`Installed skill: ${skill.name}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  toggleSkill: async (skill) => {
+    const cfg = get().config;
+    if (!cfg) {
+      get().showToast('Open a workspace folder to toggle per-workspace skill pinning', 'info');
+      return;
+    }
+    const disabled = new Set(cfg.disabledSkills ?? []);
+    const pinned = new Set(cfg.pinnedSkills ?? []);
+    if (skill.removable) {
+      if (skill.enabled) disabled.add(skill.id);
+      else disabled.delete(skill.id);
+    } else {
+      if (skill.enabled) pinned.delete(skill.id);
+      else pinned.add(skill.id);
+    }
+    await get().updateProjectConfig({
+      disabledSkills: Array.from(disabled),
+      pinnedSkills: Array.from(pinned),
+    });
+    await get().refreshSkills();
+  },
+
+  deleteSkill: async (skillId) => {
+    try {
+      await tauriApi.deleteSkill(get().rootPath, skillId);
+      await get().refreshSkills();
+      get().showToast('Removed skill');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  createBrowserTab: (rawUrl = 'https://www.google.com', activate = true) => {
+    const nextTab = createInitialBrowserTab(rawUrl);
+    set((s) => ({
+      browserTabs: [...s.browserTabs, nextTab],
+      ...(activate
+        ? {
+            activeBrowserTabId: nextTab.id,
+            browserUrl: nextTab.url,
+            browserLoading: false,
+            browserFetchResult: null,
+            browserNonce: nextTab.nonce,
+          }
+        : {}),
+    }));
+  },
+
+  selectBrowserTab: (tabId) => {
+    const target = get().browserTabs.find((t) => t.id === tabId);
+    if (!target) return;
+    set({
+      activeBrowserTabId: target.id,
+      browserUrl: target.url,
+      browserLoading: target.loading,
+      browserFetchResult: target.fetchResult,
+      browserNonce: target.nonce,
+    });
+  },
+
+  closeBrowserTab: (tabId) => {
+    if (isTauriRuntime()) {
+      void tauriApi.browserWebviewClose(tabId).catch(() => {});
+    }
+    set((s) => {
+      const remaining = s.browserTabs.filter((t) => t.id !== tabId);
+      if (remaining.length === 0) {
+        const fresh = createInitialBrowserTab('https://www.google.com');
+        return {
+          browserTabs: [fresh],
+          activeBrowserTabId: fresh.id,
+          browserUrl: fresh.url,
+          browserLoading: false,
+          browserFetchResult: null,
+          browserNonce: fresh.nonce,
+        };
+      }
+      const nextActive =
+        s.activeBrowserTabId === tabId
+          ? remaining[remaining.length - 1]
+          : remaining.find((t) => t.id === s.activeBrowserTabId) ?? remaining[0];
+      return {
+        browserTabs: remaining,
+        activeBrowserTabId: nextActive.id,
+        browserUrl: nextActive.url,
+        browserLoading: nextActive.loading,
+        browserFetchResult: nextActive.fetchResult,
+        browserNonce: nextActive.nonce,
+      };
+    });
+  },
+
+  setBrowserTabMode: (tabId, mode) => {
+    const tab = get().browserTabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    set((s) => ({
+      browserTabs: s.browserTabs.map((t) => (t.id === tabId ? { ...t, mode } : t)),
+    }));
+    if (mode === 'inspector') {
+      void get().inspectBrowserUrl(tab.url, tabId);
+    }
+  },
+
+  setBrowserTabZoom: (tabId, zoomPct) => {
+    const clamped = Math.max(25, Math.min(300, Math.round(zoomPct)));
+    set((s) => ({
+      browserTabs: s.browserTabs.map((t) =>
+        t.id === tabId ? { ...t, zoomPct: clamped } : t
+      ),
+    }));
+    if (isTauriRuntime()) {
+      void tauriApi.browserWebviewSetZoom(tabId, clamped / 100).catch(() => {});
+    }
+  },
+
+  stepBrowserTabZoom: (tabId, delta) => {
+    const tab = get().browserTabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    if (delta === 'reset') {
+      get().setBrowserTabZoom(tabId, 100);
+      return;
+    }
+    const current = tab.zoomPct ?? 100;
+    if (delta === 'in') {
+      const next = BROWSER_ZOOM_STEPS.find((step) => step > current) ?? 300;
+      get().setBrowserTabZoom(tabId, next);
+    } else {
+      const lower = [...BROWSER_ZOOM_STEPS].reverse().find((step) => step < current) ?? 25;
+      get().setBrowserTabZoom(tabId, lower);
+    }
+  },
+
+  navigateBrowser: async (rawUrl, openPanelFlag = false, overrideTabId) => {
+    const normalized = normalizeBrowserInput(rawUrl);
+    if (openPanelFlag) {
+      useLayoutStore.getState().openPanel('browser');
+    }
+    const targetId = overrideTabId ?? get().activeBrowserTabId;
+    const targetTab = get().browserTabs.find((t) => t.id === targetId);
+    const activeId = targetTab?.id ?? get().browserTabs[0]?.id;
+    if (!activeId) return;
+
+    const title = titleFromUrl(normalized);
+    set((s) => ({
+      activeBrowserTabId: activeId,
+      browserUrl: normalized,
+      browserNonce: s.browserNonce + 1,
+      browserLoading: true,
+      browserTabs: s.browserTabs.map((t) =>
+        t.id === activeId
+          ? { ...t, url: normalized, title, loading: true, nonce: t.nonce + 1 }
+          : t
+      ),
+    }));
+
+    if (isTauriRuntime()) {
+      try {
+        await tauriApi.browserWebviewNavigate(activeId, normalized);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+
+    const updatedTab = get().browserTabs.find((t) => t.id === activeId);
+    if (!isTauriRuntime() || updatedTab?.mode === 'inspector') {
+      await get().inspectBrowserUrl(normalized, activeId);
+    } else {
+      window.setTimeout(() => {
+        set((s) => ({
+          browserTabs: s.browserTabs.map((t) =>
+            t.id === activeId ? { ...t, loading: false } : t
+          ),
+          browserLoading: s.activeBrowserTabId === activeId ? false : s.browserLoading,
+        }));
+      }, 1500);
+    }
+  },
+
+  browserAction: async (action) => {
+    const tabId = get().activeBrowserTabId;
+    if (!tabId) return;
+    if (isTauriRuntime()) {
+      try {
+        await tauriApi.browserWebviewAction(tabId, action);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    } else if (action === 'reload') {
+      const tab = get().browserTabs.find((t) => t.id === tabId);
+      if (tab) await get().navigateBrowser(tab.url, false, tabId);
+    }
+  },
+
+  inspectBrowserUrl: async (overrideUrl, overrideTabId) => {
+    const tabId = overrideTabId ?? get().activeBrowserTabId;
+    const tab = get().browserTabs.find((t) => t.id === tabId);
+    const target = (overrideUrl ?? tab?.url ?? get().browserUrl).trim();
+    if (!target) return;
+    set((s) => ({
+      browserLoading: s.activeBrowserTabId === tabId ? true : s.browserLoading,
+      browserTabs: s.browserTabs.map((t) => (t.id === tabId ? { ...t, loading: true } : t)),
+    }));
+    try {
+      const result = await tauriApi.browserFetch(target);
+      set((s) => ({
+        browserTabs: s.browserTabs.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                url: result.finalUrl || target,
+                title: result.title || titleFromUrl(result.finalUrl || target),
+                fetchResult: result,
+                loading: false,
+              }
+            : t
+        ),
+        ...(s.activeBrowserTabId === tabId
+          ? {
+              browserFetchResult: result,
+              browserUrl: result.finalUrl || target,
+              browserLoading: false,
+            }
+          : {}),
+      }));
+    } catch (err) {
+      set((s) => ({
+        browserLoading: s.activeBrowserTabId === tabId ? false : s.browserLoading,
+        browserTabs: s.browserTabs.map((t) => (t.id === tabId ? { ...t, loading: false } : t)),
+      }));
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  handleBrowserTabUpdate: (payload) => {
+    set((s) => {
+      const nextTabs = s.browserTabs.map((t) => {
+        if (t.id !== payload.tabId) return t;
+        const nextUrl = payload.url ?? t.url;
+        const nextTitle =
+          payload.title && payload.title.trim()
+            ? payload.title.trim()
+            : payload.url
+              ? titleFromUrl(payload.url)
+              : t.title;
+        return {
+          ...t,
+          url: nextUrl,
+          title: nextTitle,
+          loading: payload.loading !== undefined && payload.loading !== null ? payload.loading : t.loading,
+        };
+      });
+      const active = nextTabs.find((t) => t.id === s.activeBrowserTabId);
+      return {
+        browserTabs: nextTabs,
+        ...(active
+          ? {
+              browserUrl: active.url,
+              browserLoading: active.loading,
+            }
+          : {}),
+      };
+    });
+  },
+
+  createChatSession: () => {
+    const state = get();
+    const nextIdx = state.chatSessions.length + 1;
+    const fresh = createEmptyChatSession(nextIdx);
+    const nextSessions = [...state.chatSessions, fresh];
+    set({
+      chatSessions: nextSessions,
+      activeChatSessionId: fresh.id,
+      chat: [],
+      pendingAttachments: [],
+      contextPct: 0,
+      modelUsage: emptyUsage(),
+    });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  selectChatSession: (sessionId) => {
+    const target = get().chatSessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const usage = usageFromSession(target);
+    set({
+      activeChatSessionId: target.id,
+      chat: target.messages,
+      contextPct: usage.contextPct,
+      modelUsage: usage,
+    });
+  },
+
+  closeChatSession: (sessionId) => {
+    const state = get();
+    if (state.isRunning && state.runningChatSessionId === sessionId) {
+      get().showToast('Stop the active response before closing this chat tab', 'info');
+      return;
+    }
+    const remaining = state.chatSessions.filter((s) => s.id !== sessionId);
+    const nextSessions = remaining.length > 0 ? remaining : [createEmptyChatSession(1)];
+    const nextActive =
+      state.activeChatSessionId === sessionId
+        ? nextSessions[nextSessions.length - 1]
+        : nextSessions.find((s) => s.id === state.activeChatSessionId) ?? nextSessions[0];
+    const usage = usageFromSession(nextActive);
+    set({
+      chatSessions: nextSessions,
+      activeChatSessionId: nextActive.id,
+      chat: nextActive.messages,
+      contextPct: usage.contextPct,
+      modelUsage: usage,
+    });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  renameChatSession: (sessionId, title) => {
+    const clean = title.trim();
+    if (!clean) return;
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === sessionId ? { ...s, title: clean, updatedAt: new Date().toISOString() } : s
+    );
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  toggleSessionSkillTag: (skillId) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const exists = s.taggedSkills.includes(skillId);
+      const taggedSkills = exists
+        ? s.taggedSkills.filter((id) => id !== skillId)
+        : [...s.taggedSkills, skillId];
+      return { ...s, taggedSkills, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  toggleSessionFileTag: (relPath) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const exists = s.taggedFiles.includes(relPath);
+      const taggedFiles = exists
+        ? s.taggedFiles.filter((p) => p !== relPath)
+        : [...s.taggedFiles, relPath];
+      return { ...s, taggedFiles, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  toggleSessionNodeTag: (nodeId) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const exists = s.taggedNodeIds.includes(nodeId);
+      const taggedNodeIds = exists
+        ? s.taggedNodeIds.filter((id) => id !== nodeId)
+        : [...s.taggedNodeIds, nodeId];
+      return { ...s, taggedNodeIds, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  clearSessionTags: () => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId
+        ? {
+            ...s,
+            taggedSkills: [],
+            taggedFiles: [],
+            taggedNodeIds: [],
+            updatedAt: new Date().toISOString(),
+          }
+        : s
+    );
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  attachFileToSelectedNode: (relPath) => {
+    const targetIds =
+      get().selectedNodeIds.length > 0
+        ? get().selectedNodeIds
+        : get().selectedNodeId
+          ? [get().selectedNodeId!]
+          : [];
+    if (targetIds.length === 0) {
+      get().showToast('Select one or more Canvas nodes first');
+      return;
+    }
+    const idSet = new Set(targetIds);
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (!idSet.has(n.id)) return n;
+        const current = normalizeNodeFiles(n);
+        if (!current.includes(relPath)) current.push(relPath);
+        return { ...n, files: current, file: current[0] ?? null };
+      }),
+    }));
+    get().showToast(`Attached ${relPath}`, 'success');
+  },
+
+  attachExternalFilesToNode: async (nodeId) => {
+    const paths = await pickExternalFilesDialog('Attach Files to Node');
+    if (paths.length === 0) return;
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== nodeId) return n;
+        const current = normalizeNodeFiles(n);
+        for (const p of paths) {
+          if (!current.includes(p)) current.push(p);
+        }
+        return { ...n, files: current, file: current[0] ?? null };
+      }),
+    }));
+    get().showToast(`Attached ${paths.length} ${paths.length === 1 ? 'file' : 'files'}`, 'success');
+  },
+
+  removeFileFromNode: (nodeId, filePath) => {
+    get().updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== nodeId) return n;
+        const next = normalizeNodeFiles(n).filter((f) => f !== filePath);
+        return { ...n, files: next, file: next[0] ?? null };
+      }),
+    }));
+  },
+
+  pickChatAttachments: async () => {
+    const paths = await pickExternalFilesDialog('Attach Images or External Files to Chat');
+    if (paths.length === 0) return;
+    const loaded: ChatAttachment[] = [];
+    for (const p of paths) {
+      try {
+        const att = await tauriApi.readAttachment(p);
+        loaded.push(att);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+    if (loaded.length > 0) {
+      set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...loaded] }));
+      get().showToast(`Attached ${loaded.length} ${loaded.length === 1 ? 'file' : 'files'}`, 'success');
+    }
+  },
+
+  addInlineAttachment: (attachment) =>
+    set((s) => ({ pendingAttachments: [...s.pendingAttachments, attachment] })),
+
+  removePendingAttachment: (id) =>
+    set((s) => ({ pendingAttachments: s.pendingAttachments.filter((a) => a.id !== id) })),
+
+  createManualSnapshot: async (label = 'Manual Snapshot') => {
+    const state = get();
+    if (!state.rootPath || !state.graph) return;
+    try {
+      const snap = await tauriApi.createSnapshot(state.rootPath, label, state.graph);
+      set({ snapshots: [snap, ...state.snapshots] });
+      get().showToast(`Saved ${snap.id}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  restoreSnapshot: async (snapshotId) => {
+    const state = get();
+    if (!state.rootPath) return;
+    if (!get().requireTrust(() => void get().restoreSnapshot(snapshotId))) return;
+    try {
+      const [graph, note] = await tauriApi.restoreSnapshot(state.rootPath, snapshotId);
+      const spec = await tauriApi.persistGraph(state.rootPath, graph);
+      set({ graph, spec });
+      await get().refreshFiles();
+      get().showToast(note, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  sendChat: async (prompt) => {
+    const state = get();
+    const trimmed = prompt.trim();
+    if ((!trimmed && state.pendingAttachments.length === 0) || !state.rootPath || !state.graph || !state.config) {
+      return;
+    }
+    if (!get().requireTrust(() => void get().sendChat(trimmed))) return;
+
+    const targetSessionId = state.activeChatSessionId;
+    const activeSession =
+      state.chatSessions.find((s) => s.id === targetSessionId) ?? state.chatSessions[0];
+    if (!activeSession) return;
+
+    const scopedNode =
+      state.graph.nodes.find((n) => n.id === state.scopedNodeId) ?? null;
+    const taggedNodes = state.graph.nodes.filter((n) =>
+      activeSession.taggedNodeIds.includes(n.id)
+    );
+    const attachments = [...state.pendingAttachments];
+    const finalPrompt = trimmed || 'Inspect the attached file(s) and summarize.';
+
+    const optimisticUser: ChatMessage = {
+      id: `local-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      role: 'user',
+      text: finalPrompt,
+      scopeNodeTitle: scopedNode?.title ?? null,
+      attachments,
+      activitySteps: [],
+    };
+
+    const autoTitle =
+      activeSession.messages.length === 0 && /^Chat \d+$/.test(activeSession.title)
+        ? finalPrompt.replace(/\s+/g, ' ').slice(0, 30) + (finalPrompt.length > 30 ? '...' : '')
+        : activeSession.title;
+
+    const priorMessages = activeSession.messages;
+    const providerId = state.config.defaultProvider;
+    const sessionIdOverride = activeSession.sessionIds[providerId] ?? null;
+
+    const withUserSessions = state.chatSessions.map((s) =>
+      s.id === activeSession.id
+        ? {
+            ...s,
+            title: autoTitle,
+            updatedAt: new Date().toISOString(),
+            messages: [...s.messages, optimisticUser],
+          }
+        : s
+    );
+
+    set({
+      chatSessions: withUserSessions,
+      chat: [...priorMessages, optimisticUser],
+      runningChatSessionId: activeSession.id,
+      pendingAttachments: [],
+      isRunning: true,
+      runProgressLabel: `Chat (${state.config.defaultProvider})`,
+      streamingTurn: {
+        provider: state.config.defaultProvider,
+        statusLabel: `Starting ${state.config.defaultProvider} (${state.config.defaultModel})...`,
+        thinkingText: '',
+        text: '',
+        steps: [],
+        pendingDiff: null,
+        startedAtMs: Date.now(),
+      },
+    });
+    void tauriApi.persistChatSessions(state.rootPath, withUserSessions);
+
+    try {
+      const assistant = await tauriApi.sendChatTurn({
+        folderPath: state.rootPath,
+        prompt: finalPrompt,
+        scopedNode,
+        attachments,
+        graph: state.graph,
+        config: state.config,
+        sessionIdOverride,
+        isolatedSession: true,
+        taggedSkills: activeSession.taggedSkills,
+        taggedFiles: activeSession.taggedFiles,
+        taggedNodes,
+        priorMessages,
+      });
+      set((s) => {
+        const nextSessions = s.chatSessions.map((sess) =>
+          sess.id === activeSession.id
+            ? {
+                ...sess,
+                updatedAt: new Date().toISOString(),
+                messages: [...sess.messages, assistant],
+              }
+            : sess
+        );
+        const currentActive = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+        return {
+          chatSessions: nextSessions,
+          chat: currentActive?.messages ?? s.chat,
+          isRunning: false,
+          runningChatSessionId: null,
+          runProgressLabel: null,
+          streamingTurn: null,
+        };
+      });
+      if (get().rootPath) {
+        await tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
+      }
+      await get().refreshFiles();
+      void get().refreshQuotaUsage();
+    } catch (err) {
+      const errText = formatIpcError(err);
+      const errMsg: ChatMessage = {
+        id: `err-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        role: 'assistant',
+        text: `Execution failed: ${errText}`,
+        meta: `${state.config?.defaultProvider ?? 'backend'} · Error`,
+        activitySteps: [],
+      };
+      set((s) => {
+        const nextSessions = s.chatSessions.map((sess) => {
+          if (sess.id !== activeSession.id) return sess;
+          const nextIds = { ...sess.sessionIds };
+          if (sessionIdOverride) delete nextIds[providerId];
+          return {
+            ...sess,
+            sessionIds: nextIds,
+            updatedAt: new Date().toISOString(),
+            messages: [...sess.messages, errMsg],
+          };
+        });
+        const currentActive = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+        return {
+          chatSessions: nextSessions,
+          chat: currentActive?.messages ?? s.chat,
+          isRunning: false,
+          runningChatSessionId: null,
+          runProgressLabel: null,
+          streamingTurn: null,
+        };
+      });
+      if (get().rootPath) {
+        void tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
+      }
+      void get().refreshQuotaUsage();
+      get().showToast(errText, 'error');
+    }
+  },
+
+  editAndResendMessage: async (messageId, newText) => {
+    const state = get();
+    const trimmed = newText.trim();
+    if (!trimmed || !state.rootPath || state.isRunning) return;
+    const idx = state.chat.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+
+    const targetMsg = state.chat[idx];
+    const kept = state.chat.slice(0, idx);
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId
+        ? { ...s, messages: kept, updatedAt: new Date().toISOString() }
+        : s
+    );
+    set({
+      chatSessions: nextSessions,
+      chat: kept,
+      pendingAttachments: targetMsg.attachments ?? [],
+    });
+    try {
+      await tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+    await get().sendChat(trimmed);
+  },
+
+  revertToBeforeMessage: async (messageId) => {
+    const state = get();
+    if (!state.rootPath || state.isRunning) return;
+    const idx = state.chat.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+
+    const kept = state.chat.slice(0, idx);
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId
+        ? { ...s, messages: kept, updatedAt: new Date().toISOString() }
+        : s
+    );
+    set({ chatSessions: nextSessions, chat: kept });
+    try {
+      await tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      get().showToast('Reverted conversation to before selected message');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  clearChatSession: async () => {
+    const state = get();
+    if (!state.rootPath || state.isRunning) return;
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId
+        ? {
+            ...s,
+            messages: [],
+            sessionIds: {},
+            contextUsed: 0,
+            contextSize: 0,
+            updatedAt: new Date().toISOString(),
+          }
+        : s
+    );
+    set((s) => ({
+      chatSessions: nextSessions,
+      chat: [],
+      pendingAttachments: [],
+      contextPct: 0,
+      modelUsage: {
+        ...s.modelUsage,
+        contextUsed: 0,
+        contextSize: 0,
+        contextPct: 0,
+      },
+    }));
+    try {
+      await tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      get().showToast('Cleared active chat tab and reset provider session', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  compactChatSession: async () => {
+    const state = get();
+    if (!state.rootPath || state.isRunning || state.chat.length === 0) return;
+    const recent = state.chat.slice(-12);
+    const lines: string[] = [
+      '## Compacted Session Handoff',
+      '',
+      `Condensed ${state.chat.length} messages from workspace \`${state.folderName || 'workspace'}\`. Provider session IDs were reset so the next prompt starts with a fresh context window.`,
+      '',
+    ];
+    for (const msg of recent) {
+      const label = msg.role === 'user' ? 'User' : 'Assistant';
+      const cleaned = msg.text.replace(/\s+/g, ' ').trim();
+      const excerpt = cleaned.length > 260 ? `${cleaned.slice(0, 260)}...` : cleaned;
+      const scope = msg.scopeNodeTitle ? ` [${msg.scopeNodeTitle}]` : '';
+      lines.push(`- **${label}${scope}:** ${excerpt || '(empty)'}`);
+    }
+    const summaryMsg: ChatMessage = {
+      id: `compact-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      role: 'assistant',
+      text: lines.join('\n'),
+      meta: 'Context compacted · Fresh provider session',
+      activitySteps: [],
+    };
+    const nextChat = [summaryMsg];
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId
+        ? {
+            ...s,
+            messages: nextChat,
+            sessionIds: {},
+            contextUsed: 0,
+            updatedAt: new Date().toISOString(),
+          }
+        : s
+    );
+    set((s) => ({
+      chatSessions: nextSessions,
+      chat: nextChat,
+      pendingAttachments: [],
+      contextPct: 0,
+      modelUsage: {
+        ...s.modelUsage,
+        contextUsed: 0,
+        contextPct: 0,
+      },
+    }));
+    try {
+      await tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      get().showToast('Compacted chat context and reset provider session', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  exportChatMarkdown: async () => {
+    const state = get();
+    if (state.chat.length === 0) {
+      get().showToast('No chat messages to export', 'info');
+      return;
+    }
+    const slug = (state.folderName || 'axonweft').replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const dest = await pickSaveChatMarkdownDialog(`${slug}-chat.md`);
+    if (!dest) return;
+    const blocks: string[] = [
+      `# Axonweft Chat Transcript: ${state.folderName || 'Workspace'}`,
+      '',
+      `Exported: ${new Date().toISOString()}`,
+      '',
+    ];
+    for (const msg of state.chat) {
+      const heading = msg.role === 'user' ? '## User' : '## Assistant';
+      const meta = [msg.timestamp, msg.meta, msg.scopeNodeTitle ? `Node: ${msg.scopeNodeTitle}` : null]
+        .filter(Boolean)
+        .join(' | ');
+      blocks.push(heading);
+      if (meta) blocks.push(`_${meta}_`);
+      blocks.push('');
+      if (msg.thinkingText && msg.thinkingText.trim()) {
+        blocks.push('<details><summary>Thinking</summary>');
+        blocks.push('');
+        blocks.push(msg.thinkingText.trim());
+        blocks.push('');
+        blocks.push('</details>');
+        blocks.push('');
+      }
+      blocks.push(msg.text.trim() || '_Empty message_');
+      blocks.push('');
+    }
+    try {
+      await tauriApi.exportTextFile(dest, blocks.join('\n'));
+      get().showToast('Exported chat transcript (.md)', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  exportFlowJson: async () => {
+    const state = get();
+    if (!state.graph) return;
+    const slug = (state.folderName || 'axonweft').replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const dest = await pickSaveFlowJsonDialog(`${slug}-flow.json`);
+    if (!dest) return;
+    try {
+      const json = JSON.stringify(state.graph, null, 2);
+      await tauriApi.exportTextFile(dest, json);
+      get().showToast(`Exported flow (${state.graph.nodes.length} nodes)`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  importFlowJson: async () => {
+    const state = get();
+    if (!state.rootPath || !state.graph) return;
+    const src = await pickOpenFlowJsonDialog();
+    if (!src) return;
+    try {
+      const imported = await tauriApi.importFlowJson(src);
+      const normalized: FlowGraph = {
+        ...imported,
+        nodes: imported.nodes.map((n) => ({
+          ...n,
+          files: normalizeNodeFiles(n),
+          notes: n.notes ?? '',
+          runState: 'idle',
+        })),
+      };
+      const laidOut = computeTidyLayout(normalized);
+      get().updateGraph(() => laidOut, true);
+      const firstId = laidOut.nodes[0]?.id ?? null;
+      set({
+        selectedNodeId: firstId,
+        selectedNodeIds: firstId ? [firstId] : [],
+        scopedNodeId: null,
+      });
+      get().showToast(`Imported flow (${laidOut.nodes.length} nodes)`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  runFlow: async (planOnly, retryFromNodeId = null) => {
+    const state = get();
+    if (!state.rootPath || !state.graph) return;
+    if (!planOnly && !get().requireTrust(() => void get().runFlow(planOnly, retryFromNodeId))) {
+      return;
+    }
+
+    set({
+      isRunning: true,
+      runProgressLabel: planOnly ? 'Planning flow...' : 'Starting run...',
+      streamingTurn: {
+        provider: state.config?.defaultProvider ?? 'claude',
+        statusLabel: planOnly ? 'Auditing flow specification...' : 'Executing flow...',
+        thinkingText: '',
+        text: '',
+        steps: [],
+        pendingDiff: null,
+        startedAtMs: Date.now(),
+      },
+    });
+
+    try {
+      const record = await tauriApi.executeFlowRun({
+        folderPath: state.rootPath,
+        graph: state.graph,
+        planOnly,
+        retryFromNodeId,
+      });
+      const snapshots = await tauriApi.listSnapshots(state.rootPath);
+      set((s) => ({
+        isRunning: false,
+        runProgressLabel: null,
+        streamingTurn: null,
+        snapshots,
+        runs: s.runs.some((r) => r.id === record.id) ? s.runs : [record, ...s.runs],
+      }));
+      await get().refreshFiles();
+      void get().refreshQuotaUsage();
+      get().showToast(`${record.kind}: ${record.status}`);
+    } catch (err) {
+      set({ isRunning: false, runProgressLabel: null, streamingTurn: null });
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  stopRun: async () => {
+    try {
+      await tauriApi.stopActiveRun();
+      set({ isRunning: false, runProgressLabel: null });
+      get().showToast('Stopped active run');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  resolveDiffApproval: async (requestId, approved, messageId) => {
+    try {
+      await tauriApi.respondApproval(requestId, approved);
+      const nextStatus = approved ? 'approved' : 'denied';
+      set((s) => {
+        const nextChat = s.chat.map((msg) =>
+          (messageId && msg.id === messageId) || msg.diff?.requestId === requestId
+            ? { ...msg, diff: msg.diff ? { ...msg.diff, status: nextStatus } : null }
+            : msg
+        );
+        const nextSessions = s.chatSessions.map((sess) =>
+          sess.id === s.activeChatSessionId ? { ...sess, messages: nextChat } : sess
+        );
+        return {
+          streamingTurn:
+            s.streamingTurn?.pendingDiff?.requestId === requestId
+              ? {
+                  ...s.streamingTurn,
+                  pendingDiff: { ...s.streamingTurn.pendingDiff, status: nextStatus },
+                }
+              : s.streamingTurn,
+          chat: nextChat,
+          chatSessions: nextSessions,
+          fullDiffPayload:
+            s.fullDiffPayload?.diff.requestId === requestId ? null : s.fullDiffPayload,
+        };
+      });
+      if (get().rootPath) {
+        await tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
+      }
+      get().showToast(approved ? 'Approved action' : 'Denied action', approved ? 'success' : 'error');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  applyFlowPatch: async (messageId, accept) => {
+    const state = get();
+    const target = state.chat.find((m) => m.id === messageId);
+    if (!target?.flowPatch) return;
+    if (accept) {
+      const patch = target.flowPatch;
+      get().updateGraph((prev) => {
+        const nextGraph: FlowGraph = patch.replaceAll
+          ? {
+              ...prev,
+              nodes: patch.nodesToAdd.map((n) => ({ ...n, files: normalizeNodeFiles(n) })),
+              edges: patch.edgesToAdd,
+            }
+          : {
+              ...prev,
+              nodes: [
+                ...prev.nodes,
+                ...patch.nodesToAdd.map((n) => ({ ...n, files: normalizeNodeFiles(n) })),
+              ],
+              edges: [...prev.edges, ...patch.edgesToAdd],
+            };
+        return computeTidyLayout(nextGraph);
+      });
+    }
+    const nextChat = state.chat.map((m) =>
+      m.id === messageId && m.flowPatch
+        ? { ...m, flowPatch: { ...m.flowPatch, status: accept ? 'applied' : 'discarded' } }
+        : m
+    );
+    const nextSessions = state.chatSessions.map((s) =>
+      s.id === state.activeChatSessionId ? { ...s, messages: nextChat } : s
+    );
+    set({ chat: nextChat, chatSessions: nextSessions });
+    if (state.rootPath) {
+      await tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+    get().showToast(accept ? 'Applied flow patch to Canvas' : 'Discarded flow patch', accept ? 'success' : 'info');
+  },
+
+  queueTerminalCommand: (command) =>
+    set({ terminalCommandQueue: { id: Date.now(), command } }),
+
+  consumeTerminalCommand: (id) =>
+    set((s) => (s.terminalCommandQueue?.id === id ? { terminalCommandQueue: null } : {})),
+
+  handleAgentEvent: (event) => {
+    set((state) => {
+      const targetSessionId = state.runningChatSessionId ?? state.activeChatSessionId;
+
+      if (event.type === 'usageUpdate') {
+        const nextSessions = state.chatSessions.map((sess) => {
+          if (sess.id !== targetSessionId) return sess;
+          return {
+            ...sess,
+            contextSize: event.contextSize > 0 ? event.contextSize : sess.contextSize,
+            contextUsed: event.usedTokens > 0 ? event.usedTokens : sess.contextUsed,
+            sessionInputTokens: sess.sessionInputTokens + (event.inputTokens ?? 0),
+            sessionOutputTokens: sess.sessionOutputTokens + (event.outputTokens ?? 0),
+            sessionCostUsd: sess.sessionCostUsd + (event.costUsd ?? 0),
+            rateLimitStatus:
+              event.rateLimitStatus !== undefined && event.rateLimitStatus !== null
+                ? event.rateLimitStatus
+                : sess.rateLimitStatus,
+            rateLimitUtilization:
+              event.rateLimitUtilization !== undefined && event.rateLimitUtilization !== null
+                ? event.rateLimitUtilization
+                : sess.rateLimitUtilization,
+            rateLimitResetsAt:
+              event.rateLimitResetsAt !== undefined && event.rateLimitResetsAt !== null
+                ? event.rateLimitResetsAt
+                : sess.rateLimitResetsAt,
+            rateLimitType:
+              event.rateLimitType !== undefined && event.rateLimitType !== null
+                ? event.rateLimitType
+                : sess.rateLimitType,
+            fiveHourUtilization:
+              event.fiveHourUtilization !== undefined && event.fiveHourUtilization !== null
+                ? event.fiveHourUtilization
+                : sess.fiveHourUtilization,
+            fiveHourResetsAt:
+              event.fiveHourResetsAt !== undefined && event.fiveHourResetsAt !== null
+                ? event.fiveHourResetsAt
+                : sess.fiveHourResetsAt,
+            weeklyUtilization:
+              event.weeklyUtilization !== undefined && event.weeklyUtilization !== null
+                ? event.weeklyUtilization
+                : sess.weeklyUtilization,
+            weeklyResetsAt:
+              event.weeklyResetsAt !== undefined && event.weeklyResetsAt !== null
+                ? event.weeklyResetsAt
+                : sess.weeklyResetsAt,
+            lastProvider: event.provider || sess.lastProvider,
+          };
+        });
+        const activeSession = nextSessions.find((s) => s.id === state.activeChatSessionId);
+        const usage = usageFromSession(activeSession);
+        let nextQuota = state.quotaUsage;
+        if (
+          event.fiveHourUtilization !== undefined &&
+          event.fiveHourUtilization !== null ||
+          event.weeklyUtilization !== undefined &&
+          event.weeklyUtilization !== null
+        ) {
+          const baseQuota: ProviderQuotaUsage = nextQuota && nextQuota.provider === event.provider
+            ? nextQuota
+            : {
+                provider: event.provider,
+                model: state.config?.defaultModel ?? '',
+                planTier: nextQuota?.planTier ?? null,
+                fiveHour: null,
+                weekly: null,
+                modelWeekly: null,
+                note: null,
+                fetchedAt: new Date().toISOString(),
+              };
+          nextQuota = {
+            ...baseQuota,
+            fiveHour:
+              event.fiveHourUtilization !== undefined && event.fiveHourUtilization !== null
+                ? {
+                    label: '5-Hour Limit',
+                    usedPercent: event.fiveHourUtilization,
+                    resetsAt: event.fiveHourResetsAt ?? baseQuota.fiveHour?.resetsAt ?? null,
+                    status:
+                      event.fiveHourUtilization >= 100
+                        ? 'rejected'
+                        : event.fiveHourUtilization >= 75
+                          ? 'warning'
+                          : 'ok',
+                  }
+                : baseQuota.fiveHour,
+            weekly:
+              event.weeklyUtilization !== undefined && event.weeklyUtilization !== null
+                ? {
+                    label: baseQuota.weekly?.label ?? 'Weekly Limit',
+                    usedPercent: event.weeklyUtilization,
+                    resetsAt: event.weeklyResetsAt ?? baseQuota.weekly?.resetsAt ?? null,
+                    status:
+                      event.weeklyUtilization >= 100
+                        ? 'rejected'
+                        : event.weeklyUtilization >= 75
+                          ? 'warning'
+                          : 'ok',
+                  }
+                : baseQuota.weekly,
+            fetchedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          chatSessions: nextSessions,
+          contextPct: usage.contextPct,
+          modelUsage: usage,
+          quotaUsage: nextQuota,
+        };
+      }
+      if (event.type === 'turnComplete') {
+        const nextSessions = state.chatSessions.map((sess) => {
+          if (sess.id !== targetSessionId) return sess;
+          return {
+            ...sess,
+            turns: sess.turns + 1,
+            sessionInputTokens: sess.sessionInputTokens + (event.usage?.inputTokens ?? 0),
+            sessionOutputTokens: sess.sessionOutputTokens + (event.usage?.outputTokens ?? 0),
+            lastProvider: event.provider || sess.lastProvider,
+          };
+        });
+        const activeSession = nextSessions.find((s) => s.id === state.activeChatSessionId);
+        const usage = usageFromSession(activeSession);
+        return {
+          chatSessions: nextSessions,
+          modelUsage: usage,
+        };
+      }
+      const current: StreamingTurnState = state.streamingTurn ?? {
+        provider: 'backend',
+        statusLabel: 'Working...',
+        thinkingText: '',
+        text: '',
+        steps: [],
+        pendingDiff: null,
+        startedAtMs: Date.now(),
+      };
+      if (event.type === 'sessionInit') {
+        const nextSessions = state.chatSessions.map((sess) => {
+          if (sess.id !== targetSessionId) return sess;
+          return {
+            ...sess,
+            sessionIds: {
+              ...sess.sessionIds,
+              [event.provider]: event.sessionId,
+            },
+            lastProvider: event.provider,
+            lastModel: event.model,
+          };
+        });
+        const activeSession = nextSessions.find((s) => s.id === state.activeChatSessionId);
+        const usage = usageFromSession(activeSession);
+        return {
+          chatSessions: nextSessions,
+          modelUsage: usage,
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            statusLabel: `${event.provider} · Connected (${event.model}), waiting for response...`,
+          },
+        };
+      }
+      if (event.type === 'textDelta') {
+        return {
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            statusLabel: `${event.provider} · Streaming response...`,
+            text: current.text + event.text,
+          },
+        };
+      }
+      if (event.type === 'reasoningDelta') {
+        return {
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            statusLabel: `${event.provider} · Thinking...`,
+            thinkingText: current.thinkingText + event.text,
+          },
+        };
+      }
+      if (event.type === 'toolCall') {
+        const inputPreview = formatToolInputPreview(event.input, event.target);
+        return {
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            statusLabel: `${event.provider} · Running ${event.tool}...`,
+            steps: [
+              ...current.steps,
+              {
+                kind: 'tool',
+                label: event.tool,
+                target: event.target ?? null,
+                inputPreview,
+                lineCount: null,
+                status: 'running',
+              },
+            ],
+          },
+        };
+      }
+      if (event.type === 'toolResult') {
+        const nextSteps = [...current.steps];
+        for (let i = nextSteps.length - 1; i >= 0; i--) {
+          if (nextSteps[i].kind === 'tool' && nextSteps[i].status === 'running') {
+            const trimmed = event.output.trim();
+            nextSteps[i] = {
+              ...nextSteps[i],
+              status: event.isError ? 'error' : 'ok',
+              text: trimmed ? event.output.slice(0, 1200) : null,
+              lineCount: trimmed ? Math.max(1, event.output.split('\n').length) : null,
+            };
+            break;
+          }
+        }
+        return {
+          streamingTurn: {
+            ...current,
+            steps: nextSteps,
+          },
+        };
+      }
+      if (event.type === 'approvalRequest') {
+        return {
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            pendingDiff: {
+              filePath: event.filePath,
+              unifiedDiff: event.diff,
+              status: 'pending',
+              requestId: event.requestId,
+            },
+          },
+        };
+      }
+      return {};
+    });
+  },
+
+  handleNodeStateEvent: (nodeId, runState, progressLabel) => {
+    set((state) => ({
+      runProgressLabel: progressLabel ?? state.runProgressLabel,
+      graph: state.graph
+        ? {
+            ...state.graph,
+            nodes: state.graph.nodes.map((node) =>
+              node.id === nodeId ? { ...node, runState } : node
+            ),
+          }
+        : null,
+    }));
+  },
+
+  handleRunComplete: (record) => {
+    set((state) => ({
+      isRunning: false,
+      runProgressLabel: null,
+      runs: state.runs.some((r) => r.id === record.id)
+        ? state.runs
+        : [record, ...state.runs],
+    }));
+  },
+
+  handleChatMessage: (message) => {
+    set((state) => {
+      const targetId = state.runningChatSessionId ?? state.activeChatSessionId;
+      const nextSessions = state.chatSessions.map((sess) => {
+        if (sess.id !== targetId) return sess;
+        if (sess.messages.some((m) => m.id === message.id)) return sess;
+        return { ...sess, messages: [...sess.messages, message] };
+      });
+      const active = nextSessions.find((s) => s.id === state.activeChatSessionId);
+      return {
+        chatSessions: nextSessions,
+        chat: active?.messages ?? state.chat,
+      };
+    });
+  },
+
+  openSettings: (tab = 'providers') => set({ settingsOpen: true, settingsTab: tab }),
+  closeSettings: () => set({ settingsOpen: false }),
+  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setTrustModalOpen: (trustModalOpen) => set({ trustModalOpen }),
+  setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+  pushOverlayBlock: () => set((s) => ({ overlayBlockCount: s.overlayBlockCount + 1 })),
+  popOverlayBlock: () =>
+    set((s) => ({ overlayBlockCount: Math.max(0, s.overlayBlockCount - 1) })),
+  setFullDiffPayload: (fullDiffPayload) => set({ fullDiffPayload }),
+
+  showToast: (message, tone) => {
+    const inferredTone: ToastTone =
+      tone ??
+      (/fail|error|denied|cannot|missing|blocked|not found/i.test(message)
+        ? 'error'
+        : /saved|trusted|applied|approved|opened|copied|restored|added|ok|attached/i.test(message)
+          ? 'success'
+          : 'info');
+    const id = `toast-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    set((state) => ({
+      toasts: [...state.toasts.slice(-3), { id, message, tone: inferredTone }],
+    }));
+    window.setTimeout(() => {
+      set((state) => ({
+        toasts: state.toasts.filter((t) => t.id !== id),
+      }));
+    }, 3600);
+  },
+
+  dismissToast: (id) =>
+    set((state) => ({
+      toasts: state.toasts.filter((t) => t.id !== id),
+    })),
+}));

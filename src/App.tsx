@@ -1,0 +1,246 @@
+import { useCallback, useEffect } from 'react';
+import { StartScreen } from './components/chrome/StartScreen';
+import { StatusBar } from './components/chrome/StatusBar';
+import { TitleBar } from './components/chrome/TitleBar';
+import { TrustBanner, TrustModal } from './components/chrome/TrustModal';
+import { DockWorkspace } from './components/dock/DockWorkspace';
+import { CommandPaletteModal } from './components/modals/CommandPaletteModal';
+import { FullDiffModal } from './components/modals/FullDiffModal';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { ShortcutsModal } from './components/modals/ShortcutsModal';
+import { BrowserPanel } from './components/panels/BrowserPanel';
+import { CanvasPanel } from './components/panels/CanvasPanel';
+import { ChatPanel } from './components/panels/ChatPanel';
+import { EditorPanel } from './components/panels/EditorPanel';
+import { FilesPanel } from './components/panels/FilesPanel';
+import { InspectorPanel } from './components/panels/InspectorPanel';
+import { RunsPanel } from './components/panels/RunsPanel';
+import { SpecPanel } from './components/panels/SpecPanel';
+import { TerminalPanel } from './components/panels/TerminalPanel';
+import { ToastViewport } from './components/ui/ToastViewport';
+import { tauriApi } from './lib/tauriApi';
+import { PANEL_ORDER, useLayoutStore } from './store/layoutStore';
+import { useWorkspaceStore } from './store/workspaceStore';
+import type { PanelId } from './types/domain';
+
+export function App() {
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
+  const initializeApp = useWorkspaceStore((s) => s.initializeApp);
+  const handleAgentEvent = useWorkspaceStore((s) => s.handleAgentEvent);
+  const handleNodeStateEvent = useWorkspaceStore((s) => s.handleNodeStateEvent);
+  const handleRunComplete = useWorkspaceStore((s) => s.handleRunComplete);
+  const handleChatMessage = useWorkspaceStore((s) => s.handleChatMessage);
+  const handleTaskOutput = useWorkspaceStore((s) => s.handleTaskOutput);
+  const handleTaskStatus = useWorkspaceStore((s) => s.handleTaskStatus);
+  const navigateBrowser = useWorkspaceStore((s) => s.navigateBrowser);
+  const createBrowserTab = useWorkspaceStore((s) => s.createBrowserTab);
+  const handleBrowserTabUpdate = useWorkspaceStore((s) => s.handleBrowserTabUpdate);
+  const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
+  const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
+  const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
+  const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
+  const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
+  const zoomInApp = useWorkspaceStore((s) => s.zoomInApp);
+  const zoomOutApp = useWorkspaceStore((s) => s.zoomOutApp);
+  const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
+  const undo = useWorkspaceStore((s) => s.undo);
+  const redo = useWorkspaceStore((s) => s.redo);
+
+  const togglePanel = useLayoutStore((s) => s.togglePanel);
+  const openPanel = useLayoutStore((s) => s.openPanel);
+
+  useEffect(() => {
+    void initializeApp();
+  }, [initializeApp]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+
+    const bind = (promise: Promise<() => void>) => {
+      void promise.then((fn) => {
+        if (active) {
+          unlisteners.push(fn);
+        } else {
+          fn();
+        }
+      });
+    };
+
+    bind(tauriApi.onAgentEvent(handleAgentEvent));
+    bind(
+      tauriApi.onNodeState((ev) => handleNodeStateEvent(ev.nodeId, ev.state, ev.progressLabel))
+    );
+    bind(tauriApi.onRunComplete(handleRunComplete));
+    bind(tauriApi.onChatMessage(handleChatMessage));
+    bind(tauriApi.onTaskOutput((p) => handleTaskOutput(p.id, p.line)));
+    bind(tauriApi.onTaskStatus((p) => handleTaskStatus(p.task)));
+    bind(
+      tauriApi.onBrowserNavigate((p) => {
+        void navigateBrowser(p.url, p.openPanel !== false);
+      })
+    );
+    bind(
+      tauriApi.onBrowserTabUpdate((p) => {
+        handleBrowserTabUpdate(p);
+      })
+    );
+    bind(
+      tauriApi.onBrowserNewTab((p) => {
+        createBrowserTab(p.url, true);
+      })
+    );
+    bind(
+      tauriApi.onTerminalAgentCommand((p) => {
+        openPanel('terminal');
+        queueTerminalCommand(p.command);
+      })
+    );
+    bind(
+      tauriApi.onFilesChanged(() => {
+        void refreshFiles();
+      })
+    );
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [
+    handleAgentEvent,
+    handleNodeStateEvent,
+    handleRunComplete,
+    handleChatMessage,
+    handleTaskOutput,
+    handleTaskStatus,
+    navigateBrowser,
+    createBrowserTab,
+    handleBrowserTabUpdate,
+    queueTerminalCommand,
+    openPanel,
+    refreshFiles,
+  ]);
+
+  useEffect(() => {
+    const unsub = useLayoutStore.subscribe((state) => {
+      const store = useWorkspaceStore.getState();
+      if (!store.globalConfig) return;
+      const snapshot = state.exportSnapshot();
+      void store.updateGlobalConfig({ layoutJson: snapshot });
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const mod = ev.ctrlKey || ev.metaKey;
+      const tag = (document.activeElement?.tagName ?? '').toUpperCase();
+      const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (
+        mod &&
+        (ev.key === '=' || ev.key === '+' || ev.code === 'Equal' || ev.code === 'NumpadAdd')
+      ) {
+        ev.preventDefault();
+        void zoomInApp();
+      } else if (
+        mod &&
+        (ev.key === '-' || ev.key === '_' || ev.code === 'Minus' || ev.code === 'NumpadSubtract')
+      ) {
+        ev.preventDefault();
+        void zoomOutApp();
+      } else if (
+        mod &&
+        !ev.shiftKey &&
+        !ev.altKey &&
+        (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0')
+      ) {
+        ev.preventDefault();
+        void resetAppZoom();
+      } else if (mod && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        setPaletteOpen(true);
+      } else if (mod && ev.key === '/') {
+        ev.preventDefault();
+        setShortcutsOpen(!useWorkspaceStore.getState().shortcutsOpen);
+      } else if (mod && ev.shiftKey && ev.key.toLowerCase() === 'f' && rootPath) {
+        ev.preventDefault();
+        openPanel('files');
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('axonweft-focus-file-search'));
+        }, 40);
+      } else if (mod && ev.key.toLowerCase() === 'o') {
+        ev.preventDefault();
+        void openFolderPicker();
+      } else if (
+        mod &&
+        rootPath &&
+        ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(ev.key)
+      ) {
+        ev.preventDefault();
+        togglePanel(PANEL_ORDER[Number(ev.key) - 1]);
+      } else if (mod && !inField && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault();
+        undo();
+      } else if (mod && !inField && ev.key.toLowerCase() === 'y') {
+        ev.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    rootPath,
+    zoomInApp,
+    zoomOutApp,
+    resetAppZoom,
+    setPaletteOpen,
+    setShortcutsOpen,
+    openFolderPicker,
+    togglePanel,
+    openPanel,
+    undo,
+    redo,
+  ]);
+
+  const renderPanel = useCallback((id: PanelId) => {
+    switch (id) {
+      case 'canvas':
+        return <CanvasPanel />;
+      case 'chat':
+        return <ChatPanel />;
+      case 'files':
+        return <FilesPanel />;
+      case 'editor':
+        return <EditorPanel />;
+      case 'inspector':
+        return <InspectorPanel />;
+      case 'spec':
+        return <SpecPanel />;
+      case 'runs':
+        return <RunsPanel />;
+      case 'terminal':
+        return <TerminalPanel />;
+      case 'browser':
+        return <BrowserPanel />;
+    }
+  }, []);
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
+      <TitleBar />
+      <TrustBanner />
+      {rootPath ? <DockWorkspace renderPanel={renderPanel} /> : <StartScreen />}
+      <StatusBar />
+
+      <TrustModal />
+      <SettingsModal />
+      <CommandPaletteModal />
+      <ShortcutsModal />
+      <FullDiffModal />
+      <ToastViewport />
+    </div>
+  );
+}

@@ -1,0 +1,1814 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use crate::backends::{execute_backend_request, ApprovalBroker, BackendRequest};
+use crate::compiler::compile_graph;
+use crate::diagnostics::DiagnosticsLogger;
+use crate::error::{AxonError, AxonResult};
+use crate::mcp_bridge::HarnessBridgeHandle;
+use crate::process::{configure_tokio_command, run_probe_command, JobProcessHandle};
+use crate::security::{canonicalize_inside_root, check_command_denied, check_path_denied};
+use crate::skills::build_active_skills_prompt;
+use crate::storage::{
+    append_chat_message, append_run_record, create_snapshot, load_chat_messages,
+    load_global_config, load_project_config, save_project_config, RunLockManager,
+};
+use crate::tasks::BackgroundTaskManager;
+use crate::types::{
+    ActivityStep, AgentEvent, ChatAttachment, ChatMessage, DiffPayload, ExecutionMode, FlowEdge,
+    FlowGraph, FlowNode, FlowPatch, HookEvent, McpServerConfig, NodePort, NodeRunState, NodeType,
+    ProjectConfig, RunRecord,
+};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeStateEvent {
+    pub node_id: String,
+    pub state: NodeRunState,
+    pub progress_label: Option<String>,
+}
+
+#[derive(Clone)]
+struct ActiveCancellation {
+    token: CancellationToken,
+    job: JobProcessHandle,
+}
+
+pub struct ExecutionEngine {
+    run_locks: Arc<RunLockManager>,
+    approvals: ApprovalBroker,
+    active: Arc<Mutex<Option<ActiveCancellation>>>,
+    diagnostics: Arc<DiagnosticsLogger>,
+    bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
+    tasks: BackgroundTaskManager,
+}
+
+impl ExecutionEngine {
+    pub fn new(diagnostics: Arc<DiagnosticsLogger>, tasks: BackgroundTaskManager) -> Self {
+        Self {
+            run_locks: Arc::new(RunLockManager::default()),
+            approvals: ApprovalBroker::default(),
+            active: Arc::new(Mutex::new(None)),
+            diagnostics,
+            bridge: Arc::new(Mutex::new(None)),
+            tasks,
+        }
+    }
+
+    pub fn set_bridge(&self, handle: HarnessBridgeHandle) {
+        if let Ok(mut guard) = self.bridge.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    fn effective_mcp_servers(&self, config: &ProjectConfig) -> Vec<McpServerConfig> {
+        let mut servers = Vec::new();
+        if let Ok(guard) = self.bridge.lock() {
+            if let Some(ref handle) = *guard {
+                if let Some(builtin) = handle.as_mcp_server_config() {
+                    servers.push(builtin);
+                }
+            }
+        }
+        for srv in &config.mcp_servers {
+            if srv.enabled && !srv.command.trim().is_empty() {
+                servers.push(srv.clone());
+            }
+        }
+        servers
+    }
+
+    pub fn resolve_approval(&self, request_id: &str, approved: bool) -> bool {
+        self.approvals.resolve(request_id, approved)
+    }
+
+    pub fn stop_active(&self) -> bool {
+        self.approvals.cancel_all();
+        if let Ok(mut guard) = self.active.lock() {
+            if let Some(handle) = guard.take() {
+                handle.token.cancel();
+                handle.job.terminate_tree();
+                return true;
+            }
+        }
+        false
+    }
+
+    fn set_active(&self, token: CancellationToken, job: JobProcessHandle) {
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = Some(ActiveCancellation { token, job });
+        }
+    }
+
+    fn clear_active(&self) {
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = None;
+        }
+    }
+
+    /*
+        Run an interactive chat turn scoped to a specific chat tab session,
+        carrying session-tagged skills/files/nodes, external attachments, and
+        isolated per-tab provider session IDs.
+    */
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_chat_turn(
+        &self,
+        app: AppHandle,
+        root: PathBuf,
+        user_prompt: String,
+        scoped_node: Option<FlowNode>,
+        attachments: Vec<ChatAttachment>,
+        graph: FlowGraph,
+        mut config: ProjectConfig,
+        session_id_override: Option<String>,
+        isolated_session: bool,
+        tagged_skills: Vec<String>,
+        tagged_files: Vec<String>,
+        tagged_nodes: Vec<FlowNode>,
+        prior_messages_override: Option<Vec<ChatMessage>>,
+    ) -> AxonResult<ChatMessage> {
+        let global = load_global_config()?;
+        if !isolated_session {
+            if let Ok(disk_cfg) = load_project_config(&root) {
+                for (k, v) in disk_cfg.session_ids {
+                    config.session_ids.entry(k).or_insert(v);
+                }
+            }
+        }
+        let _lock = self.run_locks.acquire(&root)?;
+        let prior_messages = prior_messages_override
+            .unwrap_or_else(|| load_chat_messages(&root).unwrap_or_default());
+
+        let stored_attachments: Vec<ChatAttachment> = attachments
+            .iter()
+            .map(|a| ChatAttachment {
+                base64_data: None,
+                ..a.clone()
+            })
+            .collect();
+
+        let user_msg = ChatMessage {
+            id: format!("msg-{}", Uuid::new_v4()),
+            timestamp: Utc::now().to_rfc3339(),
+            role: "user".to_string(),
+            text: user_prompt.clone(),
+            meta: None,
+            scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
+            attachments: stored_attachments,
+            thinking_text: None,
+            activity_summary: None,
+            activity_steps: Vec::new(),
+            duration_ms: None,
+            diff: None,
+            flow_patch: None,
+        };
+        if !isolated_session {
+            append_chat_message(&root, &user_msg)?;
+        }
+
+        let folder_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace");
+        let spec = compile_graph(folder_name, &graph);
+
+        let mut effective_pinned = config.pinned_skills.clone();
+        for sid in &tagged_skills {
+            if !effective_pinned.iter().any(|existing| existing == sid) {
+                effective_pinned.push(sid.clone());
+            }
+        }
+        let effective_disabled: Vec<String> = config
+            .disabled_skills
+            .iter()
+            .filter(|id| !tagged_skills.iter().any(|t| t == *id))
+            .cloned()
+            .collect();
+
+        let full_prompt = build_chat_prompt(
+            &root,
+            &user_prompt,
+            scoped_node.as_ref(),
+            &attachments,
+            &prior_messages,
+            &spec.markdown,
+            graph.nodes.len(),
+            config.auto_load_repo_instructions,
+            &effective_disabled,
+            &effective_pinned,
+            &tagged_files,
+            &tagged_nodes,
+            &config.deny_rules,
+        );
+
+        let provider_id = config.default_provider.clone();
+        let model = config.default_model.clone();
+        let custom_cli = global
+            .custom_clis
+            .iter()
+            .find(|c| c.id == provider_id)
+            .cloned();
+
+        let used_session_id = if isolated_session {
+            session_id_override.filter(|s| !s.trim().is_empty())
+        } else {
+            session_id_override
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| config.session_ids.get(&provider_id).cloned())
+        };
+        let req = BackendRequest {
+            workspace_root: root.clone(),
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            prompt: full_prompt,
+            attachments,
+            effort: config.effort,
+            approval_mode: config.approval_mode,
+            session_id: used_session_id.clone(),
+            plan_only: config.approval_mode == crate::types::ApprovalMode::Plan,
+            strip_api_keys: config.strip_api_keys,
+            antigravity_transport: config.antigravity_transport.clone(),
+            custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
+            custom_cli,
+            direct_api_vendor: global.direct_api_vendor,
+            direct_api_base_url: global.direct_api_base_url.clone(),
+            mcp_servers: self.effective_mcp_servers(&config),
+        };
+
+        self.diagnostics.log(
+            "info",
+            "chat",
+            &format!("Starting chat turn with {provider_id} / {model}"),
+        );
+
+        let cancel = CancellationToken::new();
+        let job = JobProcessHandle::new_kill_on_close();
+        self.set_active(cancel.clone(), job.clone());
+
+        let turn_started = std::time::Instant::now();
+        run_hooks(&root, &config, HookEvent::SessionStart);
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+
+        let app_clone = app.clone();
+        let collector = tokio::spawn(async move {
+            let mut steps: Vec<ActivityStep> = Vec::new();
+            let mut thinking = String::new();
+            let mut partial_text = String::new();
+            let mut last_diff: Option<DiffPayload> = None;
+            let mut session_id: Option<String> = None;
+
+            while let Some(ev) = rx.recv().await {
+                let _ = app_clone.emit("agent://event", &ev);
+                match &ev {
+                    AgentEvent::SessionInit { session_id: sid, .. } => {
+                        session_id = Some(sid.clone());
+                    }
+                    AgentEvent::TextDelta { text, .. } => {
+                        partial_text.push_str(text);
+                    }
+                    AgentEvent::ReasoningDelta { text, .. } => {
+                        thinking.push_str(text);
+                    }
+                    AgentEvent::ToolCall {
+                        tool,
+                        target,
+                        input,
+                        ..
+                    } => {
+                        let input_preview = format_tool_input_preview(input, target.as_deref());
+                        steps.push(ActivityStep {
+                            kind: "tool".to_string(),
+                            label: tool.clone(),
+                            target: target.clone(),
+                            text: None,
+                            status: "running".to_string(),
+                            input_preview,
+                            line_count: None,
+                        });
+                    }
+                    AgentEvent::ToolResult { output, is_error, .. } => {
+                        let target_idx = steps
+                            .iter()
+                            .rposition(|s| s.kind == "tool" && s.status == "running")
+                            .or_else(|| steps.iter().rposition(|s| s.kind == "tool"));
+                        if let Some(last) = target_idx.and_then(|idx| steps.get_mut(idx)) {
+                            last.status = if *is_error {
+                                "error".to_string()
+                            } else {
+                                "ok".to_string()
+                            };
+                            let lines = output.lines().count().max(1);
+                            last.line_count = if output.trim().is_empty() {
+                                None
+                            } else {
+                                Some(lines)
+                            };
+                            last.text = if output.trim().is_empty() {
+                                None
+                            } else {
+                                Some(output.chars().take(1200).collect())
+                            };
+                        }
+                    }
+                    AgentEvent::ApprovalRequest {
+                        request_id,
+                        file_path,
+                        diff,
+                        ..
+                    } => {
+                        last_diff = Some(DiffPayload {
+                            file_path: file_path.clone(),
+                            unified_diff: diff.clone(),
+                            status: "pending".to_string(),
+                            request_id: Some(request_id.clone()),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            (steps, thinking, partial_text, last_diff, session_id)
+        });
+
+        let exec_result = execute_backend_request(
+            req,
+            tx,
+            self.approvals.clone(),
+            job,
+            cancel,
+        )
+        .await;
+
+        self.clear_active();
+        run_hooks(&root, &config, HookEvent::Stop);
+
+        let (steps, thinking, partial_text, last_diff, new_session) =
+            collector.await.unwrap_or_default();
+        if !isolated_session {
+            if let Some(sid) = new_session {
+                config.session_ids.insert(provider_id.clone(), sid);
+                let _ = save_project_config(&root, &config);
+            }
+        }
+
+        let response_text = match exec_result {
+            Ok(text) => {
+                self.diagnostics.log(
+                    "info",
+                    "chat",
+                    &format!("Completed chat turn with {provider_id} ({} chars)", text.len()),
+                );
+                if text.trim().is_empty() {
+                    "Completed turn with no text output.".to_string()
+                } else {
+                    text
+                }
+            }
+            Err(AxonError::Canceled) => {
+                if !partial_text.trim().is_empty() {
+                    format!("{}\n\n_(Stopped by user)_", partial_text.trim_end())
+                } else {
+                    "Turn stopped by user.".to_string()
+                }
+            }
+            Err(err) => {
+                if !isolated_session && used_session_id.is_some() && partial_text.trim().is_empty() {
+                    config.session_ids.remove(&provider_id);
+                    let _ = save_project_config(&root, &config);
+                }
+                self.diagnostics
+                    .log("error", "chat", &format!("Chat turn failed: {err}"));
+                return Err(err);
+            }
+        };
+
+        let flow_patch = extract_flow_patch(&response_text);
+        if let Some(ref patch) = flow_patch {
+            let _ = app.emit(
+                "agent://event",
+                AgentEvent::FlowPatchProposed {
+                    provider: provider_id.clone(),
+                    patch: patch.clone(),
+                },
+            );
+        }
+
+        execute_harness_action_fences(&app, &root, &self.tasks, &config.deny_rules, &response_text);
+
+        let thinking_opt = if thinking.trim().is_empty() {
+            None
+        } else {
+            Some(thinking.trim().to_string())
+        };
+
+        let summary = if steps.is_empty() && thinking_opt.is_none() {
+            None
+        } else {
+            let mut parts = Vec::new();
+            if thinking_opt.is_some() {
+                parts.push("Thought".to_string());
+            }
+            if !steps.is_empty() {
+                parts.push(format!("{} tool calls", steps.len()));
+            }
+            Some(parts.join(" · "))
+        };
+
+        let assistant_msg = ChatMessage {
+            id: format!("msg-{}", Uuid::new_v4()),
+            timestamp: Utc::now().to_rfc3339(),
+            role: "assistant".to_string(),
+            text: strip_flow_patch_fences(&response_text),
+            meta: Some(format!("{provider_id} / {model} ({:?})", config.effort)),
+            scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
+            attachments: Vec::new(),
+            thinking_text: thinking_opt,
+            activity_summary: summary,
+            activity_steps: steps,
+            duration_ms: Some(turn_started.elapsed().as_millis() as u64),
+            diff: last_diff,
+            flow_patch,
+        };
+        append_chat_message(&root, &assistant_msg)?;
+        Ok(assistant_msg)
+    }
+
+    /*
+        Execute the active FlowGraph in either Single-Shot Spec mode or
+        Stage-by-Stage DAG mode (optionally resuming from retry_from_node_id).
+    */
+    pub async fn run_flow(
+        &self,
+        app: AppHandle,
+        root: PathBuf,
+        graph: FlowGraph,
+        plan_only: bool,
+        retry_from_node_id: Option<String>,
+    ) -> AxonResult<RunRecord> {
+        let global = load_global_config()?;
+        let config = load_project_config(&root)?;
+        let _lock = self.run_locks.acquire(&root)?;
+
+        let folder_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace");
+        let spec = compile_graph(folder_name, &graph);
+
+        if let Some(err_issue) = spec.lint_issues.iter().find(|i| i.severity == "error") {
+            return Err(AxonError::InvalidInput(format!(
+                "Pre-flight lint failed [{}]: {}",
+                err_issue.code, err_issue.message
+            )));
+        }
+
+        let verify_commands = if !plan_only && config.verify_loop_enabled {
+            let cmds = collect_verify_commands(&graph, &config);
+            if cmds.is_empty() {
+                return Err(AxonError::InvalidInput(
+                    "Verify-Until-Pass requires at least one verification command (configure it in the Verify Loop popover or on any Canvas node).".to_string(),
+                ));
+            }
+            cmds
+        } else {
+            Vec::new()
+        };
+        let max_attempts: usize = if !verify_commands.is_empty() {
+            usize::from(config.verify_max_iterations.clamp(1, 10))
+        } else {
+            1
+        };
+
+        let checkpoint = if !plan_only && config.pre_run_checkpoint {
+            create_snapshot(&root, "Pre-Run Checkpoint", &graph).ok()
+        } else {
+            None
+        };
+
+        let cancel = CancellationToken::new();
+        let job = JobProcessHandle::new_kill_on_close();
+        self.set_active(cancel.clone(), job.clone());
+
+        run_hooks(&root, &config, HookEvent::SessionStart);
+
+        let kind = if plan_only {
+            "Plan".to_string()
+        } else if !verify_commands.is_empty() {
+            format!("Verify Loop (max {max_attempts}x)")
+        } else if retry_from_node_id.is_some() {
+            "Retry DAG".to_string()
+        } else if config.execution_mode == ExecutionMode::Dag {
+            "Run DAG".to_string()
+        } else {
+            "Run (Single-Shot)".to_string()
+        };
+
+        let mut tool_traces: Vec<String> = Vec::new();
+        let mut status = "OK".to_string();
+        let mut error_message: Option<String> = None;
+        let mut failed_node_id: Option<String> = None;
+        let mut used_providers: Vec<String> = Vec::new();
+
+        let ordered_nodes: Vec<FlowNode> = spec
+            .ordered_node_ids
+            .iter()
+            .filter_map(|id| graph.nodes.iter().find(|n| &n.id == id).cloned())
+            .collect();
+
+        let start_idx = retry_from_node_id
+            .as_deref()
+            .and_then(|rid| ordered_nodes.iter().position(|n| n.id == rid))
+            .unwrap_or(0);
+
+        for node in ordered_nodes.iter().skip(start_idx) {
+            emit_node_state(&app, &node.id, NodeRunState::Queued, None);
+        }
+
+        let mut prev_failure_fingerprint: Option<String> = None;
+        let mut repair_context: Option<String> = None;
+
+        for attempt in 1..=max_attempts {
+            if attempt == 1 {
+                if plan_only || config.execution_mode == ExecutionMode::SingleShot {
+                    let provider_id = config.default_provider.clone();
+                    if !used_providers.contains(&provider_id) {
+                        used_providers.push(provider_id.clone());
+                    }
+                    let prompt = if plan_only {
+                        format!(
+                            "Perform a read-only architectural audit of this specification against the repository. Do not edit files.\n\n{}",
+                            spec.markdown
+                        )
+                    } else {
+                        format!(
+                            "Implement this deterministic specification in the current workspace.\n\n{}",
+                            spec.markdown
+                        )
+                    };
+
+                    let req = build_backend_request(
+                        &root,
+                        &config,
+                        &global,
+                        &provider_id,
+                        &config.default_model,
+                        prompt,
+                        plan_only,
+                        self.effective_mcp_servers(&config),
+                    );
+
+                    let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+                    let app_clone = app.clone();
+                    let trace_task = tokio::spawn(async move {
+                        let mut traces = Vec::new();
+                        while let Some(ev) = rx.recv().await {
+                            if let AgentEvent::ToolCall { tool, target, .. } = &ev {
+                                traces.push(format!("{}({})", tool, target.as_deref().unwrap_or("")));
+                            }
+                            let _ = app_clone.emit("agent://event", &ev);
+                        }
+                        traces
+                    });
+
+                    if let Some(first) = ordered_nodes.first() {
+                        emit_node_state(
+                            &app,
+                            &first.id,
+                            NodeRunState::Running,
+                            Some(format!("Running {kind} ({provider_id})")),
+                        );
+                    }
+
+                    let res = execute_backend_request(
+                        req,
+                        tx,
+                        self.approvals.clone(),
+                        job.clone(),
+                        cancel.clone(),
+                    )
+                    .await;
+                    tool_traces.extend(trace_task.await.unwrap_or_default());
+
+                    match res {
+                        Ok(text) => {
+                            if verify_commands.is_empty() {
+                                for node in &ordered_nodes {
+                                    emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                                }
+                            }
+                            append_and_emit_chat_message(
+                                &app,
+                                &root,
+                                ChatMessage {
+                                    id: format!("msg-{}", Uuid::new_v4()),
+                                    timestamp: Utc::now().to_rfc3339(),
+                                    role: "assistant".to_string(),
+                                    text,
+                                    meta: Some(format!("{kind} · {provider_id} / {}", config.default_model)),
+                                    scope_node_title: None,
+                                    attachments: Vec::new(),
+                                    thinking_text: None,
+                                    activity_summary: Some(format!("{} tool calls", tool_traces.len())),
+                                    activity_steps: Vec::new(),
+                                    duration_ms: None,
+                                    diff: None,
+                                    flow_patch: None,
+                                },
+                            );
+                        }
+                        Err(AxonError::Canceled) => {
+                            status = "Stopped".to_string();
+                            for node in &ordered_nodes {
+                                emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            status = "Failed".to_string();
+                            error_message = Some(err.to_string());
+                            if let Some(first) = ordered_nodes.first() {
+                                failed_node_id = Some(first.id.clone());
+                                emit_node_state(&app, &first.id, NodeRunState::Failed, None);
+                            }
+                            break;
+                        }
+                    }
+                } else {
+                    let mut handoff_summaries: Vec<String> = Vec::new();
+                    let total = ordered_nodes.len();
+                    let mut dag_aborted = false;
+
+                    for (idx, node) in ordered_nodes.iter().enumerate().skip(start_idx) {
+                        let provider_id = if config.per_node_routing {
+                            node.provider
+                                .clone()
+                                .filter(|p| !p.trim().is_empty())
+                                .unwrap_or_else(|| config.default_provider.clone())
+                        } else {
+                            config.default_provider.clone()
+                        };
+                        let model = node
+                            .model
+                            .clone()
+                            .filter(|m| !m.trim().is_empty())
+                            .unwrap_or_else(|| config.default_model.clone());
+                        if !used_providers.contains(&provider_id) {
+                            used_providers.push(provider_id.clone());
+                        }
+
+                        let progress = format!("{}/{} {} ({provider_id})", idx + 1, total, node.title);
+                        emit_node_state(&app, &node.id, NodeRunState::Running, Some(progress));
+
+                        let handoff_prompt = build_dag_node_handoff(&spec.hash, node, &handoff_summaries);
+                        let req = build_backend_request(
+                            &root,
+                            &config,
+                            &global,
+                            &provider_id,
+                            &model,
+                            handoff_prompt,
+                            false,
+                            self.effective_mcp_servers(&config),
+                        );
+
+                        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+                        let app_clone = app.clone();
+                        let node_id_clone = node.id.clone();
+                        let trace_task = tokio::spawn(async move {
+                            let mut traces = Vec::new();
+                            while let Some(ev) = rx.recv().await {
+                                if let AgentEvent::ApprovalRequest { .. } = &ev {
+                                    emit_node_state(
+                                        &app_clone,
+                                        &node_id_clone,
+                                        NodeRunState::WaitingApproval,
+                                        None,
+                                    );
+                                }
+                                if let AgentEvent::ToolCall { tool, target, .. } = &ev {
+                                    traces.push(format!("{}({})", tool, target.as_deref().unwrap_or("")));
+                                }
+                                let _ = app_clone.emit("agent://event", &ev);
+                            }
+                            traces
+                        });
+
+                        let step_res = execute_backend_request(
+                            req,
+                            tx,
+                            self.approvals.clone(),
+                            job.clone(),
+                            cancel.clone(),
+                        )
+                        .await;
+                        tool_traces.extend(trace_task.await.unwrap_or_default());
+
+                        match step_res {
+                            Ok(summary_text) => {
+                                emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                                let snippet: String = summary_text.chars().take(400).collect();
+                                handoff_summaries.push(format!("[{}] {}", node.title, snippet));
+                            }
+                            Err(AxonError::Canceled) => {
+                                status = "Stopped".to_string();
+                                for remaining in ordered_nodes.iter().skip(idx) {
+                                    emit_node_state(&app, &remaining.id, NodeRunState::Canceled, None);
+                                }
+                                dag_aborted = true;
+                                break;
+                            }
+                            Err(err) => {
+                                status = "Failed".to_string();
+                                error_message = Some(err.to_string());
+                                failed_node_id = Some(node.id.clone());
+                                emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                for downstream in ordered_nodes.iter().skip(idx + 1) {
+                                    emit_node_state(&app, &downstream.id, NodeRunState::Canceled, None);
+                                }
+                                dag_aborted = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if dag_aborted {
+                        break;
+                    }
+                }
+            } else if let Some(ref failure_report) = repair_context {
+                let provider_id = config.default_provider.clone();
+                if !used_providers.contains(&provider_id) {
+                    used_providers.push(provider_id.clone());
+                }
+                if let Some(first) = ordered_nodes.first() {
+                    emit_node_state(
+                        &app,
+                        &first.id,
+                        NodeRunState::Running,
+                        Some(format!("Repair {attempt}/{max_attempts} ({provider_id})")),
+                    );
+                }
+
+                let repair_prompt = build_verify_repair_prompt(
+                    &spec.hash,
+                    attempt,
+                    max_attempts,
+                    failure_report,
+                    &spec.markdown,
+                );
+                let req = build_backend_request(
+                    &root,
+                    &config,
+                    &global,
+                    &provider_id,
+                    &config.default_model,
+                    repair_prompt,
+                    false,
+                    self.effective_mcp_servers(&config),
+                );
+                let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+                let app_clone = app.clone();
+                let trace_task = tokio::spawn(async move {
+                    let mut traces = Vec::new();
+                    while let Some(ev) = rx.recv().await {
+                        if let AgentEvent::ToolCall { tool, target, .. } = &ev {
+                            traces.push(format!("{}({})", tool, target.as_deref().unwrap_or("")));
+                        }
+                        let _ = app_clone.emit("agent://event", &ev);
+                    }
+                    traces
+                });
+
+                let res = execute_backend_request(
+                    req,
+                    tx,
+                    self.approvals.clone(),
+                    job.clone(),
+                    cancel.clone(),
+                )
+                .await;
+                tool_traces.extend(trace_task.await.unwrap_or_default());
+
+                match res {
+                    Ok(text) => {
+                        append_and_emit_chat_message(
+                            &app,
+                            &root,
+                            ChatMessage {
+                                id: format!("msg-{}", Uuid::new_v4()),
+                                timestamp: Utc::now().to_rfc3339(),
+                                role: "assistant".to_string(),
+                                text,
+                                meta: Some(format!(
+                                    "Repair {attempt}/{max_attempts} · {provider_id} / {}",
+                                    config.default_model
+                                )),
+                                scope_node_title: None,
+                                attachments: Vec::new(),
+                                thinking_text: None,
+                                activity_summary: Some(format!("Repair pass {attempt}/{max_attempts}")),
+                                activity_steps: Vec::new(),
+                                duration_ms: None,
+                                diff: None,
+                                flow_patch: None,
+                            },
+                        );
+                    }
+                    Err(AxonError::Canceled) => {
+                        status = "Stopped".to_string();
+                        for node in &ordered_nodes {
+                            emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
+                        }
+                        break;
+                    }
+                    Err(err) => {
+                        status = "Failed".to_string();
+                        error_message = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+
+            if verify_commands.is_empty() {
+                break;
+            }
+
+            let mut failed_outcome: Option<(Option<String>, VerifyCmdOutcome)> = None;
+            let mut canceled_verify = false;
+
+            for (constraint_node_id, verify_cmd) in &verify_commands {
+                if let Some(rule) = check_command_denied(verify_cmd, &config.deny_rules) {
+                    failed_outcome = Some((
+                        constraint_node_id.clone(),
+                        VerifyCmdOutcome {
+                            command: verify_cmd.clone(),
+                            success: false,
+                            exit_code: None,
+                            output: format!("Verify command blocked by deny rule: {rule}"),
+                        },
+                    ));
+                    break;
+                }
+                let target_node_id = constraint_node_id
+                    .as_deref()
+                    .or_else(|| ordered_nodes.last().map(|n| n.id.as_str()));
+                if let Some(nid) = target_node_id {
+                    emit_node_state(
+                        &app,
+                        nid,
+                        NodeRunState::Running,
+                        Some(format!("Verify {attempt}/{max_attempts} · {verify_cmd}")),
+                    );
+                }
+
+                let verify_call_id = format!("verify-{attempt}-{}", Uuid::new_v4());
+                let _ = app.emit(
+                    "agent://event",
+                    AgentEvent::ToolCall {
+                        provider: "verify".to_string(),
+                        call_id: verify_call_id.clone(),
+                        tool: format!("verify[{attempt}/{max_attempts}]"),
+                        target: Some(verify_cmd.clone()),
+                        input: serde_json::json!({ "command": verify_cmd }),
+                    },
+                );
+
+                match run_verify_shell_command(&root, verify_cmd, &job, &cancel, 180).await {
+                    Ok(outcome) => {
+                        tool_traces.push(format!(
+                            "verify({verify_cmd}) -> exit {}",
+                            outcome.exit_code.unwrap_or(-1)
+                        ));
+                        let _ = app.emit(
+                            "agent://event",
+                            AgentEvent::ToolResult {
+                                provider: "verify".to_string(),
+                                call_id: verify_call_id,
+                                output: tail_chars(&outcome.output, 320),
+                                is_error: !outcome.success,
+                            },
+                        );
+                        if outcome.success {
+                            if let Some(nid) = constraint_node_id.as_deref() {
+                                emit_node_state(&app, nid, NodeRunState::Verified, None);
+                            }
+                        } else {
+                            if let Some(nid) = constraint_node_id.as_deref() {
+                                emit_node_state(&app, nid, NodeRunState::Failed, None);
+                            }
+                            failed_outcome = Some((constraint_node_id.clone(), outcome));
+                            break;
+                        }
+                    }
+                    Err(AxonError::Canceled) => {
+                        canceled_verify = true;
+                        status = "Stopped".to_string();
+                        for node in &ordered_nodes {
+                            emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
+                        }
+                        break;
+                    }
+                    Err(err) => {
+                        failed_outcome = Some((
+                            constraint_node_id.clone(),
+                            VerifyCmdOutcome {
+                                command: verify_cmd.clone(),
+                                success: false,
+                                exit_code: None,
+                                output: err.to_string(),
+                            },
+                        ));
+                        break;
+                    }
+                }
+            }
+
+            if canceled_verify {
+                break;
+            }
+
+            let Some((fail_nid, outcome)) = failed_outcome else {
+                for node in &ordered_nodes {
+                    emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                }
+                let passed_list = verify_commands
+                    .iter()
+                    .map(|(_, c)| format!("- `{c}` (exit `0`)"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                append_and_emit_chat_message(
+                    &app,
+                    &root,
+                    ChatMessage {
+                        id: format!("msg-{}", Uuid::new_v4()),
+                        timestamp: Utc::now().to_rfc3339(),
+                        role: "assistant".to_string(),
+                        text: format!(
+                            "### Verify-Until-Pass Passed (`{attempt}/{max_attempts}`)\n\nAll verification commands returned exit code `0`:\n\n{passed_list}"
+                        ),
+                        meta: Some(format!("Verify Loop · Passed on attempt {attempt}/{max_attempts}")),
+                        scope_node_title: None,
+                        attachments: Vec::new(),
+                        thinking_text: None,
+                        activity_summary: Some(format!("Verified on attempt {attempt}/{max_attempts}")),
+                        activity_steps: Vec::new(),
+                        duration_ms: None,
+                        diff: None,
+                        flow_patch: None,
+                    },
+                );
+                status = "OK".to_string();
+                break;
+            };
+
+            let fp = fingerprint_failure(&outcome.command, outcome.exit_code, &outcome.output);
+            let snippet = tail_chars(&outcome.output, 4000);
+            let exit_label = outcome
+                .exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "timeout/error".to_string());
+
+            if prev_failure_fingerprint.as_deref() == Some(fp.as_str()) {
+                status = "Failed".to_string();
+                failed_node_id = fail_nid.or_else(|| ordered_nodes.last().map(|n| n.id.clone()));
+                error_message = Some(format!(
+                    "Verify loop stalled on attempt {attempt}/{max_attempts}: `{}` repeated the exact same failure.",
+                    outcome.command
+                ));
+                append_and_emit_chat_message(
+                    &app,
+                    &root,
+                    ChatMessage {
+                        id: format!("msg-{}", Uuid::new_v4()),
+                        timestamp: Utc::now().to_rfc3339(),
+                        role: "assistant".to_string(),
+                        text: format!(
+                            "### Verify Loop Stopped Early (Stall Breaker)\n\nCommand `{}` repeated the identical failure (exit `{exit_label}`) on attempt `{attempt}/{max_attempts}`. Stopped to avoid wasting quota.\n\n```text\n{snippet}\n```",
+                            outcome.command
+                        ),
+                        meta: Some(format!("Verify Loop · Stall Breaker ({attempt}/{max_attempts})")),
+                        scope_node_title: None,
+                        attachments: Vec::new(),
+                        thinking_text: None,
+                        activity_summary: Some("Stopped by stall breaker".to_string()),
+                        activity_steps: Vec::new(),
+                        duration_ms: None,
+                        diff: None,
+                        flow_patch: None,
+                    },
+                );
+                break;
+            }
+
+            prev_failure_fingerprint = Some(fp);
+
+            if attempt == max_attempts {
+                status = "Failed".to_string();
+                failed_node_id = fail_nid.or_else(|| ordered_nodes.last().map(|n| n.id.clone()));
+                error_message = Some(format!(
+                    "Verification failed after {max_attempts}/{max_attempts} attempts: `{}` exited with {exit_label}.",
+                    outcome.command
+                ));
+                append_and_emit_chat_message(
+                    &app,
+                    &root,
+                    ChatMessage {
+                        id: format!("msg-{}", Uuid::new_v4()),
+                        timestamp: Utc::now().to_rfc3339(),
+                        role: "assistant".to_string(),
+                        text: format!(
+                            "### Verify-Until-Pass Failed (`{max_attempts}/{max_attempts}`)\n\nCommand `{}` still failed with exit `{exit_label}`. Use Rollback in the Runs panel to restore the pre-run checkpoint.\n\n```text\n{snippet}\n```",
+                            outcome.command
+                        ),
+                        meta: Some(format!("Verify Loop · Exhausted ({max_attempts}/{max_attempts})")),
+                        scope_node_title: None,
+                        attachments: Vec::new(),
+                        thinking_text: None,
+                        activity_summary: Some(format!("Failed after {max_attempts} attempts")),
+                        activity_steps: Vec::new(),
+                        duration_ms: None,
+                        diff: None,
+                        flow_patch: None,
+                    },
+                );
+                break;
+            }
+
+            repair_context = Some(format!(
+                "Command: {}\nExit Code: {}\nOutput (tail):\n{}",
+                outcome.command, exit_label, snippet
+            ));
+        }
+
+        self.clear_active();
+        run_hooks(&root, &config, HookEvent::Stop);
+
+        let backend_label = if used_providers.len() > 1 {
+            "Multi-CLI".to_string()
+        } else {
+            used_providers
+                .first()
+                .cloned()
+                .unwrap_or_else(|| config.default_provider.clone())
+        };
+
+        let record = RunRecord {
+            id: format!("run-{}", Uuid::new_v4()),
+            timestamp: Utc::now().to_rfc3339(),
+            kind,
+            status,
+            spec_hash: spec.hash,
+            backend_label,
+            node_count: graph.nodes.len(),
+            checkpoint_id: checkpoint.as_ref().map(|c| c.id.clone()),
+            git_ref: checkpoint.and_then(|c| c.git_ref),
+            tool_traces,
+            error_message,
+            failed_node_id,
+        };
+        append_run_record(&root, &record)?;
+        let _ = app.emit("run://complete", &record);
+        Ok(record)
+    }
+}
+
+fn append_and_emit_chat_message(app: &AppHandle, root: &Path, msg: ChatMessage) {
+    let _ = append_chat_message(root, &msg);
+    let _ = app.emit("chat://message", &msg);
+}
+
+fn emit_node_state(
+    app: &AppHandle,
+    node_id: &str,
+    state: NodeRunState,
+    progress_label: Option<String>,
+) {
+    let _ = app.emit(
+        "run://node-state",
+        NodeStateEvent {
+            node_id: node_id.to_string(),
+            state,
+            progress_label,
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_backend_request(
+    root: &Path,
+    config: &ProjectConfig,
+    global: &crate::types::GlobalConfig,
+    provider_id: &str,
+    model: &str,
+    prompt: String,
+    plan_only: bool,
+    mcp_servers: Vec<McpServerConfig>,
+) -> BackendRequest {
+    let custom_cli = global
+        .custom_clis
+        .iter()
+        .find(|c| c.id == provider_id)
+        .cloned();
+    BackendRequest {
+        workspace_root: root.to_path_buf(),
+        provider_id: provider_id.to_string(),
+        model: model.to_string(),
+        prompt,
+        attachments: Vec::new(),
+        effort: config.effort,
+        approval_mode: config.approval_mode,
+        session_id: config.session_ids.get(provider_id).cloned(),
+        plan_only,
+        strip_api_keys: config.strip_api_keys,
+        antigravity_transport: config.antigravity_transport.clone(),
+        custom_binary_override: global.custom_binary_paths.get(provider_id).cloned(),
+        custom_cli,
+        direct_api_vendor: global.direct_api_vendor,
+        direct_api_base_url: global.direct_api_base_url.clone(),
+        mcp_servers,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_chat_prompt(
+    root: &Path,
+    user_prompt: &str,
+    scoped_node: Option<&FlowNode>,
+    attachments: &[ChatAttachment],
+    prior_messages: &[ChatMessage],
+    spec_md: &str,
+    node_count: usize,
+    load_repo_instructions: bool,
+    disabled_skills: &[String],
+    pinned_skills: &[String],
+    tagged_files: &[String],
+    tagged_nodes: &[FlowNode],
+    deny_rules: &[String],
+) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "You are operating inside Axonweft, a visual logic-flow coding harness with a Built-in Browser, Terminal, Background Task runner, and Canvas.\n\
+         When MCP tools named `axonweft_*` are available (`axonweft_browser_open`, `axonweft_browser_fetch`, `axonweft_terminal_run`, `axonweft_task_start`, `axonweft_task_logs`, `axonweft_task_stop`), use them directly to preview apps, inspect URLs, run commands, or manage dev servers.\n\
+         If MCP tools are unavailable on your backend, you can trigger a harness action with a fenced ```axonweft-action JSON block: {\"action\":\"browser_open\",\"url\":\"http://localhost:5173\"} or {\"action\":\"task_start\",\"label\":\"Dev Server\",\"command\":\"npm run dev\"}.\n\
+         When the user asks you to create, design, scaffold, or modify Canvas flow nodes, \
+         include ONE fenced ```axonweft-flow-patch JSON block matching this schema:\n\
+         ```axonweft-flow-patch\n\
+         {\"summary\":\"Short summary\",\"replaceAll\":false,\"nodes\":[{\"id\":\"n1\",\"title\":\"Title\",\"tag\":\"STEP\",\"contract\":\"Concrete logic contract\",\"inputs\":[{\"id\":\"in\",\"label\":\"In\"}],\"outputs\":[{\"id\":\"out\",\"label\":\"Out\"}],\"files\":[],\"verifyCommand\":null}],\"edges\":[{\"source\":\"n1\",\"sourcePort\":\"out\",\"target\":\"n2\",\"targetPort\":\"in\"}]}\n\
+         ```\n\
+         Keep responses direct and grounded in the workspace.\n\n",
+    );
+
+    let skills_block = build_active_skills_prompt(root, disabled_skills, pinned_skills);
+    if !skills_block.is_empty() {
+        prompt.push_str(&skills_block);
+        prompt.push('\n');
+    }
+
+    if load_repo_instructions {
+        for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+            let path = root.join(name);
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let capped: String = text.chars().take(2000).collect();
+                prompt.push_str(&format!("Repo Instructions ({name}):\n{capped}\n\n"));
+            }
+        }
+    }
+
+    if let Some(node) = scoped_node {
+        prompt.push_str(&format!(
+            "Focused Node: {} [{}]\nContract: {}\n",
+            node.title, node.tag, node.contract
+        ));
+        if !node.files.is_empty() {
+            prompt.push_str(&format!("Attached Files: {}\n", node.files.join(", ")));
+        } else if let Some(file) = node.file.as_deref() {
+            prompt.push_str(&format!("Attached File: {file}\n"));
+        }
+        if !node.notes.trim().is_empty() {
+            prompt.push_str(&format!("Notes: {}\n", node.notes.trim()));
+        }
+        prompt.push('\n');
+    }
+
+    if !tagged_nodes.is_empty() {
+        prompt.push_str("Session-Tagged Canvas Nodes (Active Throughout Entire Session):\n");
+        for node in tagged_nodes.iter().take(8) {
+            prompt.push_str(&format!(
+                "- {} [{}]: {}\n",
+                node.title,
+                node.tag,
+                node.contract.trim()
+            ));
+            if !node.files.is_empty() {
+                prompt.push_str(&format!("  Files: {}\n", node.files.join(", ")));
+            }
+            if !node.notes.trim().is_empty() {
+                prompt.push_str(&format!("  Notes: {}\n", node.notes.trim()));
+            }
+        }
+        prompt.push('\n');
+    }
+
+    if !tagged_files.is_empty() {
+        prompt.push_str("Session-Tagged Workspace Files (Active Throughout Entire Session):\n");
+        for rel in tagged_files.iter().take(8) {
+            if check_path_denied(rel, "read", deny_rules).is_some() {
+                continue;
+            }
+            let Ok(target) = canonicalize_inside_root(root, Path::new(rel)) else {
+                continue;
+            };
+            if let Ok(bytes) = std::fs::read(&target) {
+                let slice = &bytes[..bytes.len().min(12 * 1024)];
+                let excerpt: String = String::from_utf8_lossy(slice).chars().take(6000).collect();
+                prompt.push_str(&format!("### File: {rel}\n```\n{excerpt}\n```\n"));
+            }
+        }
+        prompt.push('\n');
+    }
+
+    if !attachments.is_empty() {
+        prompt.push_str("Attached External Files:\n");
+        for att in attachments {
+            prompt.push_str(&format!("- {} ({}, path: {})\n", att.name, att.mime_type, att.path));
+            if let Some(ref excerpt) = att.text_excerpt {
+                prompt.push_str(&format!("```\n{excerpt}\n```\n"));
+            }
+        }
+        prompt.push('\n');
+    }
+
+    if node_count > 0 {
+        prompt.push_str(&format!("Current Flow Spec ({node_count} nodes):\n{spec_md}\n"));
+    } else {
+        prompt.push_str("Current Canvas is empty (0 nodes).\n\n");
+    }
+
+    let recent_history: Vec<&ChatMessage> = prior_messages.iter().rev().take(6).rev().collect();
+    if !recent_history.is_empty() {
+        prompt.push_str("Recent Conversation Context:\n");
+        for m in recent_history {
+            let snippet: String = m.text.chars().take(400).collect();
+            prompt.push_str(&format!("{}: {}\n", m.role, snippet));
+        }
+        prompt.push('\n');
+    }
+
+    prompt.push_str(&format!("User Request:\n{user_prompt}"));
+    prompt
+}
+
+fn build_dag_node_handoff(spec_hash: &str, node: &FlowNode, prior_summaries: &[String]) -> String {
+    let mut packet = format!(
+        "Axonweft DAG NodeHandoff\nSpec Hash: {spec_hash}\nNode: {} ({}) [{}]\nContract:\n{}\n",
+        node.title, node.id, node.tag, node.contract
+    );
+    let mut all_files = node.files.clone();
+    if let Some(f) = node.file.as_deref().filter(|s| !s.trim().is_empty()) {
+        if !all_files.iter().any(|x| x == f) {
+            all_files.insert(0, f.to_string());
+        }
+    }
+    if !all_files.is_empty() {
+        packet.push_str(&format!("Target Files: {}\n", all_files.join(", ")));
+    }
+    if !node.notes.trim().is_empty() {
+        packet.push_str(&format!("Notes: {}\n", node.notes.trim()));
+    }
+    if !prior_summaries.is_empty() {
+        packet.push_str("\nUpstream Node Summaries:\n");
+        for item in prior_summaries {
+            packet.push_str(&format!("- {item}\n"));
+        }
+    }
+    packet.push_str("\nExecute this node deterministically and summarize changes concisely.");
+    packet
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPatchNode {
+    id: String,
+    #[serde(rename = "type")]
+    node_type: Option<String>,
+    title: String,
+    tag: Option<String>,
+    contract: Option<String>,
+    #[serde(default)]
+    inputs: Option<Vec<NodePort>>,
+    #[serde(default)]
+    outputs: Option<Vec<NodePort>>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    accent_color: Option<String>,
+    #[serde(default)]
+    verify_command: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPatchEdge {
+    source: String,
+    source_port: Option<String>,
+    target: String,
+    target_port: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFlowPatch {
+    summary: Option<String>,
+    #[serde(default)]
+    replace_all: bool,
+    #[serde(default)]
+    nodes: Vec<RawPatchNode>,
+    #[serde(default)]
+    edges: Vec<RawPatchEdge>,
+}
+
+/*
+    Parse a fenced ```axonweft-flow-patch JSON block emitted by any backend into
+    a positioned FlowPatch ready for one-click Apply on the Canvas.
+*/
+pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
+    let marker = "```axonweft-flow-patch";
+    let start = response.find(marker)?;
+    let rest = &response[start + marker.len()..];
+    let nl = rest.find('\n')?;
+    let after_header = &rest[nl + 1..];
+    let end = after_header.find("```")?;
+    let json_body = after_header[..end].trim();
+
+    let raw: RawFlowPatch = serde_json::from_str(json_body).ok()?;
+    if raw.nodes.is_empty() && raw.edges.is_empty() {
+        return None;
+    }
+
+    let suffix = &Uuid::new_v4().to_string()[..6];
+    let mut id_map = std::collections::HashMap::new();
+    let mut nodes_to_add = Vec::new();
+
+    for (idx, item) in raw.nodes.into_iter().enumerate() {
+        let legacy_type = match item.node_type.as_deref().unwrap_or("node") {
+            "trigger" => NodeType::Trigger,
+            "decision" => NodeType::Decision,
+            "action" => NodeType::Action,
+            "error" => NodeType::Error,
+            "constraint" => NodeType::Constraint,
+            _ => NodeType::Node,
+        };
+        let new_id = format!("node-{}-{suffix}", idx + 1);
+        id_map.insert(item.id.clone(), new_id.clone());
+        let col = idx % 4;
+        let row = idx / 4;
+        let derived_inputs = item.inputs.unwrap_or_else(|| match legacy_type {
+            NodeType::Trigger => Vec::new(),
+            _ => vec![NodePort {
+                id: "in".to_string(),
+                label: "In".to_string(),
+            }],
+        });
+        let derived_outputs = item.outputs.unwrap_or_else(|| match legacy_type {
+            NodeType::Decision => vec![
+                NodePort {
+                    id: "true".to_string(),
+                    label: "True".to_string(),
+                },
+                NodePort {
+                    id: "false".to_string(),
+                    label: "False".to_string(),
+                },
+            ],
+            NodeType::Error | NodeType::Constraint => Vec::new(),
+            _ => vec![NodePort {
+                id: "out".to_string(),
+                label: "Out".to_string(),
+            }],
+        });
+        nodes_to_add.push(FlowNode {
+            id: new_id,
+            node_type: NodeType::Node,
+            title: item.title,
+            tag: item
+                .tag
+                .unwrap_or_else(|| legacy_type.default_tag().to_string()),
+            contract: item.contract.unwrap_or_default(),
+            x: 80.0 + (col as f64) * 304.0,
+            y: 96.0 + (row as f64) * 208.0,
+            inputs: Some(derived_inputs),
+            outputs: Some(derived_outputs),
+            file: item.files.first().cloned(),
+            files: item.files,
+            notes: String::new(),
+            accent_color: item.accent_color,
+            verify_command: item.verify_command.filter(|c| !c.trim().is_empty()),
+            provider: None,
+            model: None,
+            run_state: NodeRunState::Idle,
+        });
+    }
+
+    let mut edges_to_add = Vec::new();
+    for (idx, edge) in raw.edges.into_iter().enumerate() {
+        let src = id_map.get(&edge.source).cloned().unwrap_or(edge.source);
+        let dst = id_map.get(&edge.target).cloned().unwrap_or(edge.target);
+        edges_to_add.push(FlowEdge {
+            id: format!("edge-{}-{suffix}", idx + 1),
+            source: src,
+            source_port: edge.source_port.unwrap_or_else(|| "out".to_string()),
+            target: dst,
+            target_port: edge.target_port.unwrap_or_else(|| "in".to_string()),
+        });
+    }
+
+    let summary = raw.summary.unwrap_or_else(|| {
+        format!(
+            "+{} nodes, +{} edges",
+            nodes_to_add.len(),
+            edges_to_add.len()
+        )
+    });
+
+    Some(FlowPatch {
+        summary,
+        replace_all: raw.replace_all,
+        nodes_to_add,
+        edges_to_add,
+        status: "pending".to_string(),
+    })
+}
+
+fn strip_flow_patch_fences(response: &str) -> String {
+    let marker = "```axonweft-flow-patch";
+    let Some(start) = response.find(marker) else {
+        return response.to_string();
+    };
+    let rest = &response[start + marker.len()..];
+    let Some(end) = rest.find("```") else {
+        return response.to_string();
+    };
+    let before = response[..start].trim_end();
+    let after = rest[end + 3..].trim_start();
+    if before.is_empty() && after.is_empty() {
+        "Prepared a flow patch for your Canvas. Click Apply to Flow below to add the nodes."
+            .to_string()
+    } else if after.is_empty() {
+        before.to_string()
+    } else if before.is_empty() {
+        after.to_string()
+    } else {
+        format!("{before}\n\n{after}")
+    }
+}
+
+fn execute_harness_action_fences(
+    app: &AppHandle,
+    root: &Path,
+    tasks: &BackgroundTaskManager,
+    deny_rules: &[String],
+    response: &str,
+) {
+    let marker = "```axonweft-action";
+    let mut rest = response;
+    while let Some(start) = rest.find(marker) {
+        let after = &rest[start + marker.len()..];
+        let Some(nl) = after.find('\n') else {
+            break;
+        };
+        let body_start = &after[nl + 1..];
+        let Some(end) = body_start.find("```") else {
+            break;
+        };
+        let raw_json = body_start[..end].trim();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) {
+            let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            match action {
+                "browser_open" => {
+                    if let Some(url) = val.get("url").and_then(|v| v.as_str()) {
+                        let _ = app.emit(
+                            "browser://navigate",
+                            serde_json::json!({ "url": url, "openPanel": true }),
+                        );
+                    }
+                }
+                "task_start" => {
+                    if let Some(cmd) = val.get("command").and_then(|v| v.as_str()) {
+                        if check_command_denied(cmd, deny_rules).is_none() {
+                            let label = val
+                                .get("label")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Agent Task")
+                                .to_string();
+                            let _ = tasks.start(Some(app.clone()), root, label, cmd.to_string());
+                        }
+                    }
+                }
+                "terminal_run" => {
+                    if let Some(cmd) = val.get("command").and_then(|v| v.as_str()) {
+                        if check_command_denied(cmd, deny_rules).is_none() {
+                            let _ = app.emit(
+                                "terminal://agent-command",
+                                serde_json::json!({ "command": cmd }),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &body_start[end + 3..];
+    }
+}
+
+fn run_hooks(root: &Path, config: &ProjectConfig, event: HookEvent) {
+    for hook in &config.hooks {
+        if !hook.enabled || hook.event != event || hook.command.trim().is_empty() {
+            continue;
+        }
+        if check_command_denied(&hook.command, &config.deny_rules).is_some() {
+            continue;
+        }
+        let mut parts = hook.command.split_whitespace();
+        let Some(program) = parts.next() else {
+            continue;
+        };
+        let args: Vec<&str> = parts.collect();
+        let _ = run_probe_command(program, &args, Some(root), 10);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct VerifyCmdOutcome {
+    command: String,
+    success: bool,
+    exit_code: Option<i32>,
+    output: String,
+}
+
+/*
+    Gather concrete verification commands from any flow node with a verify_command
+    first and project-level verify_command second, preserving order without duplicates.
+*/
+pub fn collect_verify_commands(
+    graph: &FlowGraph,
+    config: &ProjectConfig,
+) -> Vec<(Option<String>, String)> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut cmds: Vec<(Option<String>, String)> = Vec::new();
+
+    for node in &graph.nodes {
+        if let Some(cmd) = node
+            .verify_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            if !seen.iter().any(|s| s == cmd) {
+                seen.push(cmd.to_string());
+                cmds.push((Some(node.id.clone()), cmd.to_string()));
+            }
+        }
+    }
+
+    let project_cmd = config.verify_command.trim();
+    if !project_cmd.is_empty() && !seen.iter().any(|s| s == project_cmd) {
+        cmds.push((None, project_cmd.to_string()));
+    }
+
+    cmds
+}
+
+/*
+    Hash the failed command, exit code, and normalized output so consecutive
+    identical failures trip the stall breaker instead of burning remaining quota.
+*/
+pub fn fingerprint_failure(command: &str, exit_code: Option<i32>, output: &str) -> String {
+    let normalized: String = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut hasher = Sha256::new();
+    hasher.update(command.trim().as_bytes());
+    hasher.update(b"::");
+    hasher.update(exit_code.unwrap_or(-1).to_string().as_bytes());
+    hasher.update(b"::");
+    hasher.update(tail_chars(&normalized, 2000).as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.trim().to_string();
+    }
+    text.chars()
+        .skip(total - max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn format_tool_input_preview(input: &serde_json::Value, target: Option<&str>) -> Option<String> {
+    let truncate = |raw: &str| -> String {
+        let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let chars: Vec<char> = collapsed.chars().collect();
+        if chars.len() <= 84 {
+            collapsed
+        } else {
+            let head: String = chars.into_iter().take(81).collect();
+            format!("{head}...")
+        }
+    };
+
+    if let Some(obj) = input.as_object() {
+        let preferred = [
+            "command",
+            "cmd",
+            "path",
+            "file_path",
+            "filePath",
+            "pattern",
+            "query",
+            "prompt",
+            "url",
+            "label",
+            "action",
+        ];
+        for key in preferred {
+            if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
+                let t = val.trim();
+                if !t.is_empty() {
+                    return Some(format!("{key}={}", truncate(t)));
+                }
+            }
+        }
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let t = s.trim();
+                if !t.is_empty() {
+                    return Some(format!("{k}={}", truncate(t)));
+                }
+            }
+        }
+    }
+    target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(truncate)
+}
+
+fn build_verify_repair_prompt(
+    spec_hash: &str,
+    attempt: usize,
+    max_attempts: usize,
+    failure_report: &str,
+    spec_markdown: &str,
+) -> String {
+    format!(
+        "Axonweft Verify-Until-Pass Repair Pass ({attempt}/{max_attempts})\nSpec Hash: {spec_hash}\n\nThe verification command failed after the previous implementation pass:\n\n{failure_report}\n\nFix the exact root cause cleanly without breaking existing behavior or skipping tests. Do not weaken assertions to pass.\n\nReference Specification:\n{spec_markdown}"
+    )
+}
+
+/*
+    Run one concrete verification command inside the workspace with Windows
+    Job Object process-tree tracking, cancellation support, and hard timeout.
+*/
+async fn run_verify_shell_command(
+    root: &Path,
+    command_str: &str,
+    job: &JobProcessHandle,
+    cancel: &CancellationToken,
+    timeout_secs: u64,
+) -> AxonResult<VerifyCmdOutcome> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command_str]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-lc", command_str]);
+        c
+    };
+
+    cmd.current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_tokio_command(&mut cmd);
+
+    let child = cmd.spawn().map_err(|e| {
+        AxonError::ProcessFailed(format!("Failed to start verify command `{command_str}`: {e}"))
+    })?;
+    if let Some(pid) = child.id() {
+        job.assign_pid(pid);
+    }
+
+    let wait_future = child.wait_with_output();
+    let timed = tokio::select! {
+        _ = cancel.cancelled() => {
+            job.terminate_tree();
+            return Err(AxonError::Canceled);
+        }
+        res = tokio::time::timeout(Duration::from_secs(timeout_secs), wait_future) => res,
+    };
+
+    match timed {
+        Ok(Ok(out)) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+                (false, false) => format!("{stdout}\n{stderr}"),
+                (false, true) => stdout.into_owned(),
+                (true, false) => stderr.into_owned(),
+                (true, true) => "(no output)".to_string(),
+            };
+            Ok(VerifyCmdOutcome {
+                command: command_str.to_string(),
+                success: out.status.success(),
+                exit_code: out.status.code(),
+                output: combined,
+            })
+        }
+        Ok(Err(e)) => Err(AxonError::ProcessFailed(format!(
+            "Verify command `{command_str}` failed to complete: {e}"
+        ))),
+        Err(_) => {
+            job.terminate_tree();
+            Err(AxonError::ProcessFailed(format!(
+                "Verify command `{command_str}` timed out after {timeout_secs}s"
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn extracts_and_strips_flow_patch_from_assistant_response() {
+        let raw = "Here is a starter website flow:\n```axonweft-flow-patch\n{\"summary\":\"Single-page website flow\",\"nodes\":[{\"id\":\"n1\",\"type\":\"trigger\",\"title\":\"Page Load\",\"tag\":\"HTTP\",\"contract\":\"Serve index.html\"},{\"id\":\"n2\",\"type\":\"action\",\"title\":\"Render Layout\",\"tag\":\"STEP\",\"contract\":\"Mount hero and footer\"}],\"edges\":[{\"source\":\"n1\",\"sourcePort\":\"out\",\"target\":\"n2\"}]}\n```";
+        let patch = extract_flow_patch(raw).expect("patch should parse");
+        assert_eq!(patch.nodes_to_add.len(), 2);
+        assert_eq!(patch.edges_to_add.len(), 1);
+        assert_eq!(patch.edges_to_add[0].source, patch.nodes_to_add[0].id);
+        let cleaned = strip_flow_patch_fences(raw);
+        assert!(!cleaned.contains("axonweft-flow-patch"));
+    }
+
+    #[test]
+    fn collects_deduplicated_verify_commands_from_constraints_and_config() {
+        let mut graph = FlowGraph::starter_template();
+        if let Some(verify_node) = graph.nodes.iter_mut().find(|n| n.id == "node-test-1") {
+            verify_node.verify_command = Some("npm test".to_string());
+        }
+        let mut cfg = ProjectConfig::default();
+        cfg.verify_command = "npm test".to_string();
+
+        let cmds = collect_verify_commands(&graph, &cfg);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].1, "npm test");
+
+        cfg.verify_command = "npx tsc --noEmit".to_string();
+        let cmds2 = collect_verify_commands(&graph, &cfg);
+        assert_eq!(cmds2.len(), 2);
+        assert_eq!(cmds2[1].0, None);
+        assert_eq!(cmds2[1].1, "npx tsc --noEmit");
+    }
+
+    #[test]
+    fn failure_fingerprint_matches_identical_errors_across_whitespace() {
+        let fp1 = fingerprint_failure("npm test", Some(1), "FAIL src/app.test.ts\n  Expected 2");
+        let fp2 = fingerprint_failure("npm test", Some(1), "FAIL   src/app.test.ts   Expected 2\n");
+        let fp3 = fingerprint_failure("npm test", Some(1), "FAIL src/app.test.ts Expected 3");
+        assert_eq!(fp1, fp2);
+        assert_ne!(fp1, fp3);
+    }
+
+    #[tokio::test]
+    async fn runs_verify_shell_command_for_pass_and_fail_exit_codes() {
+        let dir = tempdir().expect("tempdir");
+        let job = JobProcessHandle::new_kill_on_close();
+        let cancel = CancellationToken::new();
+
+        let ok = run_verify_shell_command(dir.path(), "Write-Output 'verify-ok'", &job, &cancel, 15)
+            .await
+            .expect("ok command should run");
+        assert!(ok.success);
+        assert_eq!(ok.exit_code, Some(0));
+        assert!(ok.output.contains("verify-ok"));
+
+        let fail = run_verify_shell_command(dir.path(), "Write-Error 'boom'; exit 2", &job, &cancel, 15)
+            .await
+            .expect("failing command should return outcome");
+        assert!(!fail.success);
+        assert_eq!(fail.exit_code, Some(2));
+    }
+}

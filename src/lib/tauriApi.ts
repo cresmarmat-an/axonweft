@@ -1,0 +1,445 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import type {
+  AgentEvent,
+  BackgroundTaskInfo,
+  BrowserFetchResult,
+  ChatAttachment,
+  ChatMessage,
+  ChatSession,
+  CompiledSpec,
+  FileEntry,
+  FilePreview,
+  FlowGraph,
+  FlowNode,
+  GitWorkspaceStatus,
+  GlobalConfig,
+  McpProbeResult,
+  McpServerConfig,
+  NodeStateEvent,
+  ProjectConfig,
+  ProviderDetection,
+  ProviderQuotaUsage,
+  RunRecord,
+  SearchMatch,
+  SkillInfo,
+  SnapshotMeta,
+  UpdateCheckResult,
+  WorkspaceLoadResult,
+} from '../types/domain';
+
+export function formatIpcError(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const obj = err as { message?: string; code?: string };
+    if (obj.message) return obj.message;
+  }
+  return 'Unexpected backend error';
+}
+
+export async function pickFolderDialog(): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: 'Select Project Folder',
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickExternalFilesDialog(title = 'Attach Files or Images'): Promise<string[]> {
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title,
+    filters: [
+      {
+        name: 'Images & Files',
+        extensions: [
+          'png',
+          'jpg',
+          'jpeg',
+          'webp',
+          'gif',
+          'svg',
+          'pdf',
+          'md',
+          'txt',
+          'json',
+          'ts',
+          'tsx',
+          'js',
+          'jsx',
+          'rs',
+          'py',
+          'html',
+          'css',
+          'yaml',
+          'yml',
+          'toml',
+        ],
+      },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function pickSaveDiagnosticsDialog(): Promise<string | null> {
+  const selected = await save({
+    title: 'Export Redacted Diagnostics Bundle',
+    defaultPath: 'axonweft-diagnostics.txt',
+    filters: [{ name: 'Log Bundle', extensions: ['txt', 'log'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSkillFolderDialog(): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: 'Select Skill Folder (containing SKILL.md)',
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSkillFileDialog(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: 'Select SKILL.md File',
+    filters: [{ name: 'Markdown Skill', extensions: ['md'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSaveFlowJsonDialog(defaultName = 'axonweft-flow.json'): Promise<string | null> {
+  const selected = await save({
+    title: 'Export Canvas Flow JSON',
+    defaultPath: defaultName,
+    filters: [{ name: 'Axonweft Flow JSON', extensions: ['json'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickOpenFlowJsonDialog(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: 'Import Canvas Flow JSON',
+    filters: [{ name: 'Axonweft Flow JSON', extensions: ['json'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSaveChatMarkdownDialog(defaultName = 'axonweft-chat.md'): Promise<string | null> {
+  const selected = await save({
+    title: 'Export Chat Transcript (.md)',
+    defaultPath: defaultName,
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export const tauriApi = {
+  openWorkspace: (folderPath: string) =>
+    invoke<WorkspaceLoadResult>('open_workspace', { folderPath }),
+
+  getGlobalConfig: () => invoke<GlobalConfig>('get_global_config'),
+
+  updateGlobalConfig: (config: GlobalConfig) =>
+    invoke<GlobalConfig>('update_global_config', { config }),
+
+  listTrustedFolders: () => invoke<string[]>('list_trusted_folders'),
+
+  trustWorkspace: (folderPath: string) =>
+    invoke<string[]>('trust_workspace', { folderPath }),
+
+  revokeWorkspaceTrust: (folderPath: string) =>
+    invoke<string[]>('revoke_workspace_trust', { folderPath }),
+
+  persistGraph: (folderPath: string, graph: FlowGraph) =>
+    invoke<CompiledSpec>('persist_graph', { folderPath, graph }),
+
+  persistProjectConfig: (folderPath: string, config: ProjectConfig) =>
+    invoke<ProjectConfig>('persist_project_config', { folderPath, config }),
+
+  persistChatHistory: (folderPath: string, messages: ChatMessage[]) =>
+    invoke<void>('persist_chat_history', { folderPath, messages }),
+
+  persistChatSessions: (folderPath: string, sessions: ChatSession[]) =>
+    invoke<void>('persist_chat_sessions', { folderPath, sessions }),
+
+  resetWorkspaceClean: (folderPath: string) =>
+    invoke<[FlowGraph, CompiledSpec]>('reset_workspace_clean', { folderPath }),
+
+  createSnapshot: (folderPath: string, label: string, graph: FlowGraph) =>
+    invoke<SnapshotMeta>('create_workspace_snapshot', { folderPath, label, graph }),
+
+  listSnapshots: (folderPath: string) =>
+    invoke<SnapshotMeta[]>('list_workspace_snapshots', { folderPath }),
+
+  restoreSnapshot: (folderPath: string, snapshotId: string) =>
+    invoke<[FlowGraph, string]>('restore_workspace_snapshot', { folderPath, snapshotId }),
+
+  scanFiles: (folderPath: string, filter?: string) =>
+    invoke<FileEntry[]>('scan_workspace_files', {
+      folderPath,
+      filter: filter && filter.trim() ? filter : null,
+    }),
+
+  readFilePreview: (folderPath: string, relPath: string) =>
+    invoke<FilePreview>('read_file_preview', { folderPath, relPath }),
+
+  writeWorkspaceFile: (folderPath: string, relPath: string, content: string) =>
+    invoke<FilePreview>('write_workspace_file', { folderPath, relPath, content }),
+
+  createWorkspaceFile: (folderPath: string, relPath: string) =>
+    invoke<FilePreview>('create_workspace_file', { folderPath, relPath }),
+
+  createWorkspaceDir: (folderPath: string, relPath: string) =>
+    invoke<string>('create_workspace_dir', { folderPath, relPath }),
+
+  renameWorkspaceFile: (folderPath: string, oldRelPath: string, newRelPath: string) =>
+    invoke<FilePreview>('rename_workspace_file', { folderPath, oldRelPath, newRelPath }),
+
+  renameWorkspaceDir: (folderPath: string, oldRelPath: string, newRelPath: string) =>
+    invoke<string>('rename_workspace_dir', { folderPath, oldRelPath, newRelPath }),
+
+  duplicateWorkspaceFile: (folderPath: string, relPath: string) =>
+    invoke<FilePreview>('duplicate_workspace_file', { folderPath, relPath }),
+
+  deleteWorkspaceFile: (folderPath: string, relPath: string) =>
+    invoke<void>('delete_workspace_file', { folderPath, relPath }),
+
+  deleteWorkspaceDir: (folderPath: string, relPath: string) =>
+    invoke<void>('delete_workspace_dir', { folderPath, relPath }),
+
+  searchWorkspaceFiles: (folderPath: string, query: string) =>
+    invoke<SearchMatch[]>('search_workspace_files', { folderPath, query }),
+
+  gitWorkspaceStatus: (folderPath: string) =>
+    invoke<GitWorkspaceStatus>('git_workspace_status', { folderPath }),
+
+  gitFileDiff: (folderPath: string, relPath: string) =>
+    invoke<string>('git_file_diff', { folderPath, relPath }),
+
+  gitDiscardFile: (folderPath: string, relPath: string) =>
+    invoke<void>('git_discard_file', { folderPath, relPath }),
+
+  gitStageFile: (folderPath: string, relPath: string) =>
+    invoke<void>('git_stage_file', { folderPath, relPath }),
+
+  gitUnstageFile: (folderPath: string, relPath: string) =>
+    invoke<void>('git_unstage_file', { folderPath, relPath }),
+
+  gitStageAll: (folderPath: string) =>
+    invoke<void>('git_stage_all', { folderPath }),
+
+  gitCommit: (folderPath: string, message: string) =>
+    invoke<string>('git_commit', { folderPath, message }),
+
+  exportTextFile: (destinationPath: string, content: string) =>
+    invoke<string>('export_text_file', { destinationPath, content }),
+
+  importFlowJson: (sourcePath: string) =>
+    invoke<FlowGraph>('import_flow_json', { sourcePath }),
+
+  readAttachment: (filePath: string) =>
+    invoke<ChatAttachment>('read_attachment', { filePath }),
+
+  browserFetch: (url: string) => invoke<BrowserFetchResult>('browser_fetch', { url }),
+
+  browserWebviewSync: (params: {
+    tabId: string;
+    url: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    visible: boolean;
+    zoomFactor?: number;
+  }) => invoke<void>('browser_webview_sync', params),
+
+  browserWebviewSetZoom: (tabId: string, zoomFactor: number) =>
+    invoke<void>('browser_webview_set_zoom', { tabId, zoomFactor }),
+
+  browserWebviewNavigate: (tabId: string, url: string) =>
+    invoke<string>('browser_webview_navigate', { tabId, url }),
+
+  browserWebviewAction: (tabId: string, action: 'back' | 'forward' | 'reload') =>
+    invoke<void>('browser_webview_action', { tabId, action }),
+
+  browserWebviewClose: (tabId: string) =>
+    invoke<void>('browser_webview_close', { tabId }),
+
+  browserWebviewHideAll: () => invoke<void>('browser_webview_hide_all'),
+
+  listBackgroundTasks: () => invoke<BackgroundTaskInfo[]>('list_background_tasks'),
+
+  startBackgroundTask: (folderPath: string, label: string, command: string) =>
+    invoke<BackgroundTaskInfo>('start_background_task', { folderPath, label, command }),
+
+  stopBackgroundTask: (id: string) => invoke<boolean>('stop_background_task', { id }),
+
+  removeBackgroundTask: (id: string) => invoke<boolean>('remove_background_task', { id }),
+
+  readBackgroundTaskLogs: (id: string, tail = 150) =>
+    invoke<string[]>('read_background_task_logs', { id, tail }),
+
+  listSkills: (folderPath?: string | null) =>
+    invoke<SkillInfo[]>('list_skills', { folderPath: folderPath ?? null }),
+
+  createSkill: (
+    folderPath: string | null,
+    scope: string,
+    name: string,
+    description: string,
+    body: string
+  ) => invoke<SkillInfo>('create_skill', { folderPath, scope, name, description, body }),
+
+  installSkillFromPath: (folderPath: string | null, scope: string, sourcePath: string) =>
+    invoke<SkillInfo>('install_skill_from_path', { folderPath, scope, sourcePath }),
+
+  installSkillFromGit: (folderPath: string | null, scope: string, repoUrl: string) =>
+    invoke<SkillInfo[]>('install_skill_from_git', { folderPath, scope, repoUrl }),
+
+  deleteSkill: (folderPath: string | null, skillId: string) =>
+    invoke<void>('delete_skill', { folderPath, skillId }),
+
+  probeMcpServer: (server: McpServerConfig) =>
+    invoke<McpProbeResult>('probe_mcp_server', { server }),
+
+  detectProviders: (folderPath?: string | null) =>
+    invoke<ProviderDetection[]>('detect_providers', {
+      folderPath: folderPath ?? null,
+    }),
+
+  getProviderQuotaUsage: (providerId: string, model: string) =>
+    invoke<ProviderQuotaUsage>('get_provider_quota_usage', {
+      providerId,
+      model,
+    }),
+
+  setDirectApiKey: (vendor: string, apiKey: string) =>
+    invoke<void>('set_direct_api_key', { vendor, apiKey }),
+
+  deleteDirectApiKey: (vendor: string) =>
+    invoke<void>('delete_direct_api_key', { vendor }),
+
+  sendChatTurn: (params: {
+    folderPath: string;
+    prompt: string;
+    scopedNode: FlowNode | null;
+    attachments: ChatAttachment[];
+    graph: FlowGraph;
+    config: ProjectConfig;
+    sessionIdOverride?: string | null;
+    isolatedSession?: boolean;
+    taggedSkills?: string[];
+    taggedFiles?: string[];
+    taggedNodes?: FlowNode[];
+    priorMessages?: ChatMessage[];
+  }) => invoke<ChatMessage>('send_chat_turn', params),
+
+  executeFlowRun: (params: {
+    folderPath: string;
+    graph: FlowGraph;
+    planOnly: boolean;
+    retryFromNodeId?: string | null;
+  }) =>
+    invoke<RunRecord>('execute_flow_run', {
+      folderPath: params.folderPath,
+      graph: params.graph,
+      planOnly: params.planOnly,
+      retryFromNodeId: params.retryFromNodeId ?? null,
+    }),
+
+  stopActiveRun: () => invoke<boolean>('stop_active_run'),
+
+  respondApproval: (requestId: string, approved: boolean) =>
+    invoke<boolean>('respond_approval', { requestId, approved }),
+
+  terminalSpawn: (id: string, folderPath: string, cols: number, rows: number) =>
+    invoke<void>('terminal_spawn', { id, folderPath, cols, rows }),
+
+  terminalWrite: (id: string, data: string) =>
+    invoke<void>('terminal_write', { id, data }),
+
+  terminalResize: (id: string, cols: number, rows: number) =>
+    invoke<void>('terminal_resize', { id, cols, rows }),
+
+  terminalKill: (id: string) => invoke<void>('terminal_kill', { id }),
+
+  terminalKillAll: () => invoke<void>('terminal_kill_all'),
+
+  exportRedactedLogs: (destinationPath: string) =>
+    invoke<string>('export_redacted_logs', { destinationPath }),
+
+  checkUpdates: (channel: string) =>
+    invoke<UpdateCheckResult>('check_updates', { channel }),
+
+  onAgentEvent: (handler: (event: AgentEvent) => void): Promise<UnlistenFn> =>
+    listen<AgentEvent>('agent://event', (ev) => handler(ev.payload)),
+
+  onNodeState: (handler: (event: NodeStateEvent) => void): Promise<UnlistenFn> =>
+    listen<NodeStateEvent>('run://node-state', (ev) => handler(ev.payload)),
+
+  onRunComplete: (handler: (record: RunRecord) => void): Promise<UnlistenFn> =>
+    listen<RunRecord>('run://complete', (ev) => handler(ev.payload)),
+
+  onChatMessage: (handler: (message: ChatMessage) => void): Promise<UnlistenFn> =>
+    listen<ChatMessage>('chat://message', (ev) => handler(ev.payload)),
+
+  onFilesChanged: (handler: (rootPath: string) => void): Promise<UnlistenFn> =>
+    listen<string>('workspace://files-changed', (ev) => handler(ev.payload)),
+
+  onTerminalData: (
+    handler: (payload: { id: string; data: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ id: string; data: string }>('terminal://data', (ev) => handler(ev.payload)),
+
+  onTerminalExit: (handler: (payload: { id: string }) => void): Promise<UnlistenFn> =>
+    listen<{ id: string }>('terminal://exit', (ev) => handler(ev.payload)),
+
+  onTerminalAgentCommand: (
+    handler: (payload: { command: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ command: string }>('terminal://agent-command', (ev) => handler(ev.payload)),
+
+  onTaskOutput: (handler: (payload: { id: string; line: string }) => void): Promise<UnlistenFn> =>
+    listen<{ id: string; line: string }>('task://output', (ev) => handler(ev.payload)),
+
+  onTaskStatus: (
+    handler: (payload: { task: BackgroundTaskInfo }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ task: BackgroundTaskInfo }>('task://status', (ev) => handler(ev.payload)),
+
+  onBrowserNavigate: (
+    handler: (payload: { url: string; openPanel?: boolean }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ url: string; openPanel?: boolean }>('browser://navigate', (ev) =>
+      handler(ev.payload)
+    ),
+
+  onBrowserTabUpdate: (
+    handler: (payload: {
+      tabId: string;
+      url?: string | null;
+      title?: string | null;
+      loading?: boolean | null;
+    }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{
+      tabId: string;
+      url?: string | null;
+      title?: string | null;
+      loading?: boolean | null;
+    }>('browser://tab-update', (ev) => handler(ev.payload)),
+
+  onBrowserNewTab: (
+    handler: (payload: { url: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ url: string }>('browser://new-tab', (ev) => handler(ev.payload)),
+};

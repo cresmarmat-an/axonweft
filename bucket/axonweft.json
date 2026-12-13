@@ -1,0 +1,40 @@
+{
+  "version": "0.1.0",
+  "description": "Windows desktop graphical-prompting and coding harness for local agent CLIs",
+  "homepage": "https://github.com/cresmarmat-an/axonweft",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.1.0/Axonweft_0.1.0_x64-setup.exe#/setup.exe"
+    }
+  },
+  "installer": {
+    "script": [
+      "Start-Process -Wait -FilePath \"$dir\\setup.exe\" -ArgumentList '/S', \"/D=$dir\"",
+      "Remove-Item -Force -ErrorAction SilentlyContinue \"$dir\\setup.exe\""
+    ]
+  },
+  "uninstaller": {
+    "script": [
+      "if (Test-Path \"$dir\\uninstall.exe\") { Start-Process -Wait -FilePath \"$dir\\uninstall.exe\" -ArgumentList '/S' }"
+    ]
+  },
+  "shortcuts": [
+    [
+      "axonweft.exe",
+      "Axonweft"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v$version/Axonweft_$version_x64-setup.exe#/setup.exe",
+        "hash": {
+          "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v$version/SHA256SUMS.txt",
+          "regex": "$sha256\\s+Axonweft_$version_x64-setup\\.exe"
+        }
+      }
+    }
+  }
+}

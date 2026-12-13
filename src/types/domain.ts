@@ -1,0 +1,514 @@
+export type NodeType = 'node' | 'trigger' | 'decision' | 'action' | 'error' | 'constraint';
+
+export interface NodePort {
+  id: string;
+  label: string;
+}
+
+export type NodeRunState =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'verified'
+  | 'failed'
+  | 'canceled';
+
+export type ApprovalMode = 'default' | 'acceptEdits' | 'plan' | 'auto';
+export type ExecutionMode = 'dag' | 'single-shot';
+export type ReasoningEffort = 'Low' | 'Medium' | 'High' | 'XHigh' | 'Max';
+export type CustomCliProtocol = 'acp' | 'ndjson' | 'plain';
+export type DirectApiVendor = 'anthropic' | 'openai' | 'gemini';
+export type HookEvent = 'SessionStart' | 'PreToolUse' | 'PostToolUse' | 'Stop';
+
+export type PanelId =
+  | 'canvas'
+  | 'chat'
+  | 'files'
+  | 'editor'
+  | 'inspector'
+  | 'spec'
+  | 'runs'
+  | 'terminal'
+  | 'browser';
+
+export type ZoneId = 'left' | 'center' | 'right' | 'bottom';
+export type ZoneMode = 'tabs' | 'split';
+
+export interface FlowNode {
+  id: string;
+  type: NodeType;
+  title: string;
+  tag: string;
+  contract: string;
+  x: number;
+  y: number;
+  inputs?: NodePort[];
+  outputs?: NodePort[];
+  file?: string | null;
+  files?: string[];
+  notes?: string;
+  accentColor?: string | null;
+  verifyCommand?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  runState: NodeRunState;
+}
+
+export interface FlowEdge {
+  id: string;
+  source: string;
+  sourcePort: string;
+  target: string;
+  targetPort: string;
+}
+
+export interface FlowGraph {
+  schemaVersion: string;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}
+
+export interface CustomCliConfig {
+  id: string;
+  name: string;
+  binary: string;
+  argsTemplate: string[];
+  statusArgs: string[];
+  protocol: CustomCliProtocol;
+  models: string[];
+  enabled: boolean;
+}
+
+export interface HookConfig {
+  id: string;
+  event: HookEvent;
+  command: string;
+  enabled: boolean;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  deferred: boolean;
+  enabled: boolean;
+}
+
+export interface ProjectConfig {
+  schemaVersion: string;
+  defaultProvider: string;
+  defaultModel: string;
+  effort: ReasoningEffort;
+  approvalMode: ApprovalMode;
+  executionMode: ExecutionMode;
+  perNodeRouting: boolean;
+  antigravityTransport: string;
+  stripApiKeys: boolean;
+  autoLoadRepoInstructions: boolean;
+  syncSpecFile: boolean;
+  preRunCheckpoint: boolean;
+  verifyLoopEnabled: boolean;
+  verifyCommand: string;
+  verifyMaxIterations: number;
+  maxTurns: number;
+  autoCompactPct: number;
+  gitStrategy: string;
+  denyRules: string[];
+  allowRules: string[];
+  sessionIds: Record<string, string>;
+  hooks: HookConfig[];
+  mcpServers: McpServerConfig[];
+  disabledSkills?: string[];
+  pinnedSkills?: string[];
+}
+
+export type ThemeId =
+  | 'obsidian'
+  | 'graphite'
+  | 'midnight'
+  | 'espresso'
+  | 'daylight'
+  | 'paper';
+
+export type AccentId =
+  | 'default'
+  | 'indigo'
+  | 'sky'
+  | 'emerald'
+  | 'amber'
+  | 'rose'
+  | 'violet';
+
+export type UiFontId = 'inter' | 'segoe' | 'system' | 'ibm-plex' | 'mono-ui';
+export type MonoFontId = 'jetbrains' | 'cascadia' | 'consolas' | 'fira' | 'system-mono';
+export type RadiusPreset = 'sharp' | 'default' | 'rounded';
+export type DensityPreset = 'compact' | 'default' | 'comfortable';
+
+export interface AppearanceConfig {
+  theme: ThemeId;
+  accentColor: AccentId;
+  uiFont: UiFontId;
+  monoFont: MonoFontId;
+  uiFontSize: number;
+  editorFontSize: number;
+  zoomPct: number;
+  borderRadius: RadiusPreset;
+  uiDensity: DensityPreset;
+  terminalCursorBlink: boolean;
+}
+
+export interface GlobalConfig {
+  schemaVersion: string;
+  recentFolders: string[];
+  enabledProviders: Record<string, boolean>;
+  customBinaryPaths: Record<string, string>;
+  customClis: CustomCliConfig[];
+  directApiVendor: DirectApiVendor;
+  directApiModel: string;
+  directApiBaseUrl?: string | null;
+  updateChannel: string;
+  layoutJson?: unknown;
+  appearance?: AppearanceConfig;
+}
+
+export interface ProviderDetection {
+  id: string;
+  name: string;
+  shortName: string;
+  kind: string;
+  installed: boolean;
+  authenticated: boolean;
+  enabled: boolean;
+  binaryPath?: string | null;
+  version?: string | null;
+  models: string[];
+  statusDetail: string;
+  supportsNativeApproval: boolean;
+  loginCommand?: string | null;
+}
+
+export interface ActivityStep {
+  kind: string;
+  label: string;
+  target?: string | null;
+  text?: string | null;
+  status: string;
+  inputPreview?: string | null;
+  lineCount?: number | null;
+}
+
+export interface DiffPayload {
+  filePath: string;
+  unifiedDiff: string;
+  status: string;
+  requestId?: string | null;
+}
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  isImage: boolean;
+  byteSize: number;
+  base64Data?: string | null;
+  textExcerpt?: string | null;
+}
+
+export interface FlowPatch {
+  summary: string;
+  replaceAll?: boolean;
+  nodesToAdd: FlowNode[];
+  edgesToAdd: FlowEdge[];
+  status: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  timestamp: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  meta?: string | null;
+  scopeNodeTitle?: string | null;
+  attachments?: ChatAttachment[];
+  thinkingText?: string | null;
+  activitySummary?: string | null;
+  activitySteps: ActivityStep[];
+  durationMs?: number | null;
+  diff?: DiffPayload | null;
+  flowPatch?: FlowPatch | null;
+}
+
+export interface RunRecord {
+  id: string;
+  timestamp: string;
+  kind: string;
+  status: string;
+  specHash: string;
+  backendLabel: string;
+  nodeCount: number;
+  checkpointId?: string | null;
+  gitRef?: string | null;
+  toolTraces: string[];
+  errorMessage?: string | null;
+  failedNodeId?: string | null;
+}
+
+export interface SnapshotMeta {
+  id: string;
+  timestamp: string;
+  label: string;
+  specHash: string;
+  nodeCount: number;
+  gitRef?: string | null;
+}
+
+export interface LintIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+  nodeId?: string | null;
+}
+
+export interface CompiledSpec {
+  markdown: string;
+  hash: string;
+  estimatedTokens: number;
+  lintIssues: LintIssue[];
+  orderedNodeIds: string[];
+}
+
+export interface FileEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  depth: number;
+  isAxonweft: boolean;
+}
+
+export interface FilePreview {
+  path: string;
+  content: string;
+  truncated: boolean;
+  byteSize: number;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  sessionIds: Record<string, string>;
+  taggedSkills: string[];
+  taggedFiles: string[];
+  taggedNodeIds: string[];
+  contextUsed: number;
+  contextSize: number;
+  sessionInputTokens: number;
+  sessionOutputTokens: number;
+  sessionCostUsd: number;
+  turns: number;
+  rateLimitStatus?: string | null;
+  rateLimitUtilization?: number | null;
+  rateLimitResetsAt?: string | null;
+  rateLimitType?: string | null;
+  fiveHourUtilization?: number | null;
+  fiveHourResetsAt?: string | null;
+  weeklyUtilization?: number | null;
+  weeklyResetsAt?: string | null;
+  lastProvider?: string | null;
+  lastModel?: string | null;
+}
+
+export interface QuotaWindow {
+  label: string;
+  usedPercent: number;
+  resetsAt?: string | null;
+  status?: string | null;
+}
+
+export interface ProviderQuotaUsage {
+  provider: string;
+  model: string;
+  planTier?: string | null;
+  fiveHour?: QuotaWindow | null;
+  weekly?: QuotaWindow | null;
+  modelWeekly?: QuotaWindow | null;
+  note?: string | null;
+  fetchedAt: string;
+}
+
+export interface SearchMatch {
+  path: string;
+  line: number;
+  preview: string;
+}
+
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+  fetchResult: BrowserFetchResult | null;
+  nonce: number;
+  mode: 'preview' | 'inspector';
+  zoomPct?: number;
+}
+
+export interface WorkspaceLoadResult {
+  rootPath: string;
+  name: string;
+  parentPath: string;
+  trusted: boolean;
+  gitBranch?: string | null;
+  graph: FlowGraph;
+  config: ProjectConfig;
+  chat: ChatMessage[];
+  chatSessions?: ChatSession[];
+  spec: CompiledSpec;
+  runs: RunRecord[];
+  snapshots: SnapshotMeta[];
+  files: FileEntry[];
+}
+
+export interface NodeStateEvent {
+  nodeId: string;
+  state: NodeRunState;
+  progressLabel?: string | null;
+}
+
+export type AgentEvent =
+  | { type: 'sessionInit'; provider: string; sessionId: string; model: string }
+  | { type: 'textDelta'; provider: string; text: string }
+  | { type: 'reasoningDelta'; provider: string; text: string }
+  | {
+      type: 'toolCall';
+      provider: string;
+      callId: string;
+      tool: string;
+      target?: string | null;
+      input: unknown;
+    }
+  | {
+      type: 'approvalRequest';
+      provider: string;
+      requestId: string;
+      tool: string;
+      filePath: string;
+      diff: string;
+    }
+  | { type: 'toolResult'; provider: string; callId: string; output: string; isError: boolean }
+  | {
+      type: 'usageUpdate';
+      provider: string;
+      usedTokens: number;
+      contextSize: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      costUsd?: number | null;
+      rateLimitStatus?: string | null;
+      rateLimitUtilization?: number | null;
+      rateLimitResetsAt?: string | null;
+      rateLimitType?: string | null;
+      fiveHourUtilization?: number | null;
+      fiveHourResetsAt?: string | null;
+      weeklyUtilization?: number | null;
+      weeklyResetsAt?: string | null;
+    }
+  | { type: 'flowPatchProposed'; provider: string; patch: FlowPatch }
+  | {
+      type: 'turnComplete';
+      provider: string;
+      usage?: { inputTokens: number; outputTokens: number } | null;
+      status: string;
+    }
+  | { type: 'error'; provider: string; message: string };
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  releaseUrl?: string | null;
+  message: string;
+}
+
+export interface BackgroundTaskInfo {
+  id: string;
+  label: string;
+  command: string;
+  cwd: string;
+  status: string;
+  exitCode?: number | null;
+  startedAt: string;
+  logTail: string[];
+}
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  scope: string;
+  path: string;
+  enabled: boolean;
+  removable: boolean;
+  body: string;
+}
+
+export interface BrowserLink {
+  label: string;
+  href: string;
+}
+
+export interface BrowserFetchResult {
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  title: string;
+  textExcerpt: string;
+  links: BrowserLink[];
+  frameBlocked: boolean;
+}
+
+export interface McpProbeResult {
+  name: string;
+  available: boolean;
+  resolvedPath?: string | null;
+  detail: string;
+}
+
+export interface GitFileChange {
+  path: string;
+  code: string;
+  staged: boolean;
+  untracked: boolean;
+}
+
+export interface GitWorkspaceStatus {
+  isRepo: boolean;
+  branch?: string | null;
+  changes: GitFileChange[];
+}
+
+export interface ModelUsageStats {
+  contextUsed: number;
+  contextSize: number;
+  contextPct: number;
+  sessionInputTokens: number;
+  sessionOutputTokens: number;
+  sessionCostUsd: number;
+  turns: number;
+  rateLimitStatus: string | null;
+  rateLimitUtilization: number | null;
+  rateLimitResetsAt: string | null;
+  rateLimitType: string | null;
+  fiveHourUtilization: number | null;
+  fiveHourResetsAt: string | null;
+  weeklyUtilization: number | null;
+  weeklyResetsAt: string | null;
+  lastProvider: string | null;
+  lastModel: string | null;
+}

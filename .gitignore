@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+dist/
+dist-ssr/
+
+# Rust and Tauri build outputs
+src-tauri/target/
+src-tauri/gen/
+
+# Local project state and editor noise
+.axonweft/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+*.pfx
+*.cer

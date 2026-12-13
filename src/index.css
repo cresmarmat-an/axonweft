@@ -1,0 +1,246 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #0d0e11;
+  --surface-well: #090a0d;
+  --content: #101216;
+  --sidebar: #14161b;
+  --card: #1b1e25;
+  --border: #22262f;
+  --card-border: #2a303c;
+  --surface-highlight: rgba(255, 255, 255, 0.055);
+  --foreground: #eef0f4;
+  --muted-foreground: #8b92a1;
+  --primary: #eef0f4;
+  --primary-foreground: #0d0e11;
+  --accent: #eef0f4;
+  --accent-foreground: #0d0e11;
+  --success: #3fb97c;
+  --warning: #d99b38;
+  --error: #dc5b5b;
+  --link: #7db4f8;
+  --backdrop: rgba(6, 7, 10, 0.6);
+  --shadow-panel: inset 0 1px 0 0 rgba(255, 255, 255, 0.055), 0 12px 30px -12px rgba(0, 0, 0, 0.68), 0 2px 6px rgba(0, 0, 0, 0.36);
+  --shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.05), 0 4px 14px -4px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-elevated: inset 0 1px 0 0 rgba(255, 255, 255, 0.075), 0 14px 32px -10px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-popover: inset 0 1px 0 0 rgba(255, 255, 255, 0.07), 0 16px 38px -8px rgba(0, 0, 0, 0.68), 0 3px 8px rgba(0, 0, 0, 0.34);
+  --shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-button: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --syntax-keyword: #89b4fa;
+  --syntax-string: #7fd49c;
+  --syntax-number: #e5b567;
+  --syntax-type: #9cdcfe;
+  --font-sans: Inter, 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --ui-font-size: 13px;
+  --editor-font-size: 13px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --dock-pad: 7px;
+  --sash-size: 7px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  font-size: var(--ui-font-size);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.dot-grid {
+  background-color: var(--content);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--muted-foreground) 18%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 20px 20px;
+}
+
+.surface-panel {
+  box-shadow: var(--shadow-panel);
+}
+
+.surface-card-shadow {
+  box-shadow: var(--shadow-card);
+}
+
+.surface-elevated {
+  box-shadow: var(--shadow-elevated);
+}
+
+.surface-popover-shadow {
+  box-shadow: var(--shadow-popover);
+}
+
+.surface-well {
+  box-shadow: var(--shadow-inset);
+}
+
+.btn-tactile {
+  box-shadow: var(--shadow-button);
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.diff-add {
+  background: color-mix(in srgb, var(--success) 11%, transparent);
+  color: var(--success);
+}
+
+.diff-del {
+  background: color-mix(in srgb, var(--error) 11%, transparent);
+  color: var(--error);
+}
+
+.hairline-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.hairline-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hairline-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
+  border-radius: 9999px;
+}
+
+.hairline-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 44%, transparent);
+}
+
+.sash-v {
+  position: relative;
+  width: var(--sash-size, 6px);
+  background: transparent;
+  cursor: col-resize;
+  flex-shrink: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sash-v::after {
+  content: '';
+  width: 3px;
+  height: 36px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+  opacity: 0.45;
+  transition: background-color 140ms ease, height 140ms ease, opacity 140ms ease;
+}
+
+.sash-v:hover::after,
+.sash-v:active::after {
+  height: 54px;
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+.sash-h {
+  position: relative;
+  height: var(--sash-size, 7px);
+  background: transparent;
+  cursor: row-resize;
+  flex-shrink: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sash-h::after {
+  content: '';
+  height: 3px;
+  width: 36px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+  opacity: 0.45;
+  transition: background-color 140ms ease, width 140ms ease, opacity 140ms ease;
+}
+
+.sash-h:hover::after,
+.sash-h:active::after {
+  width: 54px;
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-enter {
+  animation: toastSlideIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__background {
+  background-color: var(--content);
+}
+
+.react-flow__minimap {
+  width: 144px !important;
+  height: 88px !important;
+  background-color: color-mix(in srgb, var(--sidebar) 95%, transparent) !important;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+  stroke-width: 1.5;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--foreground);
+  stroke-width: 2;
+}
