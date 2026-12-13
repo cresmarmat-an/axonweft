@@ -59,10 +59,12 @@ use crate::skills::{
     list_skills as skills_list_skills,
 };
 use crate::storage::{
-    atomic_write_bytes, create_snapshot, detect_git_branch, list_snapshots, load_chat_messages,
-    load_chat_sessions, load_global_config, load_graph, load_project_config, load_run_records,
-    record_recent_folder, reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
-    rewrite_chat_messages, save_chat_sessions, save_global_config, save_graph, save_project_config,
+    atomic_write_bytes, create_snapshot, create_turn_checkpoint as storage_create_turn_checkpoint,
+    detect_git_branch, list_snapshots, load_chat_messages, load_chat_sessions, load_global_config,
+    load_graph, load_project_config, load_run_records, record_recent_folder,
+    reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
+    restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
+    save_chat_sessions, save_global_config, save_graph, save_project_config,
 };
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
@@ -70,7 +72,7 @@ use crate::types::{
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
     FileEntry, FilePreview, FlowGraph, FlowNode, GitWorkspaceStatus, GlobalConfig, McpProbeResult,
     McpServerConfig, ProjectConfig, ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch,
-    SkillInfo, SnapshotMeta, UpdateCheckResult, WorkspaceLoadResult,
+    SkillInfo, SnapshotMeta, TurnRevertResult, UpdateCheckResult, WorkspaceLoadResult,
 };
 use crate::usage::fetch_provider_quota_usage;
 
@@ -255,6 +257,28 @@ fn restore_workspace_snapshot(
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
     restore_snapshot(&root, &snapshot_id)
+}
+
+#[tauri::command]
+fn create_turn_checkpoint(
+    state: State<'_, AppState>,
+    folder_path: String,
+    graph: FlowGraph,
+) -> AxonResult<String> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    storage_create_turn_checkpoint(&root, &graph)
+}
+
+#[tauri::command]
+fn restore_turn_checkpoint(
+    state: State<'_, AppState>,
+    folder_path: String,
+    checkpoint_id: String,
+) -> AxonResult<TurnRevertResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    storage_restore_turn_checkpoint(&root, &checkpoint_id)
 }
 
 #[tauri::command]
@@ -857,6 +881,8 @@ pub fn run() {
             create_workspace_snapshot,
             list_workspace_snapshots,
             restore_workspace_snapshot,
+            create_turn_checkpoint,
+            restore_turn_checkpoint,
             scan_workspace_files,
             read_file_preview,
             write_workspace_file,

@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::Client;
+use crate::process::{resolve_executable, run_probe_resolved};
+use crate::storage::load_global_config;
 use crate::types::{ProviderQuotaUsage, QuotaWindow};
 
 const CLAUDE_OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -17,19 +19,7 @@ pub async fn fetch_provider_quota_usage(provider_id: &str, model: &str) -> Provi
     match provider_id {
         "claude" => fetch_claude_quota(model, fetched_at).await,
         "codex" => fetch_codex_quota(model, fetched_at),
-        "antigravity" => ProviderQuotaUsage {
-            provider: provider_id.to_string(),
-            model: model.to_string(),
-            plan_tier: Some("Antigravity CLI".to_string()),
-            five_hour: None,
-            weekly: None,
-            model_weekly: None,
-            note: Some(
-                "Antigravity CLI does not expose local 5h/weekly quota percentages; live turn limits are tracked during runs."
-                    .to_string(),
-            ),
-            fetched_at,
-        },
+        "antigravity" => fetch_antigravity_quota(model, fetched_at).await,
         "gemini" => ProviderQuotaUsage {
             provider: provider_id.to_string(),
             model: model.to_string(),
@@ -495,6 +485,404 @@ fn capitalize_word(s: &str) -> String {
     }
 }
 
+/*
+    Query Antigravity CLI (`agy`) for live 5-hour and weekly model-group quotas
+    without consuming prompt tokens (`agy -p "/usage" --output-format json`,
+    falling back to `agy usage --output-format json` and plain-text TSV).
+*/
+async fn fetch_antigravity_quota(model: &str, fetched_at: String) -> ProviderQuotaUsage {
+    let model_owned = model.to_string();
+    let fetched_clone = fetched_at.clone();
+    let custom_override = load_global_config()
+        .ok()
+        .and_then(|g| g.custom_binary_paths.get("antigravity").cloned());
+
+    let parsed = tokio::task::spawn_blocking(move || {
+        let resolved = resolve_executable("agy", custom_override.as_deref())?;
+        let probe_variants: &[&[&str]] = &[
+            &["-p", "/usage", "--output-format", "json", "--print-timeout", "10s"],
+            &["usage", "--output-format", "json"],
+            &["-p", "/usage", "--print-timeout", "10s"],
+        ];
+
+        for args in probe_variants {
+            if let Ok(out) = run_probe_resolved(&resolved, args, None, 12, &[]) {
+                if out.success && !out.stdout.trim().is_empty() {
+                    if let Some(usage) =
+                        parse_antigravity_usage_output(&out.stdout, &model_owned, fetched_clone.clone())
+                    {
+                        return Some(usage);
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+
+    parsed.unwrap_or_else(|| ProviderQuotaUsage {
+        provider: "antigravity".to_string(),
+        model: model.to_string(),
+        plan_tier: Some("Antigravity CLI".to_string()),
+        five_hour: None,
+        weekly: None,
+        model_weekly: None,
+        note: Some(
+            "Antigravity CLI quota unavailable; verify sign-in via Terminal (`agy acp --login`)."
+                .to_string(),
+        ),
+        fetched_at,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct AgyQuotaBucket {
+    used_percent: f64,
+    resets_at: Option<String>,
+    status: Option<String>,
+    disabled: bool,
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct AgyQuotaGroup {
+    name: String,
+    description: String,
+    five_hour: Option<AgyQuotaBucket>,
+    weekly: Option<AgyQuotaBucket>,
+}
+
+fn short_agy_group_label(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("claude") || lower.contains("gpt") {
+        "Claude/GPT".to_string()
+    } else if lower.contains("gemini") {
+        "Gemini".to_string()
+    } else {
+        name.trim().to_string()
+    }
+}
+
+fn is_rfc3339_expired(ts: &str, now_utc: DateTime<Utc>) -> bool {
+    DateTime::parse_from_rfc3339(ts.trim())
+        .map(|dt| dt.with_timezone(&Utc) <= now_utc)
+        .unwrap_or(false)
+}
+
+fn build_agy_bucket(
+    remaining_fraction: f64,
+    resets_at: Option<String>,
+    disabled: bool,
+    description: Option<String>,
+    now_utc: DateTime<Utc>,
+) -> AgyQuotaBucket {
+    let expired = resets_at
+        .as_deref()
+        .is_some_and(|ts| is_rfc3339_expired(ts, now_utc));
+    let used_pct = if expired {
+        0.0
+    } else {
+        let raw = (1.0 - remaining_fraction.clamp(0.0, 1.0)) * 100.0;
+        (raw * 10.0).round() / 10.0
+    };
+    let status = if disabled {
+        Some("disabled".to_string())
+    } else if expired {
+        Some("reset".to_string())
+    } else {
+        Some(status_for_percent(used_pct).to_string())
+    };
+    AgyQuotaBucket {
+        used_percent: used_pct,
+        resets_at,
+        status,
+        disabled,
+        description,
+    }
+}
+
+/*
+    Parse Antigravity CLI `/usage` output from either structured JSON
+    (`command.data.groups`) or tab-separated plain-text rows, selecting the
+    active model family's 5-hour and weekly pools cleanly.
+*/
+pub fn parse_antigravity_usage_output(
+    raw: &str,
+    model: &str,
+    fetched_at: String,
+) -> Option<ProviderQuotaUsage> {
+    parse_antigravity_usage_at(raw, model, fetched_at, Utc::now())
+}
+
+pub fn parse_antigravity_usage_at(
+    raw: &str,
+    model: &str,
+    fetched_at: String,
+    now_utc: DateTime<Utc>,
+) -> Option<ProviderQuotaUsage> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut groups = parse_agy_usage_json_groups(trimmed, now_utc);
+    if groups.is_empty() {
+        groups = parse_agy_usage_tsv_groups(trimmed, now_utc);
+    }
+    if groups.is_empty() {
+        return None;
+    }
+
+    let model_lower = model.to_ascii_lowercase();
+    let wants_third_party = model_lower.contains("claude")
+        || model_lower.contains("opus")
+        || model_lower.contains("sonnet")
+        || model_lower.contains("haiku")
+        || model_lower.contains("gpt")
+        || model_lower.contains("codex")
+        || model_lower.contains("o3")
+        || model_lower.contains("o4");
+
+    let primary_idx = groups
+        .iter()
+        .position(|g| {
+            let n = g.name.to_ascii_lowercase();
+            let d = g.description.to_ascii_lowercase();
+            if wants_third_party {
+                n.contains("claude") || n.contains("gpt") || d.contains("claude") || d.contains("gpt")
+            } else {
+                n.contains("gemini") || d.contains("gemini")
+            }
+        })
+        .unwrap_or(0);
+
+    let primary = &groups[primary_idx];
+    let secondary = groups
+        .iter()
+        .enumerate()
+        .find(|(idx, _)| *idx != primary_idx)
+        .map(|(_, g)| g);
+
+    let primary_short = short_agy_group_label(&primary.name);
+    let five_hour = primary
+        .five_hour
+        .as_ref()
+        .filter(|b| !b.disabled)
+        .map(|b| QuotaWindow {
+            label: format!("5-Hour ({primary_short})"),
+            used_percent: b.used_percent,
+            resets_at: b.resets_at.clone(),
+            status: b.status.clone(),
+        });
+
+    let primary_weekly = primary.weekly.as_ref().map(|b| QuotaWindow {
+        label: format!("Weekly ({primary_short})"),
+        used_percent: b.used_percent,
+        resets_at: b.resets_at.clone(),
+        status: b.status.clone(),
+    });
+
+    let secondary_weekly = secondary.and_then(|sec| {
+        let sec_short = short_agy_group_label(&sec.name);
+        sec.weekly.as_ref().map(|b| QuotaWindow {
+            label: format!("Weekly ({sec_short})"),
+            used_percent: b.used_percent,
+            resets_at: b.resets_at.clone(),
+            status: b.status.clone(),
+        })
+    });
+
+    let (weekly, model_weekly) = match (primary_weekly, secondary_weekly) {
+        (Some(pw), Some(sw)) => (Some(sw), Some(pw)),
+        (Some(pw), None) => (Some(pw), None),
+        (None, Some(sw)) => (Some(sw), None),
+        (None, None) => (None, None),
+    };
+
+    let mut note: Option<String> = None;
+    if let Some(ref b) = primary.weekly {
+        if b.used_percent >= 100.0 {
+            note = b
+                .description
+                .clone()
+                .map(|s| s.replace('\u{2014}', " - "));
+        }
+    }
+    if note.is_none() {
+        if let Some(ref b) = primary.five_hour {
+            if b.disabled {
+                note = b
+                    .description
+                    .clone()
+                    .map(|s| s.replace('\u{2014}', " - "));
+            }
+        }
+    }
+
+    Some(ProviderQuotaUsage {
+        provider: "antigravity".to_string(),
+        model: model.to_string(),
+        plan_tier: Some(format!("Antigravity · {}", primary.name)),
+        five_hour,
+        weekly,
+        model_weekly,
+        note,
+        fetched_at,
+    })
+}
+
+fn parse_agy_usage_json_groups(trimmed: &str, now_utc: DateTime<Utc>) -> Vec<AgyQuotaGroup> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Vec::new();
+    };
+    let groups_arr = val
+        .pointer("/command/data/groups")
+        .or_else(|| val.pointer("/data/groups"))
+        .or_else(|| val.get("groups"))
+        .and_then(|v| v.as_array());
+
+    let Some(items) = groups_arr else {
+        if let Some(resp_str) = val.get("response").and_then(|v| v.as_str()) {
+            return parse_agy_usage_tsv_groups(resp_str, now_utc);
+        }
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Antigravity")
+            .trim()
+            .to_string();
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut five_hour = None;
+        let mut weekly = None;
+
+        if let Some(buckets) = item.get("buckets").and_then(|v| v.as_array()) {
+            for b in buckets {
+                let win = b
+                    .get("window")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let id_l = b
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let name_l = b
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let disabled = b.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                let rem = b
+                    .get("remaining_fraction")
+                    .or_else(|| b.get("remainingFraction"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(if disabled { 1.0 } else { 0.0 });
+                let reset_time = b
+                    .get("reset_time")
+                    .or_else(|| b.get("resetTime"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
+                let desc = b
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
+
+                if win == "5h" || id_l.contains("5h") || name_l.contains("five hour") {
+                    five_hour = Some(build_agy_bucket(rem, reset_time, disabled, desc, now_utc));
+                } else if win == "weekly" || id_l.contains("weekly") || name_l.contains("weekly") {
+                    weekly = Some(build_agy_bucket(rem, reset_time, disabled, desc, now_utc));
+                }
+            }
+        }
+
+        if five_hour.is_some() || weekly.is_some() {
+            out.push(AgyQuotaGroup {
+                name,
+                description,
+                five_hour,
+                weekly,
+            });
+        }
+    }
+    out
+}
+
+fn parse_agy_usage_tsv_groups(raw: &str, now_utc: DateTime<Utc>) -> Vec<AgyQuotaGroup> {
+    let mut out: Vec<AgyQuotaGroup> = Vec::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let group_name = cols[0].trim();
+        let limit_label = cols[1].trim().to_ascii_lowercase();
+        let value_col = cols[2].trim();
+        let reset_col = cols
+            .get(3)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        if group_name.is_empty() {
+            continue;
+        }
+        let disabled = value_col.eq_ignore_ascii_case("disabled");
+        let rem_fraction = if disabled {
+            1.0
+        } else if let Some(num_str) = value_col.strip_suffix('%') {
+            match num_str.trim().parse::<f64>() {
+                Ok(pct) => (pct / 100.0).clamp(0.0, 1.0),
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+
+        let is_5h = limit_label.contains("five hour") || limit_label.contains("5h") || limit_label.contains("5-hour");
+        let is_weekly = limit_label.contains("weekly") || limit_label.contains("7d");
+        if !is_5h && !is_weekly {
+            continue;
+        }
+
+        let bucket = build_agy_bucket(
+            rem_fraction,
+            reset_col,
+            disabled,
+            None,
+            now_utc,
+        );
+        if let Some(existing) = out.iter_mut().find(|g| g.name.eq_ignore_ascii_case(group_name)) {
+            if is_5h {
+                existing.five_hour = Some(bucket);
+            } else {
+                existing.weekly = Some(bucket);
+            }
+        } else {
+            out.push(AgyQuotaGroup {
+                name: group_name.to_string(),
+                description: String::new(),
+                five_hour: if is_5h { Some(bucket.clone()) } else { None },
+                weekly: if is_weekly { Some(bucket) } else { None },
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,5 +963,77 @@ mod tests {
             Some("reset")
         );
         assert_eq!(after_reset.weekly.as_ref().unwrap().used_percent, 82.0);
+    }
+
+    #[test]
+    fn parses_antigravity_usage_json_and_tsv_for_gemini_and_claude_models() {
+        let now_utc = DateTime::parse_from_rfc3339("2026-12-13T18:00:00Z")
+            .expect("now")
+            .with_timezone(&Utc);
+        let sample_json = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                            "buckets": [
+                                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5003,"reset_time":"2026-12-20T00:22:34Z"},
+                                {"id":"gemini-5h","window":"5h","remaining_fraction":0.7958,"reset_time":"2026-12-13T23:03:12Z"}
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                            "buckets": [
+                                {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-13T20:07:32Z","description":"You have hit your weekly limit."},
+                                {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let gemini = parse_antigravity_usage_at(
+            sample_json,
+            "gemini-4-neon-high",
+            "2026-12-13T18:00:00Z".to_string(),
+            now_utc,
+        )
+        .expect("gemini usage");
+        assert_eq!(gemini.five_hour.as_ref().unwrap().used_percent, 20.4);
+        assert_eq!(gemini.model_weekly.as_ref().unwrap().label, "Weekly (Gemini)");
+        assert_eq!(gemini.model_weekly.as_ref().unwrap().used_percent, 50.0);
+        assert_eq!(gemini.weekly.as_ref().unwrap().label, "Weekly (Claude/GPT)");
+        assert_eq!(gemini.weekly.as_ref().unwrap().used_percent, 100.0);
+
+        let claude = parse_antigravity_usage_at(
+            sample_json,
+            "claude-opus-5-5-high",
+            "2026-12-13T18:00:00Z".to_string(),
+            now_utc,
+        )
+        .expect("claude usage");
+        assert!(claude.five_hour.is_none());
+        assert_eq!(claude.model_weekly.as_ref().unwrap().label, "Weekly (Claude/GPT)");
+        assert_eq!(claude.model_weekly.as_ref().unwrap().used_percent, 100.0);
+        assert_eq!(
+            claude.model_weekly.as_ref().unwrap().status.as_deref(),
+            Some("rejected")
+        );
+
+        let tsv = "Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-20T00:22:34Z\nGemini Models\tFive Hour Limit Remaining\t80%\t2026-12-13T23:03:12Z\n";
+        let from_tsv = parse_antigravity_usage_at(
+            tsv,
+            "gemini-4-carbon-high",
+            "2026-12-13T18:00:00Z".to_string(),
+            now_utc,
+        )
+        .expect("tsv usage");
+        assert_eq!(from_tsv.five_hour.as_ref().unwrap().used_percent, 20.0);
+        assert_eq!(from_tsv.weekly.as_ref().unwrap().used_percent, 50.0);
     }
 }

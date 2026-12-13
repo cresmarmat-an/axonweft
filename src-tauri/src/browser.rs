@@ -290,7 +290,7 @@ pub async fn fetch_url_preview(raw_url: &str) -> AxonResult<BrowserFetchResult> 
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent("Axonweft/0.1.0 (Desktop Harness Browser)")
+        .user_agent(concat!("Axonweft/", env!("CARGO_PKG_VERSION"), " (Desktop Harness Browser)"))
         .build()
         .map_err(|e| AxonError::ProcessFailed(format!("HTTP client error: {e}")))?;
 

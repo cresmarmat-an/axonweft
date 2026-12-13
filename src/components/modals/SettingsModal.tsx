@@ -1690,7 +1690,7 @@ export function SettingsModal() {
 
                 <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2.5">
                   <div className="font-medium text-[var(--foreground)]">
-                    App &amp; Diagnostics (Axonweft v0.1.0)
+                    App &amp; Diagnostics (Axonweft v0.1.1)
                   </div>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5">

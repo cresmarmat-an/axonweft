@@ -92,8 +92,22 @@ async fn run_acp(
     let mut lines = BufReader::new(stdout).lines();
     let mut accumulated = String::new();
     let mut session_requested = false;
+    let mut tried_session_load = false;
     let mut prompt_sent = false;
     let mut active_session_id = req.session_id.clone().unwrap_or_default();
+    let mcp_entries: Vec<serde_json::Value> = req
+        .mcp_servers
+        .iter()
+        .filter(|m| m.enabled && !m.command.trim().is_empty())
+        .map(|m| {
+            serde_json::json!({
+                "name": m.name,
+                "command": m.command,
+                "args": m.args,
+                "env": []
+            })
+        })
+        .collect();
 
     loop {
         let line_res = tokio::select! {
@@ -123,35 +137,53 @@ async fn run_acp(
                     .unwrap_or("agy acp initialize failed");
                 return Err(AxonError::ProcessFailed(err_msg.to_string()));
             }
-            let mcp_entries: Vec<serde_json::Value> = req
-                .mcp_servers
-                .iter()
-                .filter(|m| m.enabled && !m.command.trim().is_empty())
-                .map(|m| {
-                    serde_json::json!({
-                        "name": m.name,
-                        "command": m.command,
-                        "args": m.args,
-                        "env": []
-                    })
-                })
-                .collect();
-            let session_new = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session/new",
-                "params": {
-                    "cwd": req.workspace_root.display().to_string(),
-                    "mcpServers": mcp_entries
-                }
-            });
-            write_jsonrpc_line(&mut stdin, &session_new).await?;
+            if !active_session_id.trim().is_empty() {
+                let session_load = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/load",
+                    "params": {
+                        "sessionId": active_session_id,
+                        "cwd": req.workspace_root.display().to_string(),
+                        "mcpServers": mcp_entries
+                    }
+                });
+                write_jsonrpc_line(&mut stdin, &session_load).await?;
+                tried_session_load = true;
+            } else {
+                let session_new = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/new",
+                    "params": {
+                        "cwd": req.workspace_root.display().to_string(),
+                        "mcpServers": mcp_entries
+                    }
+                });
+                write_jsonrpc_line(&mut stdin, &session_new).await?;
+            }
             session_requested = true;
             continue;
         }
 
-        if msg.get("id").and_then(|v| v.as_i64()) == Some(2) && !prompt_sent {
+        let rpc_msg_id = msg.get("id").and_then(|v| v.as_i64());
+        if (rpc_msg_id == Some(2) || rpc_msg_id == Some(22)) && !prompt_sent {
             if let Some(err_obj) = msg.get("error") {
+                if rpc_msg_id == Some(2) && tried_session_load {
+                    tried_session_load = false;
+                    active_session_id.clear();
+                    let session_new = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 22,
+                        "method": "session/new",
+                        "params": {
+                            "cwd": req.workspace_root.display().to_string(),
+                            "mcpServers": mcp_entries
+                        }
+                    });
+                    write_jsonrpc_line(&mut stdin, &session_new).await?;
+                    continue;
+                }
                 let err_msg = err_obj
                     .get("message")
                     .and_then(|v| v.as_str())
@@ -160,6 +192,8 @@ async fn run_acp(
             }
             if let Some(sid) = msg.pointer("/result/sessionId").and_then(|v| v.as_str()) {
                 active_session_id = sid.to_string();
+            }
+            if !active_session_id.trim().is_empty() {
                 let _ = events_tx.send(AgentEvent::SessionInit {
                     provider: "antigravity".to_string(),
                     session_id: active_session_id.clone(),

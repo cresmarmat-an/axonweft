@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use crate::compiler::compile_graph;
 use crate::error::{AxonError, AxonResult};
@@ -12,7 +13,7 @@ use crate::process::run_probe_command;
 use crate::security::{app_config_dir, canonicalize_inside_root, canonicalize_root};
 use crate::types::{
     ChatMessage, ChatSession, FlowGraph, GlobalConfig, ProjectConfig, RunRecord, SnapshotMeta,
-    CURRENT_SCHEMA_VERSION,
+    TurnRevertResult, CURRENT_SCHEMA_VERSION,
 };
 
 const AXONWEFT_DIR: &str = ".axonweft";
@@ -24,6 +25,11 @@ const SPEC_FILE: &str = "spec.md";
 const RUNS_FILE: &str = "runs.jsonl";
 const LOCK_FILE: &str = ".lock";
 const SNAPSHOTS_DIR: &str = "snapshots";
+const TURN_CHECKPOINTS_DIR: &str = "turn_checkpoints";
+const TURN_BLOBS_DIR: &str = "blobs";
+const MAX_CHECKPOINT_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHECKPOINT_FILES: usize = 8_000;
+const MAX_RETAINED_TURN_CHECKPOINTS: usize = 40;
 const GLOBAL_CONFIG_FILE: &str = "config.json";
 
 /*
@@ -490,6 +496,284 @@ pub fn restore_snapshot(root: &Path, snapshot_id: &str) -> AxonResult<(FlowGraph
     Ok((payload.graph, note))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnCheckpointManifest {
+    id: String,
+    timestamp: String,
+    graph: FlowGraph,
+    files: BTreeMap<String, String>,
+    #[serde(default)]
+    large_files: Vec<String>,
+}
+
+fn is_ignored_checkpoint_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".axonweft"
+            | ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | ".next"
+            | ".turbo"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".cache"
+    )
+}
+
+fn collect_workspace_rel_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    if out.len() >= MAX_CHECKPOINT_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_CHECKPOINT_FILES {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        if ft.is_dir() {
+            if is_ignored_checkpoint_dir(&name_str) {
+                continue;
+            }
+            collect_workspace_rel_files(root, &path, out);
+        } else if ft.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let normalized = rel.to_string_lossy().replace('\\', "/");
+                if !normalized.is_empty() {
+                    out.push(normalized);
+                }
+            }
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/*
+    Capture a content-addressed pre-turn workspace checkpoint (files + Canvas
+    graph) under .axonweft/turn_checkpoints so reverting a chat turn can undo
+    file edits, restore deleted files, and remove files created during that turn.
+*/
+pub fn create_turn_checkpoint(root: &Path, graph: &FlowGraph) -> AxonResult<String> {
+    let canonical = canonicalize_root(root)?;
+    let cp_dir = ensure_axonweft_dir(&canonical)?.join(TURN_CHECKPOINTS_DIR);
+    let blobs_dir = cp_dir.join(TURN_BLOBS_DIR);
+    fs::create_dir_all(&blobs_dir)?;
+
+    let mut rel_files = Vec::new();
+    collect_workspace_rel_files(&canonical, &canonical, &mut rel_files);
+
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut large_files: Vec<String> = Vec::new();
+
+    for rel in rel_files {
+        let abs = canonical.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(meta) = fs::metadata(&abs) else {
+            continue;
+        };
+        if meta.len() > MAX_CHECKPOINT_BLOB_BYTES {
+            large_files.push(rel);
+            continue;
+        }
+        let Ok(bytes) = fs::read(&abs) else {
+            continue;
+        };
+        let hash = sha256_hex(&bytes);
+        let blob_path = blobs_dir.join(&hash);
+        if !blob_path.exists() {
+            let _ = atomic_write_bytes(&blob_path, &bytes);
+        }
+        files.insert(rel, hash);
+    }
+
+    let short_id = Uuid::new_v4().simple().to_string();
+    let id = format!(
+        "turncp-{}-{}",
+        Utc::now().format("%Y%m%d%H%M%S"),
+        &short_id[..8]
+    );
+    let manifest = TurnCheckpointManifest {
+        id: id.clone(),
+        timestamp: Utc::now().to_rfc3339(),
+        graph: graph.clone(),
+        files,
+        large_files,
+    };
+    let bytes = serde_json::to_vec(&manifest)?;
+    atomic_write_bytes(&cp_dir.join(format!("{id}.json")), &bytes)?;
+    prune_old_turn_checkpoints(&cp_dir);
+    Ok(id)
+}
+
+fn prune_old_turn_checkpoints(cp_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cp_dir) else {
+        return;
+    };
+    let mut manifests: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if !path.is_file() {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?.to_string();
+            if name.starts_with("turncp-") && name.ends_with(".json") {
+                Some((name, path))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if manifests.len() <= MAX_RETAINED_TURN_CHECKPOINTS {
+        return;
+    }
+    manifests.sort_by(|a, b| a.0.cmp(&b.0));
+    let remove_count = manifests.len().saturating_sub(MAX_RETAINED_TURN_CHECKPOINTS);
+    for (_, path) in manifests.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/*
+    Restore the workspace files and Canvas graph to the exact pre-turn state
+    recorded in a turn checkpoint, deleting any newly created files and restoring
+    modified or deleted files atomically.
+*/
+pub fn restore_turn_checkpoint(root: &Path, checkpoint_id: &str) -> AxonResult<TurnRevertResult> {
+    let clean_id = checkpoint_id.trim();
+    if clean_id.is_empty()
+        || !clean_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(AxonError::InvalidInput(format!(
+            "Invalid turn checkpoint id: {checkpoint_id}"
+        )));
+    }
+
+    let canonical = canonicalize_root(root)?;
+    let cp_dir = axonweft_dir(&canonical).join(TURN_CHECKPOINTS_DIR);
+    let blobs_dir = cp_dir.join(TURN_BLOBS_DIR);
+    let manifest_path = canonicalize_inside_root(&canonical, &cp_dir.join(format!("{clean_id}.json")))?;
+    if !manifest_path.is_file() {
+        return Err(AxonError::NotFound(format!("Turn checkpoint {clean_id}")));
+    }
+
+    let raw = fs::read_to_string(&manifest_path)?;
+    let manifest: TurnCheckpointManifest = serde_json::from_str(&raw)?;
+
+    let large_set: HashSet<&str> = manifest.large_files.iter().map(String::as_str).collect();
+    let mut current_files = Vec::new();
+    collect_workspace_rel_files(&canonical, &canonical, &mut current_files);
+
+    let mut deleted_files = 0usize;
+    for rel in current_files {
+        if manifest.files.contains_key(&rel) || large_set.contains(rel.as_str()) {
+            continue;
+        }
+        let native_rel = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let Ok(target) = canonicalize_inside_root(&canonical, Path::new(&native_rel)) else {
+            continue;
+        };
+        if target.is_file() && fs::remove_file(&target).is_ok() {
+            deleted_files += 1;
+            let mut parent = target.parent().map(Path::to_path_buf);
+            while let Some(dir) = parent {
+                if dir == canonical || !dir.starts_with(&canonical) {
+                    break;
+                }
+                if fs::remove_dir(&dir).is_err() {
+                    break;
+                }
+                parent = dir.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+
+    let mut restored_files = 0usize;
+    for (rel, expected_hash) in &manifest.files {
+        let native_rel = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let Ok(target) = canonicalize_inside_root(&canonical, Path::new(&native_rel)) else {
+            continue;
+        };
+        if target.is_file() {
+            if let Ok(existing_bytes) = fs::read(&target) {
+                if sha256_hex(&existing_bytes) == *expected_hash {
+                    continue;
+                }
+            }
+        }
+        let blob_path = blobs_dir.join(expected_hash);
+        if let Ok(blob_bytes) = fs::read(&blob_path) {
+            if atomic_write_bytes(&target, &blob_bytes).is_ok() {
+                restored_files += 1;
+            }
+        }
+    }
+
+    for rel in &manifest.large_files {
+        let native_rel = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let target = canonical.join(&native_rel);
+        if !target.exists() {
+            let _ = run_probe_command("git", &["checkout", "--", rel], Some(&canonical), 6);
+            if target.exists() {
+                restored_files += 1;
+            }
+        }
+    }
+
+    save_graph(&canonical, &manifest.graph)?;
+    let folder_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace");
+    let spec = compile_graph(folder_name, &manifest.graph);
+
+    let summary = match (restored_files, deleted_files) {
+        (0, 0) => "Reverted turn (no workspace files were modified)".to_string(),
+        (r, 0) => format!(
+            "Undid turn changes ({r} {} restored)",
+            if r == 1 { "file" } else { "files" }
+        ),
+        (0, d) => format!(
+            "Undid turn changes ({d} new {} removed)",
+            if d == 1 { "file" } else { "files" }
+        ),
+        (r, d) => format!(
+            "Undid turn changes ({r} {} restored, {d} new {} removed)",
+            if r == 1 { "file" } else { "files" },
+            if d == 1 { "file" } else { "files" }
+        ),
+    };
+
+    Ok(TurnRevertResult {
+        checkpoint_id: clean_id.to_string(),
+        graph: manifest.graph,
+        spec,
+        restored_files,
+        deleted_files,
+        summary,
+    })
+}
+
 fn capture_git_checkpoint(root: &Path) -> Option<String> {
     let is_repo = run_probe_command("git", &["rev-parse", "--is-inside-work-tree"], Some(root), 4)
         .ok()
@@ -740,6 +1024,9 @@ mod tests {
             thinking_text: None,
             activity_summary: None,
             activity_steps: Vec::new(),
+            segments: Vec::new(),
+            checkpoint_id: None,
+            interrupted: None,
             duration_ms: None,
             diff: None,
             flow_patch: None,
@@ -793,5 +1080,37 @@ mod tests {
         let roundtrip: GlobalConfig =
             serde_json::from_str(&encoded).expect("deserialize roundtrip global config");
         assert_eq!(roundtrip.appearance, parsed.appearance);
+    }
+
+    #[test]
+    fn turn_checkpoint_undoes_edits_restores_deleted_and_removes_new_files() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir src");
+        fs::write(root.join("src/app.ts"), "export const v = 1;\n").expect("write app");
+        fs::write(root.join("src/keep.ts"), "export const keep = true;\n").expect("write keep");
+
+        let graph = FlowGraph::starter_template();
+        let cp_id = create_turn_checkpoint(root, &graph).expect("create checkpoint");
+
+        fs::write(root.join("src/app.ts"), "export const v = 999;\n").expect("modify app");
+        fs::remove_file(root.join("src/keep.ts")).expect("delete keep");
+        fs::create_dir_all(root.join("src/generated")).expect("mkdir generated");
+        fs::write(root.join("src/generated/extra.ts"), "export const extra = 1;\n")
+            .expect("write extra");
+
+        let res = restore_turn_checkpoint(root, &cp_id).expect("restore checkpoint");
+        assert_eq!(res.restored_files, 2);
+        assert_eq!(res.deleted_files, 1);
+        assert_eq!(
+            fs::read_to_string(root.join("src/app.ts")).expect("read app"),
+            "export const v = 1;\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/keep.ts")).expect("read keep"),
+            "export const keep = true;\n"
+        );
+        assert!(!root.join("src/generated/extra.ts").exists());
+        assert!(!root.join("src/generated").exists());
     }
 }

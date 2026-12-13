@@ -55,6 +55,7 @@ import type {
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
+  TurnSegment,
 } from '../types/domain';
 import { useLayoutStore } from './layoutStore';
 
@@ -84,6 +85,7 @@ export interface StreamingTurnState {
   thinkingText: string;
   text: string;
   steps: ActivityStep[];
+  segments: TurnSegment[];
   pendingDiff: DiffPayload | null;
   startedAtMs: number;
 }
@@ -133,6 +135,7 @@ interface WorkspaceStore {
   isRunning: boolean;
   runProgressLabel: string | null;
   streamingTurn: StreamingTurnState | null;
+  composerDraftRequest: { nonce: number; text: string } | null;
   contextPct: number;
   modelUsage: ModelUsageStats;
   quotaUsage: ProviderQuotaUsage | null;
@@ -274,6 +277,8 @@ interface WorkspaceStore {
   restoreSnapshot: (snapshotId: string) => Promise<void>;
 
   sendChat: (prompt: string) => Promise<void>;
+  continueInterruptedChat: (assistantMessageId?: string) => Promise<void>;
+  consumeComposerDraftRequest: (nonce: number) => void;
   editAndResendMessage: (messageId: string, newText: string) => Promise<void>;
   revertToBeforeMessage: (messageId: string) => Promise<void>;
   clearChatSession: () => Promise<void>;
@@ -439,6 +444,92 @@ function createInitialBrowserTab(rawUrl = 'https://www.google.com'): BrowserTab 
 
 const INITIAL_CHAT_SESSION = createEmptyChatSession(1);
 const INITIAL_BROWSER_TAB = createInitialBrowserTab('https://www.google.com');
+const MAX_TOOL_BATCH_STEPS = 8;
+
+function isQuotaErrorText(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return [
+    'rate limit',
+    'rate_limit',
+    'ratelimit',
+    'quota',
+    'usage limit',
+    'limit reached',
+    'resource_exhausted',
+    'too many requests',
+    ' 429',
+    'status 429',
+    'http 429',
+    'hit your weekly limit',
+    'hit your 5-hour limit',
+    'out of credits',
+    'insufficient_quota',
+  ].some((needle) => lower.includes(needle));
+}
+
+function appendThoughtSegment(segments: TurnSegment[], chunk: string): TurnSegment[] {
+  if (!chunk) return segments;
+  const last = segments[segments.length - 1];
+  if (last && last.kind === 'thought') {
+    return [...segments.slice(0, -1), { ...last, text: last.text + chunk }];
+  }
+  return [...segments, { kind: 'thought', id: `seg-${segments.length + 1}`, text: chunk }];
+}
+
+function appendTextSegment(segments: TurnSegment[], chunk: string): TurnSegment[] {
+  if (!chunk) return segments;
+  const last = segments[segments.length - 1];
+  if (last && last.kind === 'text') {
+    return [...segments.slice(0, -1), { ...last, text: last.text + chunk }];
+  }
+  return [...segments, { kind: 'text', id: `seg-${segments.length + 1}`, text: chunk }];
+}
+
+function appendToolSegment(segments: TurnSegment[], step: ActivityStep): TurnSegment[] {
+  const last = segments[segments.length - 1];
+  if (last && last.kind === 'tools') {
+    const hasRunning = last.steps.some((s) => s.status === 'running');
+    if (last.steps.length < MAX_TOOL_BATCH_STEPS || hasRunning) {
+      return [...segments.slice(0, -1), { ...last, steps: [...last.steps, step] }];
+    }
+  }
+  return [...segments, { kind: 'tools', id: `seg-${segments.length + 1}`, steps: [step] }];
+}
+
+function updateToolResultInSegments(
+  segments: TurnSegment[],
+  callId: string,
+  status: string,
+  text: string | null,
+  lineCount: number | null
+): TurnSegment[] {
+  const next = segments.map((seg) =>
+    seg.kind === 'tools' ? { ...seg, steps: [...seg.steps] } : seg
+  );
+  if (callId) {
+    for (let s = next.length - 1; s >= 0; s--) {
+      const seg = next[s];
+      if (seg.kind !== 'tools') continue;
+      for (let i = seg.steps.length - 1; i >= 0; i--) {
+        if (seg.steps[i].callId === callId) {
+          seg.steps[i] = { ...seg.steps[i], status, text, lineCount };
+          return next;
+        }
+      }
+    }
+  }
+  for (let s = next.length - 1; s >= 0; s--) {
+    const seg = next[s];
+    if (seg.kind !== 'tools') continue;
+    for (let i = seg.steps.length - 1; i >= 0; i--) {
+      if (seg.steps[i].kind === 'tool' && seg.steps[i].status === 'running') {
+        seg.steps[i] = { ...seg.steps[i], status, text, lineCount };
+        return next;
+      }
+    }
+  }
+  return next;
+}
 
 function cloneGraph(graph: FlowGraph): FlowGraph {
   return JSON.parse(JSON.stringify(graph)) as FlowGraph;
@@ -627,6 +718,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   isRunning: false,
   runProgressLabel: null,
   streamingTurn: null,
+  composerDraftRequest: null,
   contextPct: 0,
   modelUsage: emptyUsage(),
   quotaUsage: null,
@@ -2424,6 +2516,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const attachments = [...state.pendingAttachments];
     const finalPrompt = trimmed || 'Inspect the attached file(s) and summarize.';
 
+    let checkpointId: string | null = null;
+    try {
+      checkpointId = await tauriApi.createTurnCheckpoint(state.rootPath, state.graph);
+    } catch {
+      checkpointId = null;
+    }
+
     const optimisticUser: ChatMessage = {
       id: `local-${Date.now()}`,
       timestamp: new Date().toISOString(),
@@ -2432,6 +2531,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       scopeNodeTitle: scopedNode?.title ?? null,
       attachments,
       activitySteps: [],
+      segments: [],
+      checkpointId,
     };
 
     const autoTitle =
@@ -2467,6 +2568,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         thinkingText: '',
         text: '',
         steps: [],
+        segments: [],
         pendingDiff: null,
         startedAtMs: Date.now(),
       },
@@ -2489,15 +2591,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         priorMessages,
       });
       set((s) => {
-        const nextSessions = s.chatSessions.map((sess) =>
-          sess.id === activeSession.id
-            ? {
-                ...sess,
-                updatedAt: new Date().toISOString(),
-                messages: [...sess.messages, assistant],
-              }
-            : sess
-        );
+        const nextSessions = s.chatSessions.map((sess) => {
+          if (sess.id !== activeSession.id) return sess;
+          const nextIds = { ...sess.sessionIds };
+          if (
+            assistant.interrupted?.kind === 'error' &&
+            !assistant.interrupted.hadPartialOutput &&
+            sessionIdOverride
+          ) {
+            delete nextIds[providerId];
+          }
+          return {
+            ...sess,
+            sessionIds: nextIds,
+            updatedAt: new Date().toISOString(),
+            messages: [...sess.messages, assistant],
+          };
+        });
         const currentActive = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
         return {
           chatSessions: nextSessions,
@@ -2511,23 +2621,41 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       if (get().rootPath) {
         await tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
       }
-      await get().refreshFiles();
+      await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
       void get().refreshQuotaUsage();
+      if (assistant.interrupted?.kind === 'quota') {
+        get().showToast(
+          'Quota limit reached. Continue anytime after reset or switch CLI/model to keep going.',
+          'info'
+        );
+      }
     } catch (err) {
       const errText = formatIpcError(err);
+      const quotaHit = isQuotaErrorText(errText);
+      const liveSnap = get().streamingTurn;
       const errMsg: ChatMessage = {
         id: `err-${Date.now()}`,
         timestamp: new Date().toISOString(),
         role: 'assistant',
-        text: `Execution failed: ${errText}`,
-        meta: `${state.config?.defaultProvider ?? 'backend'} · Error`,
-        activitySteps: [],
+        text: liveSnap?.text ?? '',
+        meta: `${state.config?.defaultProvider ?? 'backend'} · ${quotaHit ? 'Quota paused' : 'Error'}`,
+        thinkingText: liveSnap?.thinkingText || null,
+        activitySteps: liveSnap?.steps ?? [],
+        segments: liveSnap?.segments ?? [],
+        interrupted: {
+          kind: quotaHit ? 'quota' : 'error',
+          provider: state.config?.defaultProvider ?? 'backend',
+          model: state.config?.defaultModel ?? 'default',
+          detail: errText,
+          resetsAt: null,
+          hadPartialOutput: Boolean(liveSnap?.text.trim() || (liveSnap?.steps.length ?? 0) > 0),
+        },
       };
       set((s) => {
         const nextSessions = s.chatSessions.map((sess) => {
           if (sess.id !== activeSession.id) return sess;
           const nextIds = { ...sess.sessionIds };
-          if (sessionIdOverride) delete nextIds[providerId];
+          if (!quotaHit && sessionIdOverride) delete nextIds[providerId];
           return {
             ...sess,
             sessionIds: nextIds,
@@ -2549,22 +2677,68 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         void tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
       }
       void get().refreshQuotaUsage();
-      get().showToast(errText, 'error');
+      get().showToast(errText, quotaHit ? 'info' : 'error');
     }
   },
+
+  continueInterruptedChat: async (assistantMessageId) => {
+    const state = get();
+    if (!state.rootPath || state.isRunning) return;
+    if (getConnectedProviders(state.providers).length === 0) {
+      get().showToast(
+        'No connected CLI available. Connect and sign in to a CLI in Settings -> Providers.',
+        'error'
+      );
+      get().openSettings('providers');
+      return;
+    }
+    const targetMsg = assistantMessageId
+      ? state.chat.find((m) => m.id === assistantMessageId)
+      : [...state.chat].reverse().find((m) => m.role === 'assistant');
+    if (targetMsg?.interrupted) {
+      const resolved = resolveActiveModelSelection(state.providers, state.config);
+      const switchedCli =
+        resolved.connected && resolved.providerId !== targetMsg.interrupted.provider;
+      const resumePrompt = switchedCli
+        ? `Continue seamlessly from where ${targetMsg.interrupted.provider} (${targetMsg.interrupted.model}) paused due to ${targetMsg.interrupted.kind}. Inspect current workspace state if needed, do not repeat already-completed edits, and finish the remaining work.`
+        : 'Continue from where you stopped without repeating completed steps.';
+      await get().sendChat(resumePrompt);
+      return;
+    }
+    await get().sendChat('Continue from where you stopped without repeating completed steps.');
+  },
+
+  consumeComposerDraftRequest: (nonce) =>
+    set((s) => (s.composerDraftRequest?.nonce === nonce ? { composerDraftRequest: null } : {})),
 
   editAndResendMessage: async (messageId, newText) => {
     const state = get();
     const trimmed = newText.trim();
     if (!trimmed || !state.rootPath || state.isRunning) return;
+    if (!get().requireTrust(() => void get().editAndResendMessage(messageId, trimmed))) return;
     const idx = state.chat.findIndex((m) => m.id === messageId);
     if (idx < 0) return;
 
     const targetMsg = state.chat[idx];
+    const cpId = state.chat.slice(idx).find((m) => m.checkpointId)?.checkpointId ?? null;
+    if (cpId) {
+      try {
+        const reverted = await tauriApi.restoreTurnCheckpoint(state.rootPath, cpId);
+        set({
+          graph: reverted.graph,
+          spec: reverted.spec,
+          editorDrafts: {},
+        });
+        await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+
     const kept = state.chat.slice(0, idx);
     const nextSessions = state.chatSessions.map((s) =>
       s.id === state.activeChatSessionId
-        ? { ...s, messages: kept, updatedAt: new Date().toISOString() }
+        ? { ...s, messages: kept, sessionIds: {}, updatedAt: new Date().toISOString() }
         : s
     );
     set({
@@ -2583,19 +2757,94 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   revertToBeforeMessage: async (messageId) => {
     const state = get();
     if (!state.rootPath || state.isRunning) return;
-    const idx = state.chat.findIndex((m) => m.id === messageId);
-    if (idx < 0) return;
+    if (!get().requireTrust(() => void get().revertToBeforeMessage(messageId))) return;
 
-    const kept = state.chat.slice(0, idx);
-    const nextSessions = state.chatSessions.map((s) =>
+    const rawIdx = state.chat.findIndex((m) => m.id === messageId);
+    if (rawIdx < 0) return;
+
+    let userIdx = rawIdx;
+    if (state.chat[userIdx].role !== 'user') {
+      for (let i = userIdx - 1; i >= 0; i--) {
+        if (state.chat[i].role === 'user') {
+          userIdx = i;
+          break;
+        }
+      }
+    }
+
+    const targetUserMsg = state.chat[userIdx];
+    const cpId = state.chat.slice(userIdx).find((m) => m.checkpointId)?.checkpointId ?? null;
+    let undoSummary: string | null = null;
+
+    if (cpId) {
+      try {
+        const res = await tauriApi.restoreTurnCheckpoint(state.rootPath, cpId);
+        undoSummary = res.summary;
+        set({
+          graph: res.graph,
+          spec: res.spec,
+          editorDrafts: {},
+        });
+        await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
+        const existingPaths = new Set(
+          get()
+            .files.filter((f) => !f.isDir)
+            .map((f) => f.path)
+        );
+        const remainingOpen = get().openFilePaths.filter((p) => existingPaths.has(p));
+        const currentSelected = get().selectedFilePath;
+        const nextSelected =
+          currentSelected && existingPaths.has(currentSelected)
+            ? currentSelected
+            : remainingOpen[0] ?? null;
+        set({
+          openFilePaths: remainingOpen,
+          selectedFilePath: nextSelected,
+          filePreview: nextSelected ? get().filePreview : null,
+        });
+        if (nextSelected) {
+          await get().selectFile(nextSelected, false);
+        }
+      } catch (err) {
+        get().showToast(`Could not undo workspace files: ${formatIpcError(err)}`, 'error');
+        return;
+      }
+    }
+
+    const kept = state.chat.slice(0, userIdx);
+    const nextSessions = get().chatSessions.map((s) =>
       s.id === state.activeChatSessionId
-        ? { ...s, messages: kept, updatedAt: new Date().toISOString() }
+        ? {
+            ...s,
+            messages: kept,
+            sessionIds: {},
+            updatedAt: new Date().toISOString(),
+          }
         : s
     );
-    set({ chatSessions: nextSessions, chat: kept });
+
+    const matchedScopeNode = targetUserMsg.scopeNodeTitle
+      ? get().graph?.nodes.find((n) => n.title === targetUserMsg.scopeNodeTitle)?.id ?? null
+      : null;
+
+    set({
+      chatSessions: nextSessions,
+      chat: kept,
+      pendingAttachments: targetUserMsg.attachments ?? [],
+      scopedNodeId: matchedScopeNode,
+      composerDraftRequest:
+        targetUserMsg.role === 'user'
+          ? { nonce: Date.now(), text: targetUserMsg.text }
+          : null,
+    });
     try {
       await tauriApi.persistChatSessions(state.rootPath, nextSessions);
-      get().showToast('Reverted conversation to before selected message');
+      get().showToast(
+        undoSummary
+          ? `${undoSummary}. Prompt moved to chat box.`
+          : 'Reverted turn and moved prompt to chat box.',
+        'success'
+      );
     } catch (err) {
       get().showToast(formatIpcError(err), 'error');
     }
@@ -2803,6 +3052,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         thinkingText: '',
         text: '',
         steps: [],
+        segments: [],
         pendingDiff: null,
         startedAtMs: Date.now(),
       },
@@ -3057,6 +3307,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         thinkingText: '',
         text: '',
         steps: [],
+        segments: [],
         pendingDiff: null,
         startedAtMs: Date.now(),
       };
@@ -3092,6 +3343,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             provider: event.provider,
             statusLabel: `${event.provider} · Streaming response...`,
             text: current.text + event.text,
+            segments: appendTextSegment(current.segments, event.text),
           },
         };
       }
@@ -3102,48 +3354,73 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             provider: event.provider,
             statusLabel: `${event.provider} · Thinking...`,
             thinkingText: current.thinkingText + event.text,
+            segments: appendThoughtSegment(current.segments, event.text),
           },
         };
       }
       if (event.type === 'toolCall') {
         const inputPreview = formatToolInputPreview(event.input, event.target);
+        const newStep: ActivityStep = {
+          kind: 'tool',
+          label: event.tool,
+          callId: event.callId,
+          target: event.target ?? null,
+          inputPreview,
+          lineCount: null,
+          status: 'running',
+        };
         return {
           streamingTurn: {
             ...current,
             provider: event.provider,
             statusLabel: `${event.provider} · Running ${event.tool}...`,
-            steps: [
-              ...current.steps,
-              {
-                kind: 'tool',
-                label: event.tool,
-                target: event.target ?? null,
-                inputPreview,
-                lineCount: null,
-                status: 'running',
-              },
-            ],
+            steps: [...current.steps, newStep],
+            segments: appendToolSegment(current.segments, newStep),
           },
         };
       }
       if (event.type === 'toolResult') {
+        const trimmed = event.output.trim();
+        const statusVal = event.isError ? 'error' : 'ok';
+        const textVal = trimmed ? event.output.slice(0, 1200) : null;
+        const lineCount = trimmed ? Math.max(1, event.output.split('\n').length) : null;
         const nextSteps = [...current.steps];
-        for (let i = nextSteps.length - 1; i >= 0; i--) {
-          if (nextSteps[i].kind === 'tool' && nextSteps[i].status === 'running') {
-            const trimmed = event.output.trim();
-            nextSteps[i] = {
-              ...nextSteps[i],
-              status: event.isError ? 'error' : 'ok',
-              text: trimmed ? event.output.slice(0, 1200) : null,
-              lineCount: trimmed ? Math.max(1, event.output.split('\n').length) : null,
-            };
-            break;
+        let matchedIdx = -1;
+        if (event.callId) {
+          for (let i = nextSteps.length - 1; i >= 0; i--) {
+            if (nextSteps[i].callId === event.callId) {
+              matchedIdx = i;
+              break;
+            }
           }
+        }
+        if (matchedIdx < 0) {
+          for (let i = nextSteps.length - 1; i >= 0; i--) {
+            if (nextSteps[i].kind === 'tool' && nextSteps[i].status === 'running') {
+              matchedIdx = i;
+              break;
+            }
+          }
+        }
+        if (matchedIdx >= 0) {
+          nextSteps[matchedIdx] = {
+            ...nextSteps[matchedIdx],
+            status: statusVal,
+            text: textVal,
+            lineCount,
+          };
         }
         return {
           streamingTurn: {
             ...current,
             steps: nextSteps,
+            segments: updateToolResultInSegments(
+              current.segments,
+              event.callId,
+              statusVal,
+              textVal,
+              lineCount
+            ),
           },
         };
       }

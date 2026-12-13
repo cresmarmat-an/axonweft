@@ -25,6 +25,7 @@ import type {
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
+  TurnRevertResult,
   UpdateCheckResult,
   WorkspaceLoadResult,
 } from '../types/domain';
@@ -182,6 +183,12 @@ export const tauriApi = {
 
   restoreSnapshot: (folderPath: string, snapshotId: string) =>
     invoke<[FlowGraph, string]>('restore_workspace_snapshot', { folderPath, snapshotId }),
+
+  createTurnCheckpoint: (folderPath: string, graph: FlowGraph) =>
+    invoke<string>('create_turn_checkpoint', { folderPath, graph }),
+
+  restoreTurnCheckpoint: (folderPath: string, checkpointId: string) =>
+    invoke<TurnRevertResult>('restore_turn_checkpoint', { folderPath, checkpointId }),
 
   scanFiles: (folderPath: string, filter?: string) =>
     invoke<FileEntry[]>('scan_workspace_files', {

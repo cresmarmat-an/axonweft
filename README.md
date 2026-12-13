@@ -18,15 +18,6 @@
 
 Axonweft lets you design software architecture on an interactive node canvas, compile deterministic project specifications, and execute them locally through the command-line coding agents you already use.
 
-## Highlights
-
-- **Universal Customizable Nodes:** Create nodes with any number of named input and output plugs (`0..8`), custom tags, attached workspace files, per-node model routing, and optional verify commands.
-- **Comprehensive Multi-Session Chat:** Manage multiple renameable chat tabs, pin skills/files/nodes with `+` or `@`, trigger `/` slash commands, inspect collapsible thought and tool-execution traces, and monitor live context window plus 5-hour and weekly quota usage.
-- **Advanced File Explorer & Code Editor:** Create files and folders inside any directory, rename files and folders inline, duplicate files, search across the repository, review Git diffs, stage/commit changes, and edit files in a dedicated dockable editor panel.
-- **Built-In Multi-Tab Browser:** Browse documentation and localhost previews natively via WebView2 with per-tab page zoom (`25%` to `300%`), responsive viewport resizing, and an HTTP page inspector.
-- **Integrated Terminal, Background Tasks & MCP Bridge:** Run multiple renameable PTY terminals, manage long-running background tasks with live logs, load local and host CLI skills, and expose built-in browser/terminal/task tools over MCP.
-- **Flexible Docking & Appearance Customization:** Drag-and-drop panels across dock zones, expand any panel full-width, zoom the UI (`Ctrl + + / - / 0`), and customize themes, accents, fonts, radius, and density in Settings.
-
 ## Installation (Windows x64)
 
 ### Option 1: Direct Setup App Download
@@ -45,7 +36,7 @@ irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/instal
 To install a specific version or run the interactive setup wizard:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.1.0 -Interactive
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.1.1 -Interactive
 ```
 
 To uninstall via PowerShell:

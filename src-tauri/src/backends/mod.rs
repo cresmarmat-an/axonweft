@@ -530,7 +530,7 @@ fn probe_codex_app_server_models(resolved: &ResolvedCommand, removed_env: &[&str
         "id": 1,
         "method": "initialize",
         "params": {
-            "clientInfo": { "name": "axonweft", "version": "0.1.0" }
+            "clientInfo": { "name": "axonweft", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let list_line = serde_json::json!({

@@ -25,7 +25,7 @@ use crate::tasks::BackgroundTaskManager;
 use crate::types::{
     ActivityStep, AgentEvent, ChatAttachment, ChatMessage, DiffPayload, ExecutionMode, FlowEdge,
     FlowGraph, FlowNode, FlowPatch, HookEvent, McpServerConfig, NodePort, NodeRunState, NodeType,
-    ProjectConfig, RunRecord,
+    ProjectConfig, RunRecord, TurnInterruption, TurnSegment,
 };
 
 #[derive(Clone, Serialize)]
@@ -167,6 +167,9 @@ impl ExecutionEngine {
             thinking_text: None,
             activity_summary: None,
             activity_steps: Vec::new(),
+            segments: Vec::new(),
+            checkpoint_id: None,
+            interrupted: None,
             duration_ms: None,
             diff: None,
             flow_patch: None,
@@ -261,10 +264,12 @@ impl ExecutionEngine {
         let app_clone = app.clone();
         let collector = tokio::spawn(async move {
             let mut steps: Vec<ActivityStep> = Vec::new();
+            let mut segments: Vec<TurnSegment> = Vec::new();
             let mut thinking = String::new();
             let mut partial_text = String::new();
             let mut last_diff: Option<DiffPayload> = None;
             let mut session_id: Option<String> = None;
+            let mut quota_signal: Option<(String, Option<String>)> = None;
 
             while let Some(ev) = rx.recv().await {
                 let _ = app_clone.emit("agent://event", &ev);
@@ -274,49 +279,89 @@ impl ExecutionEngine {
                     }
                     AgentEvent::TextDelta { text, .. } => {
                         partial_text.push_str(text);
+                        append_text_segment(&mut segments, text);
                     }
                     AgentEvent::ReasoningDelta { text, .. } => {
                         thinking.push_str(text);
+                        append_thought_segment(&mut segments, text);
                     }
                     AgentEvent::ToolCall {
+                        call_id,
                         tool,
                         target,
                         input,
                         ..
                     } => {
                         let input_preview = format_tool_input_preview(input, target.as_deref());
-                        steps.push(ActivityStep {
+                        let step = ActivityStep {
                             kind: "tool".to_string(),
                             label: tool.clone(),
+                            call_id: Some(call_id.clone()),
                             target: target.clone(),
                             text: None,
                             status: "running".to_string(),
                             input_preview,
                             line_count: None,
-                        });
+                        };
+                        steps.push(step.clone());
+                        append_tool_segment(&mut segments, step);
                     }
-                    AgentEvent::ToolResult { output, is_error, .. } => {
-                        let target_idx = steps
-                            .iter()
-                            .rposition(|s| s.kind == "tool" && s.status == "running")
-                            .or_else(|| steps.iter().rposition(|s| s.kind == "tool"));
-                        if let Some(last) = target_idx.and_then(|idx| steps.get_mut(idx)) {
-                            last.status = if *is_error {
-                                "error".to_string()
-                            } else {
-                                "ok".to_string()
-                            };
-                            let lines = output.lines().count().max(1);
-                            last.line_count = if output.trim().is_empty() {
-                                None
-                            } else {
-                                Some(lines)
-                            };
-                            last.text = if output.trim().is_empty() {
-                                None
-                            } else {
-                                Some(output.chars().take(1200).collect())
-                            };
+                    AgentEvent::ToolResult {
+                        call_id,
+                        output,
+                        is_error,
+                        ..
+                    } => {
+                        let status_val = if *is_error { "error" } else { "ok" };
+                        let lines = output.lines().count().max(1);
+                        let line_count = if output.trim().is_empty() {
+                            None
+                        } else {
+                            Some(lines)
+                        };
+                        let text_val = if output.trim().is_empty() {
+                            None
+                        } else {
+                            Some(output.chars().take(1200).collect::<String>())
+                        };
+                        update_tool_step_result(
+                            &mut steps,
+                            call_id,
+                            status_val,
+                            line_count,
+                            text_val.clone(),
+                        );
+                        update_tool_segment_result(
+                            &mut segments,
+                            call_id,
+                            status_val,
+                            line_count,
+                            text_val,
+                        );
+                    }
+                    AgentEvent::UsageUpdate {
+                        rate_limit_status,
+                        rate_limit_resets_at,
+                        five_hour_utilization,
+                        five_hour_resets_at,
+                        weekly_utilization,
+                        weekly_resets_at,
+                        ..
+                    } => {
+                        let status_rejected = rate_limit_status
+                            .as_deref()
+                            .is_some_and(|s| is_quota_or_rate_limit_error(s));
+                        let capped = five_hour_utilization.is_some_and(|v| v >= 100.0)
+                            || weekly_utilization.is_some_and(|v| v >= 100.0);
+                        if status_rejected || capped {
+                            let msg = rate_limit_status
+                                .clone()
+                                .unwrap_or_else(|| "Quota limit reached".to_string());
+                            let resets = rate_limit_resets_at
+                                .clone()
+                                .or_else(|| five_hour_resets_at.clone())
+                                .or_else(|| weekly_resets_at.clone());
+                            quota_signal = Some((msg, resets));
                         }
                     }
                     AgentEvent::ApprovalRequest {
@@ -335,7 +380,15 @@ impl ExecutionEngine {
                     _ => {}
                 }
             }
-            (steps, thinking, partial_text, last_diff, session_id)
+            (
+                steps,
+                segments,
+                thinking,
+                partial_text,
+                last_diff,
+                session_id,
+                quota_signal,
+            )
         });
 
         let exec_result = execute_backend_request(
@@ -350,7 +403,7 @@ impl ExecutionEngine {
         self.clear_active();
         run_hooks(&root, &config, HookEvent::Stop);
 
-        let (steps, thinking, partial_text, last_diff, new_session) =
+        let (mut steps, mut segments, thinking, partial_text, last_diff, new_session, quota_signal) =
             collector.await.unwrap_or_default();
         if !isolated_session {
             if let Some(sid) = new_session {
@@ -359,6 +412,13 @@ impl ExecutionEngine {
             }
         }
 
+        let display_model = if model.trim().is_empty() {
+            "default"
+        } else {
+            model.trim()
+        };
+
+        let mut interrupted: Option<TurnInterruption> = None;
         let response_text = match exec_result {
             Ok(text) => {
                 self.diagnostics.log(
@@ -366,27 +426,60 @@ impl ExecutionEngine {
                     "chat",
                     &format!("Completed chat turn with {provider_id} ({} chars)", text.len()),
                 );
-                if text.trim().is_empty() {
+                let quota_hit = quota_signal.is_some()
+                    || (text.trim().len() < 400 && is_quota_or_rate_limit_error(&text));
+                if quota_hit && (quota_signal.is_some() || text.trim().len() < 400) {
+                    let (q_detail, q_reset) = quota_signal.unwrap_or_else(|| {
+                        (text.trim().to_string(), None)
+                    });
+                    interrupted = Some(TurnInterruption {
+                        kind: "quota".to_string(),
+                        provider: provider_id.clone(),
+                        model: display_model.to_string(),
+                        detail: q_detail,
+                        resets_at: q_reset,
+                        had_partial_output: !partial_text.trim().is_empty() || !steps.is_empty(),
+                    });
+                }
+                if text.trim().is_empty() && interrupted.is_none() {
                     "Completed turn with no text output.".to_string()
                 } else {
                     text
                 }
             }
             Err(AxonError::Canceled) => {
-                if !partial_text.trim().is_empty() {
-                    format!("{}\n\n_(Stopped by user)_", partial_text.trim_end())
-                } else {
-                    "Turn stopped by user.".to_string()
-                }
+                finalize_running_steps(&mut steps, &mut segments, "canceled");
+                interrupted = Some(TurnInterruption {
+                    kind: "canceled".to_string(),
+                    provider: provider_id.clone(),
+                    model: display_model.to_string(),
+                    detail: "Turn paused by user.".to_string(),
+                    resets_at: None,
+                    had_partial_output: !partial_text.trim().is_empty() || !steps.is_empty(),
+                });
+                partial_text
             }
             Err(err) => {
-                if !isolated_session && used_session_id.is_some() && partial_text.trim().is_empty() {
+                finalize_running_steps(&mut steps, &mut segments, "error");
+                let err_str = err.to_string();
+                let is_quota = quota_signal.is_some()
+                    || is_quota_or_rate_limit_error(&err_str)
+                    || is_quota_or_rate_limit_error(&partial_text);
+                if !is_quota && !isolated_session && used_session_id.is_some() && partial_text.trim().is_empty() {
                     config.session_ids.remove(&provider_id);
                     let _ = save_project_config(&root, &config);
                 }
                 self.diagnostics
-                    .log("error", "chat", &format!("Chat turn failed: {err}"));
-                return Err(err);
+                    .log("error", "chat", &format!("Chat turn interrupted: {err_str}"));
+                interrupted = Some(TurnInterruption {
+                    kind: if is_quota { "quota" } else { "error" }.to_string(),
+                    provider: provider_id.clone(),
+                    model: display_model.to_string(),
+                    detail: err_str,
+                    resets_at: quota_signal.and_then(|q| q.1),
+                    had_partial_output: !partial_text.trim().is_empty() || !steps.is_empty(),
+                });
+                partial_text
             }
         };
 
@@ -422,22 +515,49 @@ impl ExecutionEngine {
             Some(parts.join(" · "))
         };
 
-        let display_model = if model.trim().is_empty() {
-            "default"
-        } else {
-            model.trim()
-        };
+        let cleaned_text = strip_flow_patch_fences(&response_text);
+        let cleaned_segments: Vec<TurnSegment> = segments
+            .into_iter()
+            .filter_map(|seg| match seg {
+                TurnSegment::Text { id, text } => {
+                    let stripped = strip_flow_patch_fences(&text);
+                    if stripped.trim().is_empty() {
+                        None
+                    } else {
+                        Some(TurnSegment::Text { id, text: stripped })
+                    }
+                }
+                TurnSegment::Thought { id, text } => {
+                    if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(TurnSegment::Thought { id, text })
+                    }
+                }
+                TurnSegment::Tools { id, steps } => {
+                    if steps.is_empty() {
+                        None
+                    } else {
+                        Some(TurnSegment::Tools { id, steps })
+                    }
+                }
+            })
+            .collect();
+
         let assistant_msg = ChatMessage {
             id: format!("msg-{}", Uuid::new_v4()),
             timestamp: Utc::now().to_rfc3339(),
             role: "assistant".to_string(),
-            text: strip_flow_patch_fences(&response_text),
+            text: cleaned_text,
             meta: Some(format!("{provider_id} / {display_model} ({:?})", config.effort)),
             scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
             attachments: Vec::new(),
             thinking_text: thinking_opt,
             activity_summary: summary,
             activity_steps: steps,
+            segments: cleaned_segments,
+            checkpoint_id: None,
+            interrupted,
             duration_ms: Some(turn_started.elapsed().as_millis() as u64),
             diff: last_diff,
             flow_patch,
@@ -630,6 +750,9 @@ impl ExecutionEngine {
                                     thinking_text: None,
                                     activity_summary: Some(format!("{} tool calls", tool_traces.len())),
                                     activity_steps: Vec::new(),
+                                    segments: Vec::new(),
+                                    checkpoint_id: None,
+                                    interrupted: None,
                                     duration_ms: None,
                                     diff: None,
                                     flow_patch: None,
@@ -832,6 +955,9 @@ impl ExecutionEngine {
                                 thinking_text: None,
                                 activity_summary: Some(format!("Repair pass {attempt}/{max_attempts}")),
                                 activity_steps: Vec::new(),
+                                segments: Vec::new(),
+                                checkpoint_id: None,
+                                interrupted: None,
                                 duration_ms: None,
                                 diff: None,
                                 flow_patch: None,
@@ -976,6 +1102,9 @@ impl ExecutionEngine {
                         thinking_text: None,
                         activity_summary: Some(format!("Verified on attempt {attempt}/{max_attempts}")),
                         activity_steps: Vec::new(),
+                        segments: Vec::new(),
+                        checkpoint_id: None,
+                        interrupted: None,
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
@@ -1016,6 +1145,9 @@ impl ExecutionEngine {
                         thinking_text: None,
                         activity_summary: Some("Stopped by stall breaker".to_string()),
                         activity_steps: Vec::new(),
+                        segments: Vec::new(),
+                        checkpoint_id: None,
+                        interrupted: None,
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
@@ -1050,6 +1182,9 @@ impl ExecutionEngine {
                         thinking_text: None,
                         activity_summary: Some(format!("Failed after {max_attempts} attempts")),
                         activity_steps: Vec::new(),
+                        segments: Vec::new(),
+                        checkpoint_id: None,
+                        interrupted: None,
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
@@ -1268,18 +1403,205 @@ fn build_chat_prompt(
         prompt.push_str("Current Canvas is empty (0 nodes).\n\n");
     }
 
-    let recent_history: Vec<&ChatMessage> = prior_messages.iter().rev().take(6).rev().collect();
+    let recent_history: Vec<&ChatMessage> = prior_messages.iter().rev().take(12).rev().collect();
     if !recent_history.is_empty() {
         prompt.push_str("Recent Conversation Context:\n");
         for m in recent_history {
-            let snippet: String = m.text.chars().take(400).collect();
-            prompt.push_str(&format!("{}: {}\n", m.role, snippet));
+            let snippet: String = m.text.chars().take(1800).collect();
+            if !m.activity_steps.is_empty() {
+                let completed: Vec<String> = m
+                    .activity_steps
+                    .iter()
+                    .filter(|s| s.status == "ok")
+                    .take(14)
+                    .map(|s| {
+                        let target = s
+                            .input_preview
+                            .as_deref()
+                            .or(s.target.as_deref())
+                            .unwrap_or("");
+                        if target.is_empty() {
+                            s.label.clone()
+                        } else {
+                            let short_t: String = target.chars().take(60).collect();
+                            format!("{}({short_t})", s.label)
+                        }
+                    })
+                    .collect();
+                if !completed.is_empty() {
+                    prompt.push_str(&format!(
+                        "[Completed actions in prior turn: {}]\n",
+                        completed.join(", ")
+                    ));
+                }
+            }
+            if let Some(ref intr) = m.interrupted {
+                prompt.push_str(&format!(
+                    "[Previous turn paused ({}) on {} / {}: {}]\n",
+                    intr.kind, intr.provider, intr.model, intr.detail
+                ));
+            }
+            if !snippet.trim().is_empty() {
+                prompt.push_str(&format!("{}: {}\n", m.role, snippet));
+            }
         }
         prompt.push('\n');
     }
 
     prompt.push_str(&format!("User Request:\n{user_prompt}"));
     prompt
+}
+
+const MAX_TOOL_BATCH_STEPS: usize = 8;
+
+pub fn is_quota_or_rate_limit_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "quota",
+        "usage limit",
+        "limit reached",
+        "resource_exhausted",
+        "too many requests",
+        " 429",
+        "status 429",
+        "http 429",
+        "hit your weekly limit",
+        "hit your 5-hour limit",
+        "out of credits",
+        "insufficient_quota",
+        "overloaded_error",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn append_thought_segment(segments: &mut Vec<TurnSegment>, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if let Some(TurnSegment::Thought { text, .. }) = segments.last_mut() {
+        text.push_str(chunk);
+        return;
+    }
+    segments.push(TurnSegment::Thought {
+        id: format!("seg-{}", segments.len() + 1),
+        text: chunk.to_string(),
+    });
+}
+
+fn append_text_segment(segments: &mut Vec<TurnSegment>, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if let Some(TurnSegment::Text { text, .. }) = segments.last_mut() {
+        text.push_str(chunk);
+        return;
+    }
+    segments.push(TurnSegment::Text {
+        id: format!("seg-{}", segments.len() + 1),
+        text: chunk.to_string(),
+    });
+}
+
+fn append_tool_segment(segments: &mut Vec<TurnSegment>, step: ActivityStep) {
+    if let Some(TurnSegment::Tools { steps, .. }) = segments.last_mut() {
+        let has_running = steps.iter().any(|s| s.status == "running");
+        if steps.len() < MAX_TOOL_BATCH_STEPS || has_running {
+            steps.push(step);
+            return;
+        }
+    }
+    segments.push(TurnSegment::Tools {
+        id: format!("seg-{}", segments.len() + 1),
+        steps: vec![step],
+    });
+}
+
+fn update_tool_step_result(
+    steps: &mut [ActivityStep],
+    call_id: &str,
+    status: &str,
+    line_count: Option<usize>,
+    text: Option<String>,
+) {
+    let target_idx = if !call_id.is_empty() {
+        steps
+            .iter()
+            .rposition(|s| s.call_id.as_deref() == Some(call_id))
+    } else {
+        None
+    }
+    .or_else(|| {
+        steps
+            .iter()
+            .rposition(|s| s.kind == "tool" && s.status == "running")
+    })
+    .or_else(|| steps.iter().rposition(|s| s.kind == "tool"));
+
+    if let Some(step) = target_idx.and_then(|idx| steps.get_mut(idx)) {
+        step.status = status.to_string();
+        step.line_count = line_count;
+        step.text = text;
+    }
+}
+
+fn update_tool_segment_result(
+    segments: &mut [TurnSegment],
+    call_id: &str,
+    status: &str,
+    line_count: Option<usize>,
+    text: Option<String>,
+) {
+    if !call_id.is_empty() {
+        for seg in segments.iter_mut().rev() {
+            if let TurnSegment::Tools { steps, .. } = seg {
+                if let Some(step) = steps
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.call_id.as_deref() == Some(call_id))
+                {
+                    step.status = status.to_string();
+                    step.line_count = line_count;
+                    step.text = text;
+                    return;
+                }
+            }
+        }
+    }
+    for seg in segments.iter_mut().rev() {
+        if let TurnSegment::Tools { steps, .. } = seg {
+            if let Some(step) = steps
+                .iter_mut()
+                .rev()
+                .find(|s| s.kind == "tool" && s.status == "running")
+            {
+                step.status = status.to_string();
+                step.line_count = line_count;
+                step.text = text;
+                return;
+            }
+        }
+    }
+}
+
+fn finalize_running_steps(steps: &mut [ActivityStep], segments: &mut [TurnSegment], status: &str) {
+    for s in steps.iter_mut() {
+        if s.status == "running" {
+            s.status = status.to_string();
+        }
+    }
+    for seg in segments.iter_mut() {
+        if let TurnSegment::Tools { steps: grp, .. } = seg {
+            for s in grp.iter_mut() {
+                if s.status == "running" {
+                    s.status = status.to_string();
+                }
+            }
+        }
+    }
 }
 
 fn build_dag_node_handoff(spec_hash: &str, node: &FlowNode, prior_summaries: &[String]) -> String {
@@ -1826,5 +2148,36 @@ mod tests {
             .expect("failing command should return outcome");
         assert!(!fail.success);
         assert_eq!(fail.exit_code, Some(2));
+    }
+
+    #[test]
+    fn detects_quota_errors_and_segments_interleaved_turn_progress() {
+        assert!(is_quota_or_rate_limit_error("You have hit your weekly limit. Resets at 23:00."));
+        assert!(is_quota_or_rate_limit_error("HTTP 429 Too Many Requests"));
+        assert!(!is_quota_or_rate_limit_error("SyntaxError: unexpected token"));
+
+        let mut segs: Vec<TurnSegment> = Vec::new();
+        append_thought_segment(&mut segs, "Inspecting files...");
+        append_tool_segment(
+            &mut segs,
+            ActivityStep {
+                kind: "tool".to_string(),
+                label: "Read".to_string(),
+                call_id: Some("c1".to_string()),
+                target: Some("src/app.ts".to_string()),
+                text: None,
+                status: "running".to_string(),
+                input_preview: Some("src/app.ts".to_string()),
+                line_count: None,
+            },
+        );
+        update_tool_segment_result(&mut segs, "c1", "ok", Some(12), Some("ok".to_string()));
+        append_text_segment(&mut segs, "Found the root cause.");
+        append_thought_segment(&mut segs, "Applying fix...");
+        assert_eq!(segs.len(), 4);
+        assert!(matches!(segs[0], TurnSegment::Thought { .. }));
+        assert!(matches!(segs[1], TurnSegment::Tools { .. }));
+        assert!(matches!(segs[2], TurnSegment::Text { .. }));
+        assert!(matches!(segs[3], TurnSegment::Thought { .. }));
     }
 }

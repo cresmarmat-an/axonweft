@@ -192,11 +192,26 @@ export interface ProviderDetection {
 export interface ActivityStep {
   kind: string;
   label: string;
+  callId?: string | null;
   target?: string | null;
   text?: string | null;
   status: string;
   inputPreview?: string | null;
   lineCount?: number | null;
+}
+
+export type TurnSegment =
+  | { kind: 'thought'; id: string; text: string }
+  | { kind: 'tools'; id: string; steps: ActivityStep[] }
+  | { kind: 'text'; id: string; text: string };
+
+export interface TurnInterruption {
+  kind: 'quota' | 'error' | 'canceled' | string;
+  provider: string;
+  model: string;
+  detail: string;
+  resetsAt?: string | null;
+  hadPartialOutput?: boolean;
 }
 
 export interface DiffPayload {
@@ -236,9 +251,21 @@ export interface ChatMessage {
   thinkingText?: string | null;
   activitySummary?: string | null;
   activitySteps: ActivityStep[];
+  segments?: TurnSegment[];
+  checkpointId?: string | null;
+  interrupted?: TurnInterruption | null;
   durationMs?: number | null;
   diff?: DiffPayload | null;
   flowPatch?: FlowPatch | null;
+}
+
+export interface TurnRevertResult {
+  checkpointId: string;
+  graph: FlowGraph;
+  spec: CompiledSpec;
+  restoredFiles: number;
+  deletedFiles: number;
+  summary: string;
 }
 
 export interface RunRecord {

@@ -596,6 +596,8 @@ pub struct ActivityStep {
     pub kind: String,
     pub label: String,
     #[serde(default)]
+    pub call_id: Option<String>,
+    #[serde(default)]
     pub target: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
@@ -604,6 +606,36 @@ pub struct ActivityStep {
     pub input_preview: Option<String>,
     #[serde(default)]
     pub line_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TurnSegment {
+    Thought {
+        id: String,
+        text: String,
+    },
+    Tools {
+        id: String,
+        steps: Vec<ActivityStep>,
+    },
+    Text {
+        id: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnInterruption {
+    pub kind: String,
+    pub provider: String,
+    pub model: String,
+    pub detail: String,
+    #[serde(default)]
+    pub resets_at: Option<String>,
+    #[serde(default)]
+    pub had_partial_output: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -662,11 +694,28 @@ pub struct ChatMessage {
     #[serde(default)]
     pub activity_steps: Vec<ActivityStep>,
     #[serde(default)]
+    pub segments: Vec<TurnSegment>,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub interrupted: Option<TurnInterruption>,
+    #[serde(default)]
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub diff: Option<DiffPayload>,
     #[serde(default)]
     pub flow_patch: Option<FlowPatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnRevertResult {
+    pub checkpoint_id: String,
+    pub graph: FlowGraph,
+    pub spec: CompiledSpec,
+    pub restored_files: usize,
+    pub deleted_files: usize,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

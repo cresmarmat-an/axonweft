@@ -10,6 +10,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Compass,
   Copy,
   Cpu,
@@ -52,6 +53,8 @@ import type {
   DiffPayload,
   QuotaWindow,
   ReasoningEffort,
+  TurnInterruption,
+  TurnSegment,
 } from '../../types/domain';
 import { MarkdownView } from '../ui/MarkdownView';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
@@ -79,6 +82,8 @@ interface SlashCommandItem {
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: '/continue', label: 'Continue Paused or Quota-Limited Turn', hint: 'Resume' },
+  { cmd: '/undo', label: 'Undo Last Turn (Files + Prompt)', hint: 'Revert' },
   { cmd: '/plan', label: 'Audit & Plan Canvas Flow', hint: 'Read-only' },
   { cmd: '/run', label: 'Compile & Execute Canvas Flow', hint: 'Run' },
   { cmd: '/compact', label: 'Compact Chat Context & Reset Provider Session', hint: 'Context' },
@@ -238,6 +243,370 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
                 {step.text}
               </pre>
             </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function thoughtPreviewLine(text: string): string {
+  const line = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[\s#>*`-]+/, '').trim())
+    .find((l) => l.length > 0);
+  if (!line) return '';
+  return line.length > 84 ? `${line.slice(0, 81)}...` : line;
+}
+
+function ThoughtSegmentBlock({
+  text,
+  isActive,
+  isLive,
+  elapsedLabel,
+}: {
+  text: string;
+  isActive: boolean;
+  isLive: boolean;
+  elapsedLabel?: string | null;
+}) {
+  const activeLive = Boolean(isActive && isLive);
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState(activeLive);
+
+  useEffect(() => {
+    if (!userToggledRef.current) {
+      setOpen(activeLive);
+    }
+  }, [activeLive]);
+
+  const preview = useMemo(() => thoughtPreviewLine(text), [text]);
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((o) => !o);
+        }}
+        className="w-full max-w-full inline-flex items-center gap-1.5 text-left text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors min-w-0"
+      >
+        {activeLive ? (
+          <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--accent)] shrink-0" />
+        ) : (
+          <Brain size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
+        )}
+        <span className="font-medium text-[var(--foreground)]/85 shrink-0">
+          {activeLive ? 'Thinking...' : 'Thought'}
+        </span>
+        {!open && preview && (
+          <span className="text-[11px] text-[var(--muted-foreground)]/80 truncate min-w-0">
+            · {preview}
+          </span>
+        )}
+        {elapsedLabel && (
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums shrink-0">
+            {elapsedLabel}
+          </span>
+        )}
+        {open ? (
+          <ChevronDown size={12} strokeWidth={1.75} className="shrink-0 opacity-75" />
+        ) : (
+          <ChevronRight size={12} strokeWidth={1.75} className="shrink-0 opacity-75" />
+        )}
+      </button>
+
+      {open && (
+        <div className="ml-1.5 pl-3.5 border-l border-[var(--card-border)] max-h-56 overflow-y-auto hairline-scroll text-xs text-[var(--muted-foreground)] leading-relaxed">
+          <MarkdownView content={text} compact isStreaming={activeLive} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolsSegmentBlock({
+  steps,
+  isActive,
+  isLive,
+  elapsedLabel,
+}: {
+  steps: ActivityStep[];
+  isActive: boolean;
+  isLive: boolean;
+  elapsedLabel?: string | null;
+}) {
+  const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? null;
+  const shouldAutoOpen = Boolean(isLive && (isActive || runningStep));
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState(shouldAutoOpen);
+
+  useEffect(() => {
+    if (!userToggledRef.current) {
+      setOpen(shouldAutoOpen);
+    }
+  }, [shouldAutoOpen]);
+
+  const summary = summarizeActivitySteps(steps, 'Used tools');
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((o) => !o);
+        }}
+        className="w-full max-w-full inline-flex items-center gap-1.5 text-left text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors min-w-0"
+      >
+        {isLive && runningStep ? (
+          <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
+        ) : (
+          <Activity size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
+        )}
+        <span className="font-medium text-[var(--foreground)]/85 shrink-0">{summary}</span>
+        {isLive && runningStep && (
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate min-w-0">
+            · {runningStep.label}
+          </span>
+        )}
+        {elapsedLabel && (
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums shrink-0">
+            {elapsedLabel}
+          </span>
+        )}
+        {open ? (
+          <ChevronDown size={12} strokeWidth={1.75} className="shrink-0 opacity-75" />
+        ) : (
+          <ChevronRight size={12} strokeWidth={1.75} className="shrink-0 opacity-75" />
+        )}
+      </button>
+
+      {open && (
+        <div className="ml-1.5 pl-3.5 border-l border-[var(--card-border)] space-y-2 py-0.5">
+          {steps.map((step, idx) => (
+            <ToolStepRow key={step.callId ?? `${step.label}-${idx}`} step={step} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SegmentedTurnView({
+  segments,
+  isLive = false,
+  startedAtMs,
+  statusLabel,
+  provider,
+}: {
+  segments: TurnSegment[];
+  isLive?: boolean;
+  startedAtMs?: number;
+  statusLabel?: string;
+  provider?: string;
+}) {
+  const [liveElapsedMs, setLiveElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isLive || !startedAtMs) return;
+    setLiveElapsedMs(Math.max(0, Date.now() - startedAtMs));
+    const timer = window.setInterval(() => {
+      setLiveElapsedMs(Math.max(0, Date.now() - startedAtMs));
+    }, 300);
+    return () => window.clearInterval(timer);
+  }, [isLive, startedAtMs]);
+
+  const displayDuration = formatDurationMs(isLive ? liveElapsedMs : null);
+  const lastIdx = segments.length - 1;
+  const lastSeg = lastIdx >= 0 ? segments[lastIdx] : null;
+  const lastSegShowingLiveSpinner = Boolean(
+    isLive &&
+      lastSeg &&
+      (lastSeg.kind === 'thought' ||
+        (lastSeg.kind === 'tools' && lastSeg.steps.some((s) => s.status === 'running')))
+  );
+
+  if (segments.length === 0) {
+    if (!isLive) return null;
+    return (
+      <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+        <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
+        <span className="font-medium text-[var(--foreground)]/85">
+          {statusLabel || `${provider ?? 'Agent'} · Working...`}
+        </span>
+        {displayDuration && (
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
+            {displayDuration}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {segments.map((seg, idx) => {
+        const isLast = idx === lastIdx;
+        if (seg.kind === 'thought') {
+          return (
+            <ThoughtSegmentBlock
+              key={seg.id}
+              text={seg.text}
+              isActive={isLast}
+              isLive={isLive}
+              elapsedLabel={isLast && isLive ? displayDuration : null}
+            />
+          );
+        }
+        if (seg.kind === 'tools') {
+          return (
+            <ToolsSegmentBlock
+              key={seg.id}
+              steps={seg.steps}
+              isActive={isLast}
+              isLive={isLive}
+              elapsedLabel={isLast && isLive ? displayDuration : null}
+            />
+          );
+        }
+        return (
+          <MarkdownView
+            key={seg.id}
+            content={seg.text}
+            isStreaming={isLive && isLast}
+          />
+        );
+      })}
+      {isLive && !lastSegShowingLiveSpinner && (
+        <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+          <Loader2 size={11} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
+          <span className="truncate">{statusLabel || `${provider ?? 'Agent'} · Continuing...`}</span>
+          {displayDuration && (
+            <span className="font-mono text-[11px] tabular-nums shrink-0">{displayDuration}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TurnContinuationCard({
+  interruption,
+  isLastMessage,
+  isRunning,
+  activeProviderId,
+  activeProviderName,
+  activeModel,
+  fallbackResetsAt,
+  canUndo,
+  onContinue,
+  onSwitchModel,
+  onUndo,
+}: {
+  interruption: TurnInterruption;
+  isLastMessage: boolean;
+  isRunning: boolean;
+  activeProviderId: string;
+  activeProviderName: string;
+  activeModel: string;
+  fallbackResetsAt?: string | null;
+  canUndo: boolean;
+  onContinue: () => void;
+  onSwitchModel: () => void;
+  onUndo: () => void;
+}) {
+  const isQuota = interruption.kind === 'quota';
+  const isCanceled = interruption.kind === 'canceled';
+  const resetText = formatLimitReset(interruption.resetsAt || fallbackResetsAt, true);
+  const switchedSelection = Boolean(
+    activeModel &&
+      (activeProviderId !== interruption.provider || activeModel !== interruption.model)
+  );
+
+  const toneContainer = isQuota
+    ? 'border-[var(--warning)]/40 bg-[var(--warning)]/10'
+    : isCanceled
+      ? 'border-[var(--card-border)] bg-[var(--background)]/85'
+      : 'border-[var(--error)]/40 bg-[var(--error)]/10';
+
+  const titleTone = isQuota
+    ? 'text-[var(--warning)]'
+    : isCanceled
+      ? 'text-[var(--foreground)]'
+      : 'text-[var(--error)]';
+
+  return (
+    <div className={`rounded-xl border surface-card-shadow p-3 space-y-2 ${toneContainer}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={`flex items-center gap-1.5 text-xs font-medium min-w-0 ${titleTone}`}>
+          {isCanceled ? (
+            <Clock size={13} strokeWidth={1.75} className="shrink-0" />
+          ) : (
+            <AlertTriangle size={13} strokeWidth={1.75} className="shrink-0" />
+          )}
+          <span className="truncate">
+            {isQuota
+              ? `Quota limit reached on ${interruption.provider} / ${interruption.model}`
+              : isCanceled
+                ? `Turn paused on ${interruption.provider} / ${interruption.model}`
+                : `Turn interrupted on ${interruption.provider} / ${interruption.model}`}
+          </span>
+        </div>
+        {isQuota && resetText && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--background)]/85 border border-[var(--card-border)] font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+            <Clock size={10} strokeWidth={1.75} />
+            <span>Resets {resetText}</span>
+          </span>
+        )}
+      </div>
+
+      {interruption.detail && (
+        <div className="text-[11px] text-[var(--muted-foreground)] leading-relaxed break-words">
+          {interruption.detail}
+        </div>
+      )}
+
+      {isQuota && isLastMessage && (
+        <div className="text-[11px] text-[var(--foreground)]/85 leading-relaxed">
+          {switchedSelection
+            ? `Ready to continue seamlessly with ${activeProviderName} / ${activeModel}. Completed tool results and partial output are preserved.`
+            : 'Progress and provider session state are preserved. Continue here after reset, or switch CLI/model now to keep going seamlessly.'}
+        </div>
+      )}
+
+      {isLastMessage && !isRunning && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <button
+            type="button"
+            onClick={onContinue}
+            className="h-7 px-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 text-xs font-medium inline-flex items-center gap-1.5 transition-opacity btn-tactile"
+          >
+            <Play size={11} strokeWidth={2} />
+            <span>
+              {switchedSelection
+                ? `Continue with ${activeProviderName} / ${activeModel}`
+                : 'Continue from here'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onSwitchModel}
+            className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] transition-colors btn-tactile"
+          >
+            Switch CLI / Model
+          </button>
+          {canUndo && (
+            <button
+              type="button"
+              title="Undo file & Canvas changes from this turn and move prompt back to chat box"
+              onClick={onUndo}
+              className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--error)]/50 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors btn-tactile"
+            >
+              <RotateCcw size={11} strokeWidth={1.75} />
+              <span>Undo &amp; Edit</span>
+            </button>
           )}
         </div>
       )}
@@ -548,6 +917,9 @@ export function ChatPanel() {
   const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
 
   const sendChat = useWorkspaceStore((s) => s.sendChat);
+  const continueInterruptedChat = useWorkspaceStore((s) => s.continueInterruptedChat);
+  const composerDraftRequest = useWorkspaceStore((s) => s.composerDraftRequest);
+  const consumeComposerDraftRequest = useWorkspaceStore((s) => s.consumeComposerDraftRequest);
   const runFlow = useWorkspaceStore((s) => s.runFlow);
   const editAndResendMessage = useWorkspaceStore((s) => s.editAndResendMessage);
   const revertToBeforeMessage = useWorkspaceStore((s) => s.revertToBeforeMessage);
@@ -605,6 +977,10 @@ export function ChatPanel() {
   const plusSearchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
+  const programmaticRafRef = useRef<number | null>(null);
 
   const startRenameSession = (sessId: string, currentTitle: string) => {
     cancelRenameRef.current = false;
@@ -715,7 +1091,16 @@ export function ChatPanel() {
   const runSlashCommand = useCallback(
     (cmd: string) => {
       setInput('');
-      if (cmd === '/plan') {
+      if (cmd === '/continue') {
+        void continueInterruptedChat();
+      } else if (cmd === '/undo') {
+        const lastUser = [...chat].reverse().find((m) => m.role === 'user');
+        if (lastUser) {
+          void revertToBeforeMessage(lastUser.id);
+        } else {
+          useWorkspaceStore.getState().showToast('No user turn to undo', 'info');
+        }
+      } else if (cmd === '/plan') {
         void runFlow(true);
       } else if (cmd === '/run') {
         void runFlow(false);
@@ -734,6 +1119,9 @@ export function ChatPanel() {
       }
     },
     [
+      chat,
+      continueInterruptedChat,
+      revertToBeforeMessage,
       runFlow,
       compactChatSession,
       clearChatSession,
@@ -753,32 +1141,103 @@ export function ChatPanel() {
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
     if (!el) return;
+    stickToBottomRef.current = true;
+    setIsNearBottom(true);
+    programmaticScrollRef.current = true;
     el.scrollTo({
       top: el.scrollHeight,
       behavior: smooth ? 'smooth' : 'auto',
     });
-    setIsNearBottom(true);
+    lastScrollTopRef.current = el.scrollTop;
+    if (programmaticRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticRafRef.current);
+    }
+    programmaticRafRef.current = window.requestAnimationFrame(() => {
+      programmaticRafRef.current = null;
+      if (scrollRef.current) {
+        lastScrollTopRef.current = scrollRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    });
   }, []);
+
+  const handleTranscriptWheel = (ev: React.WheelEvent<HTMLDivElement>) => {
+    if (ev.deltaY < 0) {
+      stickToBottomRef.current = false;
+      setIsNearBottom(false);
+    }
+  };
 
   const handleTranscriptScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setIsNearBottom(dist < 96);
+    const curTop = el.scrollTop;
+    const dist = el.scrollHeight - curTop - el.clientHeight;
+    if (programmaticScrollRef.current) {
+      lastScrollTopRef.current = curTop;
+      return;
+    }
+    if (curTop < lastScrollTopRef.current - 2) {
+      stickToBottomRef.current = false;
+      setIsNearBottom(false);
+    } else if (dist <= 24) {
+      stickToBottomRef.current = true;
+      setIsNearBottom(true);
+    } else if (!stickToBottomRef.current) {
+      setIsNearBottom(false);
+    }
+    lastScrollTopRef.current = curTop;
   };
 
   useEffect(() => {
-    if (isNearBottom) {
+    return () => {
+      if (programmaticRafRef.current !== null) {
+        window.cancelAnimationFrame(programmaticRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    setIsNearBottom(true);
+    const raf = window.requestAnimationFrame(() => scrollToBottom(false));
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeChatSessionId, scrollToBottom]);
+
+  useEffect(() => {
+    if (stickToBottomRef.current) {
       scrollToBottom(false);
     }
   }, [
     chat.length,
-    streamingTurn?.text,
-    streamingTurn?.thinkingText,
+    streamingTurn?.segments.length,
+    streamingTurn?.text.length,
+    streamingTurn?.thinkingText.length,
     streamingTurn?.steps.length,
-    isNearBottom,
     scrollToBottom,
   ]);
+
+  useEffect(() => {
+    if (!composerDraftRequest) return;
+    setInput(composerDraftRequest.text);
+    consumeComposerDraftRequest(composerDraftRequest.nonce);
+    window.requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el) {
+        el.focus();
+        const len = composerDraftRequest.text.length;
+        el.setSelectionRange(len, len);
+      }
+    });
+  }, [composerDraftRequest, consumeComposerDraftRequest]);
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(180, Math.max(44, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [input]);
 
   useEffect(() => {
     if (!usageOpen) return;
@@ -859,6 +1318,10 @@ export function ChatPanel() {
   const connectedProviders = getConnectedProviders(providers);
   const resolvedSelection = resolveActiveModelSelection(providers, config);
   const activeProviderId = resolvedSelection.providerId;
+  const activeProviderName =
+    resolvedSelection.provider?.shortName ??
+    providers.find((p) => p.id === activeProviderId)?.shortName ??
+    activeProviderId;
   const activeModel = resolvedSelection.model;
   const activeEffort = config?.effort ?? 'High';
   const activeMode = config?.approvalMode ?? 'default';
@@ -912,6 +1375,7 @@ export function ChatPanel() {
     }
     const prompt = input;
     setInput('');
+    stickToBottomRef.current = true;
     setIsNearBottom(true);
     void sendChat(prompt);
   };
@@ -1263,6 +1727,7 @@ export function ChatPanel() {
       <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
         <div
           ref={scrollRef}
+          onWheel={handleTranscriptWheel}
           onScroll={handleTranscriptScroll}
           className="flex-1 min-h-0 overflow-y-auto hairline-scroll select-text"
         >
@@ -1472,7 +1937,7 @@ export function ChatPanel() {
                                   </button>
                                   <button
                                     type="button"
-                                    title="Revert conversation to before this message"
+                                    title="Undo file & Canvas changes from this turn and move prompt back to chat box"
                                     onClick={() => void revertToBeforeMessage(msg.id)}
                                     className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)]"
                                   >
@@ -1487,19 +1952,59 @@ export function ChatPanel() {
                     </div>
                   ) : (
                     <div className="group relative space-y-2.5 px-0.5">
-                      {(msg.activitySteps.length > 0 || msg.thinkingText) && (
-                        <ActivityTimeline
-                          summary={msg.activitySummary ?? 'Tool & reasoning trace'}
-                          thinkingText={msg.thinkingText}
-                          steps={msg.activitySteps}
-                          durationMs={msg.durationMs}
-                          hasResponseText={Boolean(msg.text.trim())}
-                        />
+                      {msg.segments && msg.segments.length > 0 ? (
+                        <>
+                          <SegmentedTurnView segments={msg.segments} />
+                          {!msg.segments.some(
+                            (s) => s.kind === 'text' && s.text.trim().length > 0
+                          ) &&
+                            msg.text.trim().length > 0 && <MarkdownView content={msg.text} />}
+                        </>
+                      ) : (
+                        <>
+                          {(msg.activitySteps.length > 0 || msg.thinkingText) && (
+                            <ActivityTimeline
+                              summary={msg.activitySummary ?? 'Tool & reasoning trace'}
+                              thinkingText={msg.thinkingText}
+                              steps={msg.activitySteps}
+                              durationMs={msg.durationMs}
+                              hasResponseText={Boolean(msg.text.trim())}
+                            />
+                          )}
+
+                          {msg.text.trim().length > 0 && <MarkdownView content={msg.text} />}
+                        </>
                       )}
 
-                      <MarkdownView content={msg.text} />
-
                       {msg.diff && <InlineDiffCard diff={msg.diff} messageId={msg.id} />}
+
+                      {msg.interrupted && (
+                        <TurnContinuationCard
+                          interruption={msg.interrupted}
+                          isLastMessage={isLastMessage}
+                          isRunning={isRunning}
+                          activeProviderId={activeProviderId}
+                          activeProviderName={activeProviderName}
+                          activeModel={activeModel}
+                          fallbackResetsAt={
+                            quotaMatchesProvider && activeProviderId === msg.interrupted.provider
+                              ? effectiveFiveHour?.resetsAt ?? primaryWeeklyForPill?.resetsAt ?? null
+                              : null
+                          }
+                          canUndo={Boolean(prevUserMsg)}
+                          onContinue={() => {
+                            stickToBottomRef.current = true;
+                            setIsNearBottom(true);
+                            void continueInterruptedChat(msg.id);
+                          }}
+                          onSwitchModel={() => setModelOpen(true)}
+                          onUndo={() => {
+                            if (prevUserMsg) {
+                              void revertToBeforeMessage(prevUserMsg.id);
+                            }
+                          }}
+                        />
+                      )}
 
                       {msg.flowPatch && (
                         <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] surface-card-shadow p-3 space-y-2">
@@ -1603,11 +2108,11 @@ export function ChatPanel() {
 
             {showStreamingHere && streamingTurn && (
               <div className="space-y-2.5 px-0.5">
-                <ActivityTimeline
+                <SegmentedTurnView
                   isLive
                   startedAtMs={streamingTurn.startedAtMs}
-                  hasResponseText={Boolean(streamingTurn.text.trim())}
-                  summary={
+                  provider={streamingTurn.provider}
+                  statusLabel={
                     streamingTurn.steps.some((s) => s.status === 'running')
                       ? `${streamingTurn.provider} · Running ${
                           streamingTurn.steps.filter((s) => s.status === 'running').pop()?.label ??
@@ -1616,10 +2121,9 @@ export function ChatPanel() {
                       : streamingTurn.statusLabel ||
                         `${streamingTurn.provider} · Working (${streamingTurn.steps.length} tool calls)...`
                   }
-                  thinkingText={streamingTurn.thinkingText}
-                  steps={streamingTurn.steps}
+                  segments={streamingTurn.segments}
                 />
-                {streamingTurn.text && (
+                {streamingTurn.segments.length === 0 && streamingTurn.text && (
                   <MarkdownView content={streamingTurn.text} isStreaming />
                 )}
                 {streamingTurn.pendingDiff && <InlineDiffCard diff={streamingTurn.pendingDiff} />}
@@ -1858,7 +2362,7 @@ export function ChatPanel() {
                   }
                 }}
                 placeholder="Ask anything, / for commands, @ for context..."
-                className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none leading-relaxed resize-none"
+                className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none leading-relaxed resize-none overflow-y-auto hairline-scroll"
               />
             </div>
 
@@ -2069,36 +2573,6 @@ export function ChatPanel() {
                     </div>
                   )}
 
-                  {effectiveWeekly && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveWeekly.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).text
-                          }`}
-                        >
-                          {Math.round(effectiveWeekly.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(0, effectiveWeekly.usedPercent))}%` }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).bar
-                          }`}
-                        />
-                      </div>
-                      {formatLimitReset(effectiveWeekly.resetsAt, true) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatLimitReset(effectiveWeekly.resetsAt, true)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   {effectiveModelWeekly && (
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
@@ -2136,6 +2610,36 @@ export function ChatPanel() {
                       )}
                     </div>
                   )}
+
+                  {effectiveWeekly && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--muted-foreground)]">
+                          {effectiveWeekly.label}
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums ${
+                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).text
+                          }`}
+                        >
+                          {Math.round(effectiveWeekly.usedPercent)}% used
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
+                        <div
+                          style={{ width: `${Math.min(100, Math.max(0, effectiveWeekly.usedPercent))}%` }}
+                          className={`h-full transition-all ${
+                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).bar
+                          }`}
+                        />
+                      </div>
+                      {formatLimitReset(effectiveWeekly.resetsAt, true) && (
+                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
+                          Resets {formatLimitReset(effectiveWeekly.resetsAt, true)}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="rounded-lg bg-[var(--background)] border border-[var(--card-border)] px-2.5 py-2 text-[11px] text-[var(--muted-foreground)] leading-relaxed">
@@ -2147,7 +2651,9 @@ export function ChatPanel() {
                         : 'Sign in to this provider CLI to inspect 5-hour and weekly quota limits.')}
                 </div>
               )}
-              {quotaMatchesProvider && quotaUsage?.note && (effectiveFiveHour || effectiveWeekly) && (
+              {quotaMatchesProvider &&
+                quotaUsage?.note &&
+                (effectiveFiveHour || effectiveWeekly || effectiveModelWeekly) && (
                 <div className="text-[10px] text-[var(--muted-foreground)] leading-snug">
                   {quotaUsage.note}
                 </div>

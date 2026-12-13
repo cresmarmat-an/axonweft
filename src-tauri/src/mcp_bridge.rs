@@ -553,7 +553,7 @@ pub fn run_stdio_mcp_bridge(port: u16, token: String) {
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "axonweft", "version": "0.1.0" }
+                    "serverInfo": { "name": "axonweft", "version": env!("CARGO_PKG_VERSION") }
                 }
             }),
             "tools/list" => serde_json::json!({
