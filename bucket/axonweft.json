@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.1.0/Axonweft_0.1.0_x64-setup.exe#/setup.exe"
+      "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.1.0/Axonweft_0.1.0_x64-setup.exe#/setup.exe",
+      "hash": "a8a51caf12d0f011bb904b0a8fada7c351b5fb1091b7581ece1156a42a2aade4"
     }
   },
   "installer": {
