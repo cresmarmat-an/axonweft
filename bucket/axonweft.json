@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.1.1/Axonweft_0.1.1_x64-setup.exe#/setup.exe",
-      "hash": "bdf80e31db6b9c4dce277ee0472f9612c16e452d0a359a5ad3b2de8c23cbf89d"
+      "hash": "758a631910fc0fb2dde6307f1758e3577d0ae6353aab88e103561b866b999f8c"
     }
   },
   "installer": {
