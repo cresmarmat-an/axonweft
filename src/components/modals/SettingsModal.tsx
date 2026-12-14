@@ -9,6 +9,7 @@ import {
   EyeOff,
   FolderCog,
   KeyRound,
+  Loader2,
   Minus,
   Palette,
   Plus,
@@ -120,6 +121,11 @@ export function SettingsModal() {
   const trustedFolders = useWorkspaceStore((s) => s.trustedFolders);
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const skills = useWorkspaceStore((s) => s.skills);
+  const appVersion = useWorkspaceStore((s) => s.appVersion);
+  const updateState = useWorkspaceStore((s) => s.updateState);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const downloadAndStageUpdate = useWorkspaceStore((s) => s.downloadAndStageUpdate);
+  const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
 
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const closeSettings = useWorkspaceStore((s) => s.closeSettings);
@@ -170,7 +176,6 @@ export function SettingsModal() {
   const [newSkillDesc, setNewSkillDesc] = useState('');
   const [newSkillBody, setNewSkillBody] = useState('');
   const [installingSkill, setInstallingSkill] = useState(false);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -265,12 +270,7 @@ export function SettingsModal() {
   };
 
   const handleCheckUpdates = async () => {
-    try {
-      const res = await tauriApi.checkUpdates(globalConfig?.updateChannel ?? 'stable');
-      setUpdateMsg(res.message);
-    } catch (err) {
-      setUpdateMsg(formatIpcError(err));
-    }
+    await checkForUpdates({ silent: false });
   };
 
   const activeFlagPreview = () => {
@@ -1688,12 +1688,45 @@ export function SettingsModal() {
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2.5">
-                  <div className="font-medium text-[var(--foreground)]">
-                    App &amp; Diagnostics (Axonweft v0.1.1)
+                <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-medium text-[var(--foreground)]">
+                      App &amp; Diagnostics (Axonweft v{appVersion})
+                    </div>
+                    {updateState.sha256 && updateState.status === 'ready' && (
+                      <span
+                        title={`SHA-256: ${updateState.sha256}`}
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--success)]/12 border border-[var(--success)]/35 text-[var(--success)]"
+                      >
+                        SHA-256 verified
+                      </span>
+                    )}
                   </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--foreground)]">
+                        Auto-Update from GitHub Releases
+                      </div>
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        Automatically check, download, verify SHA-256 checksums, and install new
+                        releases when idle.
+                      </div>
+                    </div>
+                    <PillSwitch
+                      checked={globalConfig?.autoUpdate !== false}
+                      onChange={(next) => {
+                        void updateGlobalConfig({ autoUpdate: next });
+                        if (next && updateState.status === 'available') {
+                          void downloadAndStageUpdate();
+                        }
+                      }}
+                      title="Toggle automatic GitHub updates"
+                    />
+                  </div>
+
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <select
                         value={globalConfig?.updateChannel ?? 'stable'}
                         onChange={(ev) =>
@@ -1706,11 +1739,44 @@ export function SettingsModal() {
                       </select>
                       <button
                         type="button"
+                        disabled={
+                          updateState.status === 'checking' ||
+                          updateState.status === 'downloading' ||
+                          updateState.status === 'verifying' ||
+                          updateState.status === 'installing'
+                        }
                         onClick={() => void handleCheckUpdates()}
-                        className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)]"
+                        className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)] inline-flex items-center gap-1.5 disabled:opacity-45"
                       >
-                        Check Updates
+                        {updateState.status === 'checking' ? (
+                          <Loader2 size={12} strokeWidth={2} className="animate-spin" />
+                        ) : (
+                          <RefreshCw size={12} strokeWidth={1.75} />
+                        )}
+                        <span>Check Updates</span>
                       </button>
+
+                      {updateState.status === 'available' && updateState.latestVersion && (
+                        <button
+                          type="button"
+                          onClick={() => void downloadAndStageUpdate()}
+                          className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium inline-flex items-center gap-1.5 hover:opacity-90"
+                        >
+                          <Download size={12} strokeWidth={2} />
+                          <span>Download v{updateState.latestVersion}</span>
+                        </button>
+                      )}
+
+                      {updateState.status === 'ready' && updateState.latestVersion && (
+                        <button
+                          type="button"
+                          onClick={() => void applyStagedUpdate()}
+                          className="h-8 px-3 rounded-lg bg-[var(--success)] text-[var(--background)] font-medium inline-flex items-center gap-1.5 hover:opacity-90"
+                        >
+                          <RefreshCw size={12} strokeWidth={2} />
+                          <span>Update &amp; Restart (v{updateState.latestVersion})</span>
+                        </button>
+                      )}
                     </div>
 
                     <button
@@ -1722,9 +1788,32 @@ export function SettingsModal() {
                       <span>Export Redacted Logs</span>
                     </button>
                   </div>
-                  {updateMsg && (
-                    <div className="font-mono text-xs text-[var(--muted-foreground)]">
-                      {updateMsg}
+
+                  {(updateState.status === 'downloading' || updateState.status === 'verifying') &&
+                    updateState.percent !== null && (
+                      <div className="space-y-1">
+                        <div className="h-1.5 rounded-full bg-[var(--sidebar)] border border-[var(--card-border)] overflow-hidden">
+                          <div
+                            style={{
+                              width: `${Math.min(100, Math.max(0, Math.round(updateState.percent)))}%`,
+                            }}
+                            className="h-full bg-[var(--accent)] transition-all"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                  {updateState.message && (
+                    <div
+                      className={`font-mono text-xs ${
+                        updateState.status === 'error'
+                          ? 'text-[var(--error)]'
+                          : updateState.status === 'ready'
+                            ? 'text-[var(--success)]'
+                            : 'text-[var(--muted-foreground)]'
+                      }`}
+                    >
+                      {updateState.message}
                     </div>
                   )}
                 </div>

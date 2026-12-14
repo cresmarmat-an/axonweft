@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   Cpu,
+  Download,
   GitBranch,
+  Loader2,
   Palette,
   RefreshCw,
   Shield,
@@ -71,6 +73,10 @@ export function StatusBar() {
   const loadingQuota = useWorkspaceStore((s) => s.loadingQuota);
   const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
   const appearance = useWorkspaceStore((s) => s.appearance);
+  const appVersion = useWorkspaceStore((s) => s.appVersion);
+  const updateState = useWorkspaceStore((s) => s.updateState);
+  const downloadAndStageUpdate = useWorkspaceStore((s) => s.downloadAndStageUpdate);
+  const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
   const tasks = useWorkspaceStore((s) => s.tasks);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
@@ -344,6 +350,57 @@ export function StatusBar() {
           <Palette size={11} strokeWidth={1.75} />
           <span>{activeThemeName}</span>
         </button>
+
+        {updateState.status === 'ready' ? (
+          <button
+            type="button"
+            onClick={() => void applyStagedUpdate()}
+            title={`Click to install verified Axonweft v${updateState.latestVersion ?? ''} and restart`}
+            className="px-1.5 py-0.5 rounded bg-[var(--success)]/15 border border-[var(--success)]/40 text-[var(--success)] font-mono text-[11px] flex items-center gap-1 hover:bg-[var(--success)]/25 transition-colors"
+          >
+            <RefreshCw size={10} strokeWidth={2} />
+            <span>Restart to Update (v{updateState.latestVersion})</span>
+          </button>
+        ) : updateState.status === 'downloading' ||
+          updateState.status === 'verifying' ||
+          updateState.status === 'installing' ? (
+          <button
+            type="button"
+            onClick={() => openSettings('extensions')}
+            title={updateState.message ?? 'Updating Axonweft'}
+            className="flex items-center gap-1 font-mono text-[11px] text-[var(--accent)]"
+          >
+            <Loader2 size={10} strokeWidth={2} className="animate-spin" />
+            <span>
+              {updateState.status === 'installing'
+                ? 'Restarting...'
+                : updateState.status === 'verifying'
+                  ? 'Verifying...'
+                  : `Updating${
+                      updateState.percent !== null ? ` ${Math.round(updateState.percent)}%` : '...'
+                    }`}
+            </span>
+          </button>
+        ) : updateState.status === 'available' && updateState.latestVersion ? (
+          <button
+            type="button"
+            onClick={() => void downloadAndStageUpdate()}
+            title={`Download and install Axonweft v${updateState.latestVersion}`}
+            className="flex items-center gap-1 font-mono text-[11px] text-[var(--accent)] hover:underline"
+          >
+            <Download size={10} strokeWidth={1.75} />
+            <span>Update v{updateState.latestVersion}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openSettings('extensions')}
+            title="Axonweft Version & Auto-Update Settings"
+            className="font-mono text-[11px] hover:text-[var(--foreground)] transition-colors"
+          >
+            v{appVersion}
+          </button>
+        )}
       </div>
 
       {usageOpen &&

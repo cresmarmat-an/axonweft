@@ -1067,7 +1067,10 @@ mod tests {
         let mut parsed: GlobalConfig =
             serde_json::from_value(legacy_json).expect("legacy global config should deserialize");
         assert_eq!(parsed.recent_folders, vec!["C:\\demo"]);
+        assert!(parsed.auto_update);
         assert_eq!(parsed.appearance, crate::types::AppearanceConfig::default());
+
+        parsed.auto_update = false;
 
         parsed.appearance.theme = "daylight".to_string();
         parsed.appearance.accent_color = "indigo".to_string();

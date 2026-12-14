@@ -169,6 +169,7 @@ export interface GlobalConfig {
   directApiModel: string;
   directApiBaseUrl?: string | null;
   updateChannel: string;
+  autoUpdate?: boolean;
   layoutJson?: unknown;
   appearance?: AppearanceConfig;
 }
@@ -459,6 +460,31 @@ export interface UpdateCheckResult {
   latestVersion?: string | null;
   updateAvailable: boolean;
   releaseUrl?: string | null;
+  installerUrl?: string | null;
+  installerName?: string | null;
+  installerSize?: number | null;
+  expectedSha256?: string | null;
+  sumsUrl?: string | null;
+  releaseNotes?: string | null;
+  publishedAt?: string | null;
+  message: string;
+}
+
+export interface StagedUpdateInfo {
+  version: string;
+  installerPath: string;
+  installerName: string;
+  sha256: string;
+  releaseUrl?: string | null;
+  releaseNotes?: string | null;
+}
+
+export interface UpdateProgressEvent {
+  stage: 'checking' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error' | string;
+  version: string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
   message: string;
 }
 

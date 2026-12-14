@@ -25,8 +25,10 @@ import type {
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
+  StagedUpdateInfo,
   TurnRevertResult,
   UpdateCheckResult,
+  UpdateProgressEvent,
   WorkspaceLoadResult,
 } from '../types/domain';
 
@@ -384,8 +386,19 @@ export const tauriApi = {
   exportRedactedLogs: (destinationPath: string) =>
     invoke<string>('export_redacted_logs', { destinationPath }),
 
+  getAppVersion: () => invoke<string>('get_app_version'),
+
   checkUpdates: (channel: string) =>
     invoke<UpdateCheckResult>('check_updates', { channel }),
+
+  downloadUpdate: (channel: string) =>
+    invoke<StagedUpdateInfo>('download_update', { channel }),
+
+  installUpdate: (installerPath: string) =>
+    invoke<void>('install_update', { installerPath }),
+
+  onUpdateProgress: (handler: (payload: UpdateProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgressEvent>('updater://progress', (ev) => handler(ev.payload)),
 
   onAgentEvent: (handler: (event: AgentEvent) => void): Promise<UnlistenFn> =>
     listen<AgentEvent>('agent://event', (ev) => handler(ev.payload)),

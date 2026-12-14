@@ -14,6 +14,7 @@ pub mod storage;
 pub mod tasks;
 pub mod terminal;
 pub mod types;
+pub mod updater;
 pub mod usage;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use crate::browser::{
     sync_browser_webview,
 };
 use crate::compiler::compile_graph;
-use crate::diagnostics::{check_github_updates, DiagnosticsLogger};
+use crate::diagnostics::DiagnosticsLogger;
 use crate::engine::ExecutionEngine;
 use crate::error::{AxonError, AxonResult};
 use crate::files::{
@@ -72,7 +73,11 @@ use crate::types::{
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
     FileEntry, FilePreview, FlowGraph, FlowNode, GitWorkspaceStatus, GlobalConfig, McpProbeResult,
     McpServerConfig, ProjectConfig, ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch,
-    SkillInfo, SnapshotMeta, TurnRevertResult, UpdateCheckResult, WorkspaceLoadResult,
+    SkillInfo, SnapshotMeta, StagedUpdateInfo, TurnRevertResult, UpdateCheckResult,
+    WorkspaceLoadResult,
+};
+use crate::updater::{
+    check_github_updates, download_github_update, install_staged_update,
 };
 use crate::usage::fetch_provider_quota_usage;
 
@@ -815,8 +820,31 @@ fn export_redacted_logs(state: State<'_, AppState>, destination_path: String) ->
 }
 
 #[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
 async fn check_updates(channel: String) -> AxonResult<UpdateCheckResult> {
     check_github_updates(&channel).await
+}
+
+#[tauri::command]
+async fn download_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+) -> AxonResult<StagedUpdateInfo> {
+    download_github_update(Some(&app), &state.diagnostics, &channel).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    installer_path: String,
+) -> AxonResult<()> {
+    install_staged_update(app, &state.diagnostics, &installer_path)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -937,7 +965,10 @@ pub fn run() {
             terminal_kill,
             terminal_kill_all,
             export_redacted_logs,
+            get_app_version,
             check_updates,
+            download_update,
+            install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Axonweft");

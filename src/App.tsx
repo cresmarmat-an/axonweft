@@ -3,6 +3,7 @@ import { StartScreen } from './components/chrome/StartScreen';
 import { StatusBar } from './components/chrome/StatusBar';
 import { TitleBar } from './components/chrome/TitleBar';
 import { TrustBanner, TrustModal } from './components/chrome/TrustModal';
+import { UpdateBanner } from './components/chrome/UpdateBanner';
 import { DockWorkspace } from './components/dock/DockWorkspace';
 import { CommandPaletteModal } from './components/modals/CommandPaletteModal';
 import { FullDiffModal } from './components/modals/FullDiffModal';
@@ -25,7 +26,12 @@ import type { PanelId } from './types/domain';
 
 export function App() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
+  const initialized = useWorkspaceStore((s) => s.initialized);
+  const updateState = useWorkspaceStore((s) => s.updateState);
   const initializeApp = useWorkspaceStore((s) => s.initializeApp);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const tickAutoUpdateCountdown = useWorkspaceStore((s) => s.tickAutoUpdateCountdown);
+  const handleUpdateProgress = useWorkspaceStore((s) => s.handleUpdateProgress);
   const handleAgentEvent = useWorkspaceStore((s) => s.handleAgentEvent);
   const handleNodeStateEvent = useWorkspaceStore((s) => s.handleNodeStateEvent);
   const handleRunComplete = useWorkspaceStore((s) => s.handleRunComplete);
@@ -101,6 +107,7 @@ export function App() {
         void refreshFiles();
       })
     );
+    bind(tauriApi.onUpdateProgress(handleUpdateProgress));
 
     return () => {
       active = false;
@@ -121,7 +128,27 @@ export function App() {
     queueTerminalCommand,
     openPanel,
     refreshFiles,
+    handleUpdateProgress,
   ]);
+
+  useEffect(() => {
+    if (updateState.autoRestartCountdownSec === null) return;
+    const timer = window.setInterval(() => {
+      tickAutoUpdateCountdown();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [updateState.autoRestartCountdownSec !== null, tickAutoUpdateCountdown]);
+
+  useEffect(() => {
+    if (!initialized) return;
+    const timer = window.setInterval(() => {
+      const cur = useWorkspaceStore.getState().updateState.status;
+      if (cur === 'idle' || cur === 'up-to-date' || cur === 'error') {
+        void checkForUpdates({ silent: true });
+      }
+    }, 30 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [initialized, checkForUpdates]);
 
   useEffect(() => {
     const unsub = useLayoutStore.subscribe((state) => {
@@ -231,6 +258,7 @@ export function App() {
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
       <TitleBar />
+      <UpdateBanner />
       <TrustBanner />
       {rootPath ? <DockWorkspace renderPanel={renderPanel} /> : <StartScreen />}
       <StatusBar />

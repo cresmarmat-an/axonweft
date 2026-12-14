@@ -55,7 +55,10 @@ import type {
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
+  StagedUpdateInfo,
   TurnSegment,
+  UpdateCheckResult,
+  UpdateProgressEvent,
 } from '../types/domain';
 import { useLayoutStore } from './layoutStore';
 
@@ -90,8 +93,36 @@ export interface StreamingTurnState {
   startedAtMs: number;
 }
 
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'up-to-date'
+  | 'error';
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  stagedInstallerPath: string | null;
+  sha256: string | null;
+  message: string | null;
+  dismissedVersion: string | null;
+  autoRestartCountdownSec: number | null;
+}
+
 interface WorkspaceStore {
   initialized: boolean;
+  appVersion: string;
+  updateState: AppUpdateState;
   globalConfig: GlobalConfig | null;
   appearance: AppearanceConfig;
   trustedFolders: string[];
@@ -164,6 +195,12 @@ interface WorkspaceStore {
   toasts: ToastItem[];
 
   initializeApp: () => Promise<void>;
+  checkForUpdates: (opts?: { silent?: boolean }) => Promise<UpdateCheckResult | null>;
+  downloadAndStageUpdate: () => Promise<StagedUpdateInfo | null>;
+  applyStagedUpdate: () => Promise<void>;
+  deferAutoUpdate: () => void;
+  tickAutoUpdateCountdown: () => void;
+  handleUpdateProgress: (ev: UpdateProgressEvent) => void;
   refreshProviders: () => Promise<void>;
   refreshQuotaUsage: () => Promise<void>;
   openFolderPicker: () => Promise<void>;
@@ -445,6 +482,35 @@ function createInitialBrowserTab(rawUrl = 'https://www.google.com'): BrowserTab 
 const INITIAL_CHAT_SESSION = createEmptyChatSession(1);
 const INITIAL_BROWSER_TAB = createInitialBrowserTab('https://www.google.com');
 const MAX_TOOL_BATCH_STEPS = 8;
+const INITIAL_UPDATE_STATE: AppUpdateState = {
+  status: 'idle',
+  latestVersion: null,
+  releaseUrl: null,
+  releaseNotes: null,
+  downloadedBytes: 0,
+  totalBytes: null,
+  percent: null,
+  stagedInstallerPath: null,
+  sha256: null,
+  message: null,
+  dismissedVersion: null,
+  autoRestartCountdownSec: null,
+};
+
+function isWorkspaceBusyForAutoRestart(state: WorkspaceStore): boolean {
+  if (state.isRunning) return true;
+  if (state.tasks.some((t) => t.status === 'running')) return true;
+  if (
+    state.selectedFilePath &&
+    state.filePreview &&
+    state.filePreview.path === state.selectedFilePath &&
+    state.editorDrafts[state.selectedFilePath] !== undefined &&
+    state.editorDrafts[state.selectedFilePath] !== state.filePreview.content
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function isQuotaErrorText(raw: string): boolean {
   const lower = raw.toLowerCase();
@@ -675,6 +741,8 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
+  appVersion: '0.1.1',
+  updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
   trustedFolders: [],
@@ -748,15 +816,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   initializeApp: async () => {
     try {
-      const [globalConfig, trustedFolders] = await Promise.all([
+      const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.1') : Promise.resolve('0.1.1'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
       }
       const appearance = applyAppearanceToDom(globalConfig.appearance);
       set({
+        appVersion,
         globalConfig: { ...globalConfig, appearance },
         appearance,
         trustedFolders,
@@ -769,10 +839,229 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshGitStatus(),
         get().refreshQuotaUsage(),
       ]);
+      if (isTauriRuntime()) {
+        window.setTimeout(() => {
+          void get().checkForUpdates({ silent: true });
+        }, 2000);
+      }
     } catch (err) {
       set({ initialized: true });
       get().showToast(formatIpcError(err), 'error');
     }
+  },
+
+  checkForUpdates: async (opts) => {
+    if (!isTauriRuntime()) return null;
+    const silent = opts?.silent ?? false;
+    const cur = get().updateState;
+    if (
+      cur.status === 'downloading' ||
+      cur.status === 'verifying' ||
+      cur.status === 'installing'
+    ) {
+      return null;
+    }
+    if (silent && cur.status === 'ready') {
+      return null;
+    }
+    const channel = get().globalConfig?.updateChannel ?? 'stable';
+    if (!silent) {
+      set((s) => ({
+        updateState: {
+          ...s.updateState,
+          status: 'checking',
+          message: `Checking GitHub Releases (${channel})...`,
+        },
+      }));
+    }
+    try {
+      const res = await tauriApi.checkUpdates(channel);
+      set((s) => ({
+        appVersion: res.currentVersion || s.appVersion,
+        updateState: {
+          ...s.updateState,
+          status: res.updateAvailable ? 'available' : 'up-to-date',
+          latestVersion: res.latestVersion ?? null,
+          releaseUrl: res.releaseUrl ?? null,
+          releaseNotes: res.releaseNotes ?? null,
+          message: res.message,
+          dismissedVersion:
+            !silent && res.latestVersion && s.updateState.dismissedVersion === res.latestVersion
+              ? null
+              : s.updateState.dismissedVersion,
+        },
+      }));
+      if (res.updateAvailable && res.installerUrl) {
+        const autoEnabled = get().globalConfig?.autoUpdate !== false;
+        if (autoEnabled) {
+          void get().downloadAndStageUpdate();
+        } else if (!silent) {
+          get().showToast(`Axonweft v${res.latestVersion} is available`, 'info');
+        }
+      } else if (!silent) {
+        get().showToast(res.message, 'info');
+      }
+      return res;
+    } catch (err) {
+      const msg = formatIpcError(err);
+      set((s) => ({
+        updateState: {
+          ...s.updateState,
+          status: silent && s.updateState.status === 'idle' ? 'idle' : 'error',
+          message: silent ? s.updateState.message : msg,
+        },
+      }));
+      if (!silent) {
+        get().showToast(`Update check failed: ${msg}`, 'error');
+      }
+      return null;
+    }
+  },
+
+  downloadAndStageUpdate: async () => {
+    if (!isTauriRuntime()) return null;
+    const cur = get().updateState;
+    if (
+      cur.status === 'downloading' ||
+      cur.status === 'verifying' ||
+      cur.status === 'installing'
+    ) {
+      return null;
+    }
+    const channel = get().globalConfig?.updateChannel ?? 'stable';
+    set((s) => ({
+      updateState: {
+        ...s.updateState,
+        status: 'downloading',
+        downloadedBytes: 0,
+        percent: 0,
+        dismissedVersion: null,
+        message: s.updateState.latestVersion
+          ? `Downloading Axonweft v${s.updateState.latestVersion}...`
+          : 'Downloading update...',
+      },
+    }));
+    try {
+      const staged = await tauriApi.downloadUpdate(channel);
+      const stateAfter = get();
+      const autoEnabled = stateAfter.globalConfig?.autoUpdate !== false;
+      const canAutoRestart =
+        autoEnabled &&
+        stateAfter.updateState.dismissedVersion !== staged.version &&
+        !isWorkspaceBusyForAutoRestart(stateAfter);
+
+      set((s) => ({
+        updateState: {
+          ...s.updateState,
+          status: 'ready',
+          latestVersion: staged.version,
+          stagedInstallerPath: staged.installerPath,
+          sha256: staged.sha256,
+          releaseUrl: staged.releaseUrl ?? s.updateState.releaseUrl,
+          releaseNotes: staged.releaseNotes ?? s.updateState.releaseNotes,
+          percent: 100,
+          autoRestartCountdownSec: canAutoRestart ? 6 : null,
+          message: `Axonweft v${staged.version} downloaded and SHA-256 verified.`,
+        },
+      }));
+      return staged;
+    } catch (err) {
+      const msg = formatIpcError(err);
+      set((s) => ({
+        updateState: {
+          ...s.updateState,
+          status: 'error',
+          autoRestartCountdownSec: null,
+          message: msg,
+        },
+      }));
+      get().showToast(`Auto-update download failed: ${msg}`, 'error');
+      return null;
+    }
+  },
+
+  applyStagedUpdate: async () => {
+    const state = get();
+    const path = state.updateState.stagedInstallerPath;
+    if (!path || state.updateState.status === 'installing') return;
+    const ver = state.updateState.latestVersion ?? '';
+    set((s) => ({
+      updateState: {
+        ...s.updateState,
+        status: 'installing',
+        autoRestartCountdownSec: null,
+        message: ver
+          ? `Installing Axonweft v${ver} and restarting...`
+          : 'Installing update and restarting...',
+      },
+    }));
+    try {
+      await tauriApi.installUpdate(path);
+    } catch (err) {
+      const msg = formatIpcError(err);
+      set((s) => ({
+        updateState: {
+          ...s.updateState,
+          status: 'ready',
+          autoRestartCountdownSec: null,
+          message: msg,
+        },
+      }));
+      get().showToast(`Could not launch update installer: ${msg}`, 'error');
+    }
+  },
+
+  deferAutoUpdate: () =>
+    set((s) => ({
+      updateState: {
+        ...s.updateState,
+        autoRestartCountdownSec: null,
+        dismissedVersion: s.updateState.latestVersion ?? 'dismissed',
+      },
+    })),
+
+  tickAutoUpdateCountdown: () => {
+    const state = get();
+    const sec = state.updateState.autoRestartCountdownSec;
+    if (sec === null || state.updateState.status !== 'ready') return;
+    if (isWorkspaceBusyForAutoRestart(state) || state.globalConfig?.autoUpdate === false) {
+      set((s) => ({
+        updateState: { ...s.updateState, autoRestartCountdownSec: null },
+      }));
+      return;
+    }
+    if (sec <= 1) {
+      void get().applyStagedUpdate();
+      return;
+    }
+    set((s) => ({
+      updateState: { ...s.updateState, autoRestartCountdownSec: sec - 1 },
+    }));
+  },
+
+  handleUpdateProgress: (ev) => {
+    set((s) => {
+      if (s.updateState.status === 'installing') return {};
+      const nextStatus: AppUpdateStatus =
+        ev.stage === 'verifying'
+          ? 'verifying'
+          : ev.stage === 'ready'
+            ? 'ready'
+            : ev.stage === 'error'
+              ? 'error'
+              : 'downloading';
+      return {
+        updateState: {
+          ...s.updateState,
+          status: nextStatus,
+          latestVersion: ev.version || s.updateState.latestVersion,
+          downloadedBytes: ev.downloadedBytes,
+          totalBytes: ev.totalBytes ?? s.updateState.totalBytes,
+          percent: ev.percent ?? s.updateState.percent,
+          message: ev.message || s.updateState.message,
+        },
+      };
+    });
   },
 
   refreshProviders: async () => {
@@ -2629,6 +2918,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           'info'
         );
       }
+      const postChat = get();
+      if (
+        postChat.globalConfig?.autoUpdate !== false &&
+        postChat.updateState.status === 'ready' &&
+        postChat.updateState.stagedInstallerPath &&
+        postChat.updateState.latestVersion &&
+        postChat.updateState.dismissedVersion !== postChat.updateState.latestVersion &&
+        postChat.updateState.autoRestartCountdownSec === null &&
+        !isWorkspaceBusyForAutoRestart(postChat)
+      ) {
+        set((s) => ({
+          updateState: { ...s.updateState, autoRestartCountdownSec: 6 },
+        }));
+      }
     } catch (err) {
       const errText = formatIpcError(err);
       const quotaHit = isQuotaErrorText(errText);
@@ -3076,6 +3379,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       await get().refreshFiles();
       void get().refreshQuotaUsage();
       get().showToast(`${record.kind}: ${record.status}`);
+      const postFlow = get();
+      if (
+        postFlow.globalConfig?.autoUpdate !== false &&
+        postFlow.updateState.status === 'ready' &&
+        postFlow.updateState.stagedInstallerPath &&
+        postFlow.updateState.latestVersion &&
+        postFlow.updateState.dismissedVersion !== postFlow.updateState.latestVersion &&
+        postFlow.updateState.autoRestartCountdownSec === null &&
+        !isWorkspaceBusyForAutoRestart(postFlow)
+      ) {
+        set((s) => ({
+          updateState: { ...s.updateState, autoRestartCountdownSec: 6 },
+        }));
+      }
     } catch (err) {
       set({ isRunning: false, runProgressLabel: null, streamingTurn: null });
       get().showToast(formatIpcError(err), 'error');

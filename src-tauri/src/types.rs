@@ -529,6 +529,10 @@ impl Default for AppearanceConfig {
     }
 }
 
+fn default_auto_update() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfig {
@@ -542,6 +546,8 @@ pub struct GlobalConfig {
     pub direct_api_model: String,
     pub direct_api_base_url: Option<String>,
     pub update_channel: String,
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
     pub layout_json: Option<serde_json::Value>,
     #[serde(default)]
     pub appearance: AppearanceConfig,
@@ -566,6 +572,7 @@ impl Default for GlobalConfig {
             direct_api_model: String::new(),
             direct_api_base_url: None,
             update_channel: "stable".to_string(),
+            auto_update: true,
             layout_json: None,
             appearance: AppearanceConfig::default(),
         }
@@ -983,6 +990,42 @@ pub struct UpdateCheckResult {
     pub latest_version: Option<String>,
     pub update_available: bool,
     pub release_url: Option<String>,
+    #[serde(default)]
+    pub installer_url: Option<String>,
+    #[serde(default)]
+    pub installer_name: Option<String>,
+    #[serde(default)]
+    pub installer_size: Option<u64>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub sums_url: Option<String>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedUpdateInfo {
+    pub version: String,
+    pub installer_path: String,
+    pub installer_name: String,
+    pub sha256: String,
+    pub release_url: Option<String>,
+    pub release_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub version: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<f64>,
     pub message: String,
 }
 
