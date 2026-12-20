@@ -17,8 +17,10 @@ import type {
   GlobalConfig,
   McpProbeResult,
   McpServerConfig,
+  MediaFilePayload,
   NodeStateEvent,
   ProjectConfig,
+  ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
   RunRecord,
@@ -26,9 +28,11 @@ import type {
   SkillInfo,
   SnapshotMeta,
   StagedUpdateInfo,
+  SubagentRunSummary,
   TurnRevertResult,
   UpdateCheckResult,
   UpdateProgressEvent,
+  WorkflowCanvas,
   WorkspaceLoadResult,
 } from '../types/domain';
 
@@ -50,23 +54,40 @@ export async function pickFolderDialog(): Promise<string | null> {
   return typeof selected === 'string' ? selected : null;
 }
 
-export async function pickExternalFilesDialog(title = 'Attach Files or Images'): Promise<string[]> {
+export async function pickExternalFilesDialog(
+  title = 'Attach Documents, Media, or Code Files'
+): Promise<string[]> {
   const selected = await open({
     directory: false,
     multiple: true,
     title,
     filters: [
       {
-        name: 'Images & Files',
+        name: 'Documents, Media & Code',
         extensions: [
+          'md',
+          'mdx',
+          'markdown',
+          'pdf',
           'png',
           'jpg',
           'jpeg',
           'webp',
           'gif',
           'svg',
-          'pdf',
-          'md',
+          'bmp',
+          'ico',
+          'avif',
+          'mp4',
+          'webm',
+          'mov',
+          'm4v',
+          'ogv',
+          'mp3',
+          'wav',
+          'ogg',
+          'flac',
+          'm4a',
           'txt',
           'json',
           'ts',
@@ -82,6 +103,9 @@ export async function pickExternalFilesDialog(title = 'Attach Files or Images'):
           'toml',
         ],
       },
+      { name: 'Markdown & PDF', extensions: ['md', 'mdx', 'markdown', 'pdf', 'txt'] },
+      { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif'] },
+      { name: 'Videos & Audio', extensions: ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mp3', 'wav', 'ogg', 'flac', 'm4a'] },
       { name: 'All Files', extensions: ['*'] },
     ],
   });
@@ -164,6 +188,26 @@ export const tauriApi = {
 
   persistGraph: (folderPath: string, graph: FlowGraph) =>
     invoke<CompiledSpec>('persist_graph', { folderPath, graph }),
+
+  persistWorkflows: (
+    folderPath: string,
+    workflows: WorkflowCanvas[],
+    activeWorkflowId: string
+  ) =>
+    invoke<CompiledSpec>('persist_workflows', {
+      folderPath,
+      workflows,
+      activeWorkflowId,
+    }),
+
+  getProjectMemory: (folderPath: string) =>
+    invoke<ProjectMemory>('get_project_memory', { folderPath }),
+
+  updateProjectMemory: (folderPath: string, memory: ProjectMemory) =>
+    invoke<ProjectMemory>('update_project_memory', { folderPath, memory }),
+
+  readMediaFile: (folderPath: string | null, filePath: string) =>
+    invoke<MediaFilePayload>('read_media_file', { folderPath, filePath }),
 
   persistProjectConfig: (folderPath: string, config: ProjectConfig) =>
     invoke<ProjectConfig>('persist_project_config', { folderPath, config }),
@@ -350,7 +394,19 @@ export const tauriApi = {
     taggedFiles?: string[];
     taggedNodes?: FlowNode[];
     priorMessages?: ChatMessage[];
+    sessionTitle?: string | null;
+    taggedWorkflows?: WorkflowCanvas[];
+    pinnedAgents?: string[];
   }) => invoke<ChatMessage>('send_chat_turn', params),
+
+  spawnSubagentTurn: (params: {
+    folderPath: string;
+    provider: string;
+    model: string;
+    role: string;
+    task: string;
+    fileScope?: string[];
+  }) => invoke<SubagentRunSummary>('spawn_subagent_turn', params),
 
   executeFlowRun: (params: {
     folderPath: string;
@@ -414,6 +470,9 @@ export const tauriApi = {
 
   onFilesChanged: (handler: (rootPath: string) => void): Promise<UnlistenFn> =>
     listen<string>('workspace://files-changed', (ev) => handler(ev.payload)),
+
+  onMemoryUpdated: (handler: (memory: ProjectMemory) => void): Promise<UnlistenFn> =>
+    listen<ProjectMemory>('workspace://memory-updated', (ev) => handler(ev.payload)),
 
   onTerminalData: (
     handler: (payload: { id: string; data: string }) => void

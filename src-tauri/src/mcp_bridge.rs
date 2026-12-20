@@ -10,12 +10,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use crate::browser::fetch_url_preview;
+use crate::engine::ExecutionEngine;
+use crate::memory::{apply_mcp_memory_mutation, load_or_init_project_memory};
 use crate::process::{configure_tokio_command, resolve_executable};
 use crate::security::{check_command_denied, TrustStore};
 use crate::storage::load_project_config;
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
-use crate::types::{McpProbeResult, McpServerConfig};
+use crate::types::{McpProbeResult, McpServerConfig, SubagentSpec};
 
 #[derive(Clone)]
 pub struct HarnessBridgeHandle {
@@ -84,6 +86,7 @@ pub fn start_harness_bridge(
     tasks: BackgroundTaskManager,
     terminal: TerminalManager,
     trust_store: TrustStore,
+    engine: ExecutionEngine,
 ) -> Option<HarnessBridgeHandle> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     std_listener.set_nonblocking(true).ok()?;
@@ -107,6 +110,7 @@ pub fn start_harness_bridge(
             let tasks_ref = tasks.clone();
             let term_ref = terminal.clone();
             let trust_ref = trust_store.clone();
+            let engine_ref = engine.clone();
             let ws_ref = active_workspace.clone();
 
             tokio::spawn(async move {
@@ -123,6 +127,7 @@ pub fn start_harness_bridge(
                                 &tasks_ref,
                                 &term_ref,
                                 &trust_ref,
+                                &engine_ref,
                                 &ws_ref,
                                 &req.tool,
                                 &req.args,
@@ -159,11 +164,13 @@ pub fn start_harness_bridge(
     Some(handle)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_bridge_tool(
     app: &Option<AppHandle>,
     tasks: &BackgroundTaskManager,
     terminal: &TerminalManager,
     trust_store: &TrustStore,
+    engine: &ExecutionEngine,
     workspace: &Arc<Mutex<Option<PathBuf>>>,
     tool: &str,
     args: &serde_json::Value,
@@ -411,6 +418,219 @@ async fn dispatch_bridge_tool(
                 },
             }
         }
+        "axonweft_list_agents" => {
+            match engine.list_available_agents(cwd.as_deref()).await {
+                Ok(list) => {
+                    let compact: Vec<serde_json::Value> = list
+                        .into_iter()
+                        .map(|p| {
+                            serde_json::json!({
+                                "provider": p.id,
+                                "name": p.name,
+                                "models": p.models,
+                                "status": p.status_detail
+                            })
+                        })
+                        .collect();
+                    BridgeRpcResponse {
+                        ok: true,
+                        text: serde_json::to_string_pretty(&compact)
+                            .unwrap_or_else(|_| "[]".to_string()),
+                    }
+                }
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_spawn_agent" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            if !trust_store.is_trusted(&root).unwrap_or(false) {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "Workspace is in Restricted Mode; trust the folder before spawning subagents.".to_string(),
+                };
+            }
+            let provider = args
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let model = args
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let role = args
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("code")
+                .trim()
+                .to_string();
+            let task = args
+                .get("task")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let file_scope: Vec<String> = args
+                .get("fileScope")
+                .or_else(|| args.get("file_scope"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let spec = SubagentSpec {
+                id: String::new(),
+                provider,
+                model,
+                role,
+                task,
+                file_scope,
+            };
+            match engine.run_subagent(app.clone(), root, spec).await {
+                Ok(summary) => BridgeRpcResponse {
+                    ok: summary.status != "failed",
+                    text: serde_json::to_string_pretty(&summary)
+                        .unwrap_or_else(|_| summary.summary),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_spawn_parallel_agents" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            if !trust_store.is_trusted(&root).unwrap_or(false) {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "Workspace is in Restricted Mode; trust the folder before spawning subagents.".to_string(),
+                };
+            }
+            let raw_agents = args
+                .get("agents")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut specs = Vec::new();
+            for item in raw_agents.into_iter().take(6) {
+                let provider = item
+                    .get("provider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let model = item
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let role = item
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("explore")
+                    .trim()
+                    .to_string();
+                let task = item
+                    .get("task")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let file_scope: Vec<String> = item
+                    .get("fileScope")
+                    .or_else(|| item.get("file_scope"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !task.is_empty() {
+                    specs.push(SubagentSpec {
+                        id: String::new(),
+                        provider,
+                        model,
+                        role,
+                        task,
+                        file_scope,
+                    });
+                }
+            }
+            match engine.run_parallel_subagents(app.clone(), root, specs).await {
+                Ok(results) => BridgeRpcResponse {
+                    ok: true,
+                    text: serde_json::to_string_pretty(&results)
+                        .unwrap_or_else(|_| "[]".to_string()),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_memory_read" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            match load_or_init_project_memory(&root) {
+                Ok(mem) => BridgeRpcResponse {
+                    ok: true,
+                    text: serde_json::to_string_pretty(&mem).unwrap_or_else(|_| "{}".to_string()),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_memory_update" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            match apply_mcp_memory_mutation(&root, args) {
+                Ok(updated) => {
+                    if let Some(ref handle) = app {
+                        let _ = handle.emit("workspace://memory-updated", &updated);
+                    }
+                    BridgeRpcResponse {
+                        ok: true,
+                        text: serde_json::to_string_pretty(&updated)
+                            .unwrap_or_else(|_| "Updated project memory.".to_string()),
+                    }
+                }
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
         other => BridgeRpcResponse {
             ok: false,
             text: format!("Unknown Axonweft bridge tool: {other}"),
@@ -513,6 +733,100 @@ pub fn mcp_tool_definitions() -> serde_json::Value {
                 },
                 "required": ["id"]
             }
+        },
+        {
+            "name": "axonweft_list_agents",
+            "description": "List all connected local CLIs (Claude Code, Antigravity, Codex, Custom CLIs, Direct API) and their live discovered models available for subagent delegation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "axonweft_spawn_agent",
+            "description": "Spawn a subagent on ANY available provider and model to collaborate on the current project. Read-only roles (explore, plan, review) run without file locks; code role edits files within optional fileScope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string", "description": "Provider ID such as claude, antigravity, codex, direct_api, or a custom CLI ID." },
+                    "model": { "type": "string", "description": "Live model ID offered by that provider." },
+                    "role": { "type": "string", "enum": ["explore", "plan", "code", "review"], "description": "Subagent role." },
+                    "task": { "type": "string", "description": "Clear delegated prompt for the subagent." },
+                    "fileScope": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of workspace-relative file or folder paths this coding subagent owns."
+                    }
+                },
+                "required": ["provider", "model", "task"]
+            }
+        },
+        {
+            "name": "axonweft_spawn_parallel_agents",
+            "description": "Spawn up to 6 subagents concurrently across any combination of connected CLIs and models and await all results.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agents": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "provider": { "type": "string" },
+                                "model": { "type": "string" },
+                                "role": { "type": "string", "enum": ["explore", "plan", "code", "review"] },
+                                "task": { "type": "string" },
+                                "fileScope": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["provider", "model", "task"]
+                        }
+                    }
+                },
+                "required": ["agents"]
+            }
+        },
+        {
+            "name": "axonweft_memory_read",
+            "description": "Read the workspace's shared Project Memory (.axonweft/memory/project_memory.json) containing project overview, conventions, shared tasks, technical decisions, and recent cross-model turns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "axonweft_memory_update",
+            "description": "Update shared Project Memory so all models, CLIs, and chat sessions stay synchronized on project goals, rules, task progress, and technical decisions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "overview": { "type": "string", "description": "Updated project overview." },
+                    "conventions": { "type": "array", "items": { "type": "string" }, "description": "Conventions or coding rules to merge." },
+                    "replaceConventions": { "type": "boolean", "description": "When true, replaces existing conventions instead of merging." },
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                                "ownerModel": { "type": "string" }
+                            },
+                            "required": ["title"]
+                        }
+                    },
+                    "decision": {
+                        "type": "object",
+                        "properties": {
+                            "summary": { "type": "string" },
+                            "rationale": { "type": "string" }
+                        },
+                        "required": ["summary"]
+                    },
+                    "note": { "type": "string", "description": "Short decision or pitfall note to record." },
+                    "authorModel": { "type": "string" }
+                }
+            }
         }
     ])
 }
@@ -613,7 +927,15 @@ fn forward_bridge_call(
             text: "Could not reach running Axonweft desktop harness.".to_string(),
         };
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(70)));
+    let timeout_secs = if matches!(
+        tool,
+        "axonweft_spawn_agent" | "axonweft_spawn_parallel_agents"
+    ) {
+        600
+    } else {
+        70
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)));
     let payload = serde_json::json!({
         "token": token,
         "tool": tool,
@@ -666,6 +988,11 @@ mod tests {
         assert!(names.contains(&"axonweft_terminal_run"));
         assert!(names.contains(&"axonweft_task_start"));
         assert!(names.contains(&"axonweft_task_logs"));
+        assert!(names.contains(&"axonweft_list_agents"));
+        assert!(names.contains(&"axonweft_spawn_agent"));
+        assert!(names.contains(&"axonweft_spawn_parallel_agents"));
+        assert!(names.contains(&"axonweft_memory_read"));
+        assert!(names.contains(&"axonweft_memory_update"));
     }
 
     #[tokio::test]
@@ -674,7 +1001,11 @@ mod tests {
         let tasks = BackgroundTaskManager::default();
         let terminal = TerminalManager::default();
         let trust = TrustStore::with_path(dir.path().join("trusted.json"));
-        let handle = start_harness_bridge(None, tasks, terminal, trust).expect("start bridge");
+        let diagnostics = Arc::new(
+            crate::diagnostics::DiagnosticsLogger::open_default().expect("diag"),
+        );
+        let engine = ExecutionEngine::new(diagnostics, tasks.clone());
+        let handle = start_harness_bridge(None, tasks, terminal, trust, engine).expect("start bridge");
 
         tokio::time::sleep(Duration::from_millis(50)).await;
         let port = handle.port;

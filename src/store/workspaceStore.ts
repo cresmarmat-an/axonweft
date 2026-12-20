@@ -8,6 +8,7 @@ import {
   ZOOM_STEP,
 } from '../lib/appearance';
 import { computeTidyLayout, previewSpecClient } from '../lib/compiler';
+import { classifyFileKind, isBinaryMediaKind } from '../lib/mediaFiles';
 import { buildPortList, getNodeInputs, getNodeOutputs } from '../lib/nodePorts';
 import {
   computeConfigModelReconciliation,
@@ -44,10 +45,13 @@ import type {
   FlowGraph,
   GitWorkspaceStatus,
   GlobalConfig,
+  MediaFilePayload,
+  MemoryTaskStatus,
   ModelUsageStats,
   NodePort,
   NodeRunState,
   ProjectConfig,
+  ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
   ReasoningEffort,
@@ -56,9 +60,11 @@ import type {
   SkillInfo,
   SnapshotMeta,
   StagedUpdateInfo,
+  SubagentRunSummary,
   TurnSegment,
   UpdateCheckResult,
   UpdateProgressEvent,
+  WorkflowCanvas,
 } from '../types/domain';
 import { useLayoutStore } from './layoutStore';
 
@@ -138,6 +144,9 @@ interface WorkspaceStore {
   selectedGitDiff: { path: string; diff: string } | null;
 
   graph: FlowGraph | null;
+  workflows: WorkflowCanvas[];
+  activeWorkflowId: string;
+  projectMemory: ProjectMemory | null;
   undoStack: FlowGraph[];
   redoStack: FlowGraph[];
   selectedNodeId: string | null;
@@ -157,6 +166,8 @@ interface WorkspaceStore {
   fileFilter: string;
   selectedFilePath: string | null;
   filePreview: FilePreview | null;
+  mediaPreviews: Record<string, MediaFilePayload>;
+  loadingMediaPath: string | null;
   openFilePaths: string[];
   editorDrafts: Record<string, string>;
   searchQuery: string;
@@ -197,6 +208,7 @@ interface WorkspaceStore {
   initializeApp: () => Promise<void>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<UpdateCheckResult | null>;
   downloadAndStageUpdate: () => Promise<StagedUpdateInfo | null>;
+  downloadAndInstallUpdate: () => Promise<void>;
   applyStagedUpdate: () => Promise<void>;
   deferAutoUpdate: () => void;
   tickAutoUpdateCountdown: () => void;
@@ -227,6 +239,19 @@ interface WorkspaceStore {
   redo: () => void;
   tidyGraph: () => void;
   toggleMinimap: () => void;
+  createWorkflow: (name?: string) => void;
+  switchWorkflow: (workflowId: string) => void;
+  renameWorkflow: (workflowId: string, name: string) => void;
+  duplicateWorkflow: (workflowId: string) => void;
+  deleteWorkflow: (workflowId: string) => void;
+
+  setProjectMemory: (memory: ProjectMemory) => void;
+  refreshProjectMemory: () => Promise<void>;
+  saveProjectMemory: (memory: ProjectMemory) => Promise<void>;
+  addMemoryTask: (title: string) => Promise<void>;
+  cycleMemoryTaskStatus: (taskId: string) => Promise<void>;
+  deleteMemoryTask: (taskId: string) => Promise<void>;
+  addMemoryDecision: (summary: string, rationale?: string) => Promise<void>;
 
   updateProjectConfig: (patch: Partial<ProjectConfig>) => Promise<void>;
   updateGlobalConfig: (patch: Partial<GlobalConfig>) => Promise<void>;
@@ -250,6 +275,7 @@ interface WorkspaceStore {
   gitStageAll: () => Promise<void>;
   gitCommit: (message: string) => Promise<boolean>;
   selectFile: (relPath: string, openEditorPanel?: boolean) => Promise<void>;
+  openMediaOrFile: (filePath: string, openEditorPanel?: boolean) => Promise<void>;
   setEditorDraft: (relPath: string, content: string) => void;
   revertEditorDraft: (relPath: string) => void;
   closeOpenFile: (relPath: string) => void;
@@ -304,7 +330,16 @@ interface WorkspaceStore {
   toggleSessionSkillTag: (skillId: string) => void;
   toggleSessionFileTag: (relPath: string) => void;
   toggleSessionNodeTag: (nodeId: string) => void;
+  toggleSessionWorkflowTag: (workflowId: string) => void;
+  toggleSessionPinnedAgent: (agentKey: string) => void;
   clearSessionTags: () => void;
+  launchSubagentDirect: (
+    provider: string,
+    model: string,
+    role: string,
+    task: string,
+    fileScope?: string[]
+  ) => Promise<void>;
 
   pickChatAttachments: () => Promise<void>;
   addInlineAttachment: (attachment: ChatAttachment) => void;
@@ -348,6 +383,8 @@ interface WorkspaceStore {
 }
 
 let persistGraphTimer: number | null = null;
+let workspaceSearchTimer: number | null = null;
+let workspaceSearchSeq = 0;
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -417,6 +454,8 @@ function createEmptyChatSession(index: number, messages: ChatMessage[] = []): Ch
     taggedSkills: [],
     taggedFiles: [],
     taggedNodeIds: [],
+    taggedWorkflows: [],
+    pinnedAgents: [],
     contextUsed: 0,
     contextSize: 0,
     sessionInputTokens: 0,
@@ -560,6 +599,19 @@ function appendToolSegment(segments: TurnSegment[], step: ActivityStep): TurnSeg
     }
   }
   return [...segments, { kind: 'tools', id: `seg-${segments.length + 1}`, steps: [step] }];
+}
+
+function upsertSubagentSegment(
+  segments: TurnSegment[],
+  agent: SubagentRunSummary
+): TurnSegment[] {
+  const idx = segments.findIndex((seg) => seg.kind === 'subagent' && seg.agent.id === agent.id);
+  if (idx >= 0) {
+    return segments.map((seg, i) =>
+      i === idx && seg.kind === 'subagent' ? { ...seg, agent } : seg
+    );
+  }
+  return [...segments, { kind: 'subagent', id: `subseg-${agent.id}`, agent }];
 }
 
 function updateToolResultInSegments(
@@ -741,7 +793,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.1.1',
+  appVersion: '0.1.2',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -758,6 +810,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   selectedGitDiff: null,
 
   graph: null,
+  workflows: [],
+  activeWorkflowId: 'wf-main',
+  projectMemory: null,
   undoStack: [],
   redoStack: [],
   selectedNodeId: null,
@@ -777,6 +832,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   fileFilter: '',
   selectedFilePath: null,
   filePreview: null,
+  mediaPreviews: {},
+  loadingMediaPath: null,
   openFilePaths: [],
   editorDrafts: {},
   searchQuery: '',
@@ -819,7 +876,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.1') : Promise.resolve('0.1.1'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.2') : Promise.resolve('0.1.2'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -980,6 +1037,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
+  downloadAndInstallUpdate: async () => {
+    const state = get();
+    if (state.updateState.status === 'ready' && state.updateState.stagedInstallerPath) {
+      await get().applyStagedUpdate();
+      return;
+    }
+    const staged = await get().downloadAndStageUpdate();
+    if (staged?.installerPath) {
+      await get().applyStagedUpdate();
+    }
+  },
+
   applyStagedUpdate: async () => {
     const state = get();
     const path = state.updateState.stagedInstallerPath;
@@ -1123,10 +1192,46 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         })),
       };
 
-      const firstNodeId = normalizedGraph.nodes[0]?.id ?? null;
+      const nowIso = new Date().toISOString();
+      const normalizedWorkflows: WorkflowCanvas[] =
+        loaded.workflows && loaded.workflows.length > 0
+          ? loaded.workflows.map((wf) => ({
+              ...wf,
+              graph: {
+                ...wf.graph,
+                nodes: wf.graph.nodes.map((n) => ({
+                  ...n,
+                  files: normalizeNodeFiles(n),
+                  notes: n.notes ?? '',
+                })),
+              },
+            }))
+          : [
+              {
+                id: 'wf-main',
+                name: 'Main Workflow',
+                description: '',
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                graph: normalizedGraph,
+              },
+            ];
+      const activeWorkflowId =
+        loaded.activeWorkflowId &&
+        normalizedWorkflows.some((w) => w.id === loaded.activeWorkflowId)
+          ? loaded.activeWorkflowId
+          : normalizedWorkflows[0].id;
+      const activeWfGraph =
+        normalizedWorkflows.find((w) => w.id === activeWorkflowId)?.graph ?? normalizedGraph;
+
+      const firstNodeId = activeWfGraph.nodes[0]?.id ?? null;
       const sessions =
         loaded.chatSessions && loaded.chatSessions.length > 0
-          ? loaded.chatSessions
+          ? loaded.chatSessions.map((s) => ({
+              ...s,
+              taggedWorkflows: s.taggedWorkflows ?? [],
+              pinnedAgents: s.pinnedAgents ?? [],
+            }))
           : [createEmptyChatSession(1, loaded.chat ?? [])];
       const activeSession = sessions[0];
       const initialUsage = usageFromSession(activeSession);
@@ -1140,7 +1245,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         gitBranch: loaded.gitBranch ?? null,
         gitStatus: null,
         selectedGitDiff: null,
-        graph: normalizedGraph,
+        graph: activeWfGraph,
+        workflows: normalizedWorkflows,
+        activeWorkflowId,
+        projectMemory: loaded.memory ?? {
+          schemaVersion: '1.0',
+          overview: '',
+          conventions: [],
+          tasks: [],
+          decisions: [],
+          recentTurns: [],
+          updatedAt: nowIso,
+        },
         undoStack: [],
         redoStack: [],
         selectedNodeId: firstNodeId,
@@ -1163,6 +1279,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         searchResults: [],
         selectedFilePath: firstFile,
         filePreview: null,
+        mediaPreviews: {},
+        loadingMediaPath: null,
         openFilePaths: firstFile ? [firstFile] : [],
         editorDrafts: {},
         trustModalOpen: !loaded.trusted,
@@ -1253,27 +1371,270 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!state.graph || !state.rootPath) return;
     const prev = cloneGraph(state.graph);
     const next = updater(cloneGraph(state.graph));
-    const specPreview = previewSpecClient(state.folderName, next, state.spec?.hash);
+    const activeWf = state.workflows.find((w) => w.id === state.activeWorkflowId);
+    const specLabel = activeWf?.name || state.folderName;
+    const specPreview = previewSpecClient(specLabel, next, state.spec?.hash);
+    const nowIso = new Date().toISOString();
+    const nextWorkflows =
+      state.workflows.length > 0
+        ? state.workflows.map((wf) =>
+            wf.id === state.activeWorkflowId ? { ...wf, graph: next, updatedAt: nowIso } : wf
+          )
+        : [
+            {
+              id: state.activeWorkflowId || 'wf-main',
+              name: 'Main Workflow',
+              description: '',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              graph: next,
+            },
+          ];
 
     set({
       graph: next,
+      workflows: nextWorkflows,
       spec: specPreview,
       undoStack: pushUndo ? [...state.undoStack.slice(-29), prev] : state.undoStack,
       redoStack: pushUndo ? [] : state.redoStack,
     });
 
     const folderPath = state.rootPath;
+    const activeId = state.activeWorkflowId || nextWorkflows[0].id;
     if (persistGraphTimer !== null) {
       window.clearTimeout(persistGraphTimer);
     }
     persistGraphTimer = window.setTimeout(() => {
       tauriApi
-        .persistGraph(folderPath, next)
+        .persistWorkflows(folderPath, nextWorkflows, activeId)
         .then((compiled) => {
           set({ spec: compiled });
         })
         .catch((err) => get().showToast(formatIpcError(err), 'error'));
     }, 260);
+  },
+
+  createWorkflow: (name) => {
+    const state = get();
+    if (!state.rootPath) return;
+    const now = new Date().toISOString();
+    const idx = state.workflows.length + 1;
+    const wf: WorkflowCanvas = {
+      id: `wf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: name?.trim() || `Workflow ${idx}`,
+      description: '',
+      createdAt: now,
+      updatedAt: now,
+      graph: { schemaVersion: '1.0', nodes: [], edges: [] },
+    };
+    const nextWorkflows = [...state.workflows, wf];
+    const specPreview = previewSpecClient(wf.name, wf.graph, state.spec?.hash);
+    set({
+      workflows: nextWorkflows,
+      activeWorkflowId: wf.id,
+      graph: wf.graph,
+      spec: specPreview,
+      undoStack: [],
+      redoStack: [],
+      selectedNodeId: null,
+      selectedNodeIds: [],
+      scopedNodeId: null,
+    });
+    void tauriApi
+      .persistWorkflows(state.rootPath, nextWorkflows, wf.id)
+      .then((compiled) => set({ spec: compiled }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
+  },
+
+  switchWorkflow: (workflowId) => {
+    const state = get();
+    if (!state.rootPath || workflowId === state.activeWorkflowId) return;
+    const target = state.workflows.find((w) => w.id === workflowId);
+    if (!target) return;
+    const firstNode = target.graph.nodes[0]?.id ?? null;
+    const specPreview = previewSpecClient(target.name, target.graph, state.spec?.hash);
+    set({
+      activeWorkflowId: target.id,
+      graph: target.graph,
+      spec: specPreview,
+      undoStack: [],
+      redoStack: [],
+      selectedNodeId: firstNode,
+      selectedNodeIds: firstNode ? [firstNode] : [],
+      scopedNodeId: null,
+    });
+    void tauriApi
+      .persistWorkflows(state.rootPath, state.workflows, target.id)
+      .then((compiled) => set({ spec: compiled }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
+  },
+
+  renameWorkflow: (workflowId, name) => {
+    const clean = name.trim();
+    const state = get();
+    if (!clean || !state.rootPath) return;
+    const now = new Date().toISOString();
+    const nextWorkflows = state.workflows.map((w) =>
+      w.id === workflowId ? { ...w, name: clean, updatedAt: now } : w
+    );
+    set({ workflows: nextWorkflows });
+    void tauriApi
+      .persistWorkflows(state.rootPath, nextWorkflows, state.activeWorkflowId)
+      .then((compiled) => set({ spec: compiled }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
+  },
+
+  duplicateWorkflow: (workflowId) => {
+    const state = get();
+    if (!state.rootPath) return;
+    const orig = state.workflows.find((w) => w.id === workflowId);
+    if (!orig) return;
+    const now = new Date().toISOString();
+    const copy: WorkflowCanvas = {
+      id: `wf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `${orig.name} Copy`,
+      description: orig.description,
+      createdAt: now,
+      updatedAt: now,
+      graph: cloneGraph(orig.graph),
+    };
+    const nextWorkflows = [...state.workflows, copy];
+    const specPreview = previewSpecClient(copy.name, copy.graph, state.spec?.hash);
+    set({
+      workflows: nextWorkflows,
+      activeWorkflowId: copy.id,
+      graph: copy.graph,
+      spec: specPreview,
+      undoStack: [],
+      redoStack: [],
+      selectedNodeId: copy.graph.nodes[0]?.id ?? null,
+      selectedNodeIds: copy.graph.nodes[0] ? [copy.graph.nodes[0].id] : [],
+    });
+    void tauriApi
+      .persistWorkflows(state.rootPath, nextWorkflows, copy.id)
+      .then((compiled) => set({ spec: compiled }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
+  },
+
+  deleteWorkflow: (workflowId) => {
+    const state = get();
+    if (!state.rootPath) return;
+    if (state.workflows.length <= 1) {
+      get().showToast('At least one workflow canvas is required', 'info');
+      return;
+    }
+    const remaining = state.workflows.filter((w) => w.id !== workflowId);
+    const nextActive =
+      state.activeWorkflowId === workflowId
+        ? remaining[0]
+        : remaining.find((w) => w.id === state.activeWorkflowId) ?? remaining[0];
+    const specPreview = previewSpecClient(nextActive.name, nextActive.graph, state.spec?.hash);
+    set({
+      workflows: remaining,
+      activeWorkflowId: nextActive.id,
+      graph: nextActive.graph,
+      spec: specPreview,
+      undoStack: [],
+      redoStack: [],
+      selectedNodeId: nextActive.graph.nodes[0]?.id ?? null,
+      selectedNodeIds: nextActive.graph.nodes[0] ? [nextActive.graph.nodes[0].id] : [],
+      scopedNodeId: null,
+    });
+    void tauriApi
+      .persistWorkflows(state.rootPath, remaining, nextActive.id)
+      .then((compiled) => set({ spec: compiled }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
+  },
+
+  setProjectMemory: (memory) => set({ projectMemory: memory }),
+
+  refreshProjectMemory: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const memory = await tauriApi.getProjectMemory(root);
+      set({ projectMemory: memory });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  saveProjectMemory: async (memory) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const saved = await tauriApi.updateProjectMemory(root, memory);
+      set({ projectMemory: saved });
+      get().showToast('Saved shared project memory', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  addMemoryTask: async (title) => {
+    const clean = title.trim();
+    const cur = get().projectMemory;
+    if (!clean || !cur) return;
+    const now = new Date().toISOString();
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: [
+        ...cur.tasks,
+        {
+          id: `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          title: clean,
+          status: 'pending',
+          ownerModel: get().config?.defaultModel || null,
+          updatedAt: now,
+        },
+      ],
+    };
+    await get().saveProjectMemory(next);
+  },
+
+  cycleMemoryTaskStatus: async (taskId) => {
+    const cur = get().projectMemory;
+    if (!cur) return;
+    const now = new Date().toISOString();
+    const nextStatus = (s: MemoryTaskStatus): MemoryTaskStatus =>
+      s === 'pending' ? 'in_progress' : s === 'in_progress' ? 'done' : 'pending';
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: cur.tasks.map((t) =>
+        t.id === taskId ? { ...t, status: nextStatus(t.status), updatedAt: now } : t
+      ),
+    };
+    await get().saveProjectMemory(next);
+  },
+
+  deleteMemoryTask: async (taskId) => {
+    const cur = get().projectMemory;
+    if (!cur) return;
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: cur.tasks.filter((t) => t.id !== taskId),
+    };
+    await get().saveProjectMemory(next);
+  },
+
+  addMemoryDecision: async (summary, rationale = '') => {
+    const clean = summary.trim();
+    const cur = get().projectMemory;
+    if (!clean || !cur) return;
+    const next: ProjectMemory = {
+      ...cur,
+      decisions: [
+        ...cur.decisions,
+        {
+          id: `dec-${Date.now().toString(36)}`,
+          summary: clean,
+          rationale: rationale.trim(),
+          authorModel: get().config?.defaultModel || null,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    };
+    await get().saveProjectMemory(next);
   },
 
   addNode: (input) => {
@@ -1469,8 +1830,21 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     try {
       const [graph, spec] = await tauriApi.resetWorkspaceClean(root);
       const freshSession = createEmptyChatSession(1);
+      const nowIso = new Date().toISOString();
+      const freshWorkflows: WorkflowCanvas[] = [
+        {
+          id: 'wf-main',
+          name: 'Main Workflow',
+          description: '',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          graph,
+        },
+      ];
       set({
         graph,
+        workflows: freshWorkflows,
+        activeWorkflowId: 'wf-main',
         spec,
         chat: [],
         chatSessions: [freshSession],
@@ -1485,6 +1859,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         contextPct: 0,
         modelUsage: emptyUsage(),
       });
+      void tauriApi.persistWorkflows(root, freshWorkflows, 'wf-main');
       await get().refreshFiles();
       get().showToast('Reset canvas and chat to a clean workspace', 'success');
     } catch (err) {
@@ -1497,12 +1872,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!state.graph || state.undoStack.length === 0 || !state.rootPath) return;
     const previous = state.undoStack[state.undoStack.length - 1];
     const current = cloneGraph(state.graph);
+    const nowIso = new Date().toISOString();
+    const nextWorkflows = state.workflows.map((wf) =>
+      wf.id === state.activeWorkflowId ? { ...wf, graph: previous, updatedAt: nowIso } : wf
+    );
     set({
       graph: previous,
+      workflows: nextWorkflows,
       undoStack: state.undoStack.slice(0, -1),
       redoStack: [...state.redoStack, current],
     });
-    void tauriApi.persistGraph(state.rootPath, previous).then((spec) => set({ spec }));
+    void tauriApi
+      .persistWorkflows(state.rootPath, nextWorkflows, state.activeWorkflowId)
+      .then((spec) => set({ spec }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
   },
 
   redo: () => {
@@ -1510,12 +1893,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!state.graph || state.redoStack.length === 0 || !state.rootPath) return;
     const next = state.redoStack[state.redoStack.length - 1];
     const current = cloneGraph(state.graph);
+    const nowIso = new Date().toISOString();
+    const nextWorkflows = state.workflows.map((wf) =>
+      wf.id === state.activeWorkflowId ? { ...wf, graph: next, updatedAt: nowIso } : wf
+    );
     set({
       graph: next,
+      workflows: nextWorkflows,
       redoStack: state.redoStack.slice(0, -1),
       undoStack: [...state.undoStack, current],
     });
-    void tauriApi.persistGraph(state.rootPath, next).then((spec) => set({ spec }));
+    void tauriApi
+      .persistWorkflows(state.rootPath, nextWorkflows, state.activeWorkflowId)
+      .then((spec) => set({ spec }))
+      .catch((err) => get().showToast(formatIpcError(err), 'error'));
   },
 
   tidyGraph: () => {
@@ -1683,27 +2074,66 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   selectFile: async (relPath, openEditorPanel = true) => {
+    await get().openMediaOrFile(relPath, openEditorPanel);
+  },
+
+  openMediaOrFile: async (filePath, openEditorPanel = true) => {
     const root = get().rootPath;
-    if (!root) return;
+    const clean = filePath.trim();
+    if (!clean) return;
     if (openEditorPanel) {
       useLayoutStore.getState().openPanel('editor');
     }
     set((s) => ({
-      selectedFilePath: relPath,
-      openFilePaths: s.openFilePaths.includes(relPath)
+      selectedFilePath: clean,
+      loadingMediaPath: clean,
+      openFilePaths: s.openFilePaths.includes(clean)
         ? s.openFilePaths
-        : [...s.openFilePaths, relPath],
+        : [...s.openFilePaths, clean],
     }));
     try {
-      const filePreview = await tauriApi.readFilePreview(root, relPath);
+      const media = await tauriApi.readMediaFile(root, clean);
+      const isBinary = isBinaryMediaKind(media.kind);
+      const previewObj: FilePreview | null =
+        !isBinary && media.textContent !== null && media.textContent !== undefined
+          ? {
+              path: clean,
+              content: media.textContent,
+              truncated: media.truncated,
+              byteSize: media.byteSize,
+            }
+          : null;
+
       set((s) => ({
-        filePreview,
+        loadingMediaPath: s.loadingMediaPath === clean ? null : s.loadingMediaPath,
+        mediaPreviews: { ...s.mediaPreviews, [clean]: media },
+        filePreview: s.selectedFilePath === clean ? previewObj : s.filePreview,
         editorDrafts:
-          s.editorDrafts[relPath] !== undefined
-            ? s.editorDrafts
-            : { ...s.editorDrafts, [relPath]: filePreview.content },
+          previewObj && !media.isExternal && s.editorDrafts[clean] === undefined
+            ? { ...s.editorDrafts, [clean]: previewObj.content }
+            : s.editorDrafts,
       }));
     } catch (err) {
+      const guessed = classifyFileKind(clean);
+      if (root && !isBinaryMediaKind(guessed)) {
+        try {
+          const filePreview = await tauriApi.readFilePreview(root, clean);
+          set((s) => ({
+            loadingMediaPath: s.loadingMediaPath === clean ? null : s.loadingMediaPath,
+            filePreview,
+            editorDrafts:
+              s.editorDrafts[clean] !== undefined
+                ? s.editorDrafts
+                : { ...s.editorDrafts, [clean]: filePreview.content },
+          }));
+          return;
+        } catch {
+          /* fall through to toast */
+        }
+      }
+      set((s) => ({
+        loadingMediaPath: s.loadingMediaPath === clean ? null : s.loadingMediaPath,
+      }));
       get().showToast(formatIpcError(err), 'error');
     }
   },
@@ -2076,21 +2506,35 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   runWorkspaceSearch: async (query) => {
     const root = get().rootPath;
+    workspaceSearchSeq += 1;
+    const seq = workspaceSearchSeq;
+    if (workspaceSearchTimer !== null) {
+      window.clearTimeout(workspaceSearchTimer);
+      workspaceSearchTimer = null;
+    }
     set({ searchQuery: query });
     if (!root || !query.trim()) {
       set({ searchResults: [], searchingFiles: false });
       return;
     }
     set({ searchingFiles: true });
-    try {
-      const results = await tauriApi.searchWorkspaceFiles(root, query);
-      if (get().searchQuery === query) {
-        set({ searchResults: results, searchingFiles: false });
-      }
-    } catch (err) {
-      set({ searchingFiles: false });
-      get().showToast(formatIpcError(err), 'error');
-    }
+    await new Promise<void>((resolve) => {
+      workspaceSearchTimer = window.setTimeout(async () => {
+        workspaceSearchTimer = null;
+        try {
+          const results = await tauriApi.searchWorkspaceFiles(root, query);
+          if (seq === workspaceSearchSeq && get().searchQuery === query) {
+            set({ searchResults: results, searchingFiles: false });
+          }
+        } catch (err) {
+          if (seq === workspaceSearchSeq) {
+            set({ searchingFiles: false });
+            get().showToast(formatIpcError(err), 'error');
+          }
+        }
+        resolve();
+      }, 160);
+    });
   },
 
   gitStageFile: async (relPath) => {
@@ -2654,6 +3098,40 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
+  toggleSessionWorkflowTag: (workflowId) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const cur = s.taggedWorkflows ?? [];
+      const exists = cur.includes(workflowId);
+      const taggedWorkflows = exists
+        ? cur.filter((id) => id !== workflowId)
+        : [...cur, workflowId];
+      return { ...s, taggedWorkflows, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  toggleSessionPinnedAgent: (agentKey) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const cur = s.pinnedAgents ?? [];
+      const exists = cur.includes(agentKey);
+      const pinnedAgents = exists
+        ? cur.filter((k) => k !== agentKey)
+        : [...cur, agentKey];
+      return { ...s, pinnedAgents, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
   clearSessionTags: () => {
     const state = get();
     const nextSessions = state.chatSessions.map((s) =>
@@ -2663,6 +3141,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             taggedSkills: [],
             taggedFiles: [],
             taggedNodeIds: [],
+            taggedWorkflows: [],
+            pinnedAgents: [],
             updatedAt: new Date().toISOString(),
           }
         : s
@@ -2670,6 +3150,147 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ chatSessions: nextSessions });
     if (state.rootPath) {
       void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  launchSubagentDirect: async (provider, model, role, task, fileScope = []) => {
+    const state = get();
+    const cleanTask = task.trim();
+    if (!state.rootPath || !cleanTask) return;
+    if (
+      !get().requireTrust(() =>
+        void get().launchSubagentDirect(provider, model, role, cleanTask, fileScope)
+      )
+    ) {
+      return;
+    }
+    const targetSessionId = state.activeChatSessionId;
+    const userMsg: ChatMessage = {
+      id: `local-sub-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      role: 'user',
+      text: `/agent ${provider}:${model} (${role}) ${cleanTask}`,
+      activitySteps: [],
+      segments: [],
+    };
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) =>
+        sess.id === targetSessionId
+          ? { ...sess, messages: [...sess.messages, userMsg], updatedAt: new Date().toISOString() }
+          : sess
+      );
+      const active = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+      return {
+        chatSessions: nextSessions,
+        chat: active?.messages ?? s.chat,
+        runningChatSessionId: targetSessionId,
+        isRunning: true,
+        runProgressLabel: `Subagent (${provider}:${model})`,
+        streamingTurn: {
+          provider,
+          statusLabel: `Launching ${role} subagent on ${provider} / ${model}...`,
+          thinkingText: '',
+          text: '',
+          steps: [],
+          segments: [],
+          pendingDiff: null,
+          startedAtMs: Date.now(),
+        },
+      };
+    });
+    try {
+      const summary = await tauriApi.spawnSubagentTurn({
+        folderPath: state.rootPath,
+        provider,
+        model,
+        role,
+        task: cleanTask,
+        fileScope,
+      });
+      const assistantMsg: ChatMessage = {
+        id: `sub-msg-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        role: 'assistant',
+        text: summary.outputExcerpt || summary.summary,
+        meta: `Subagent (${summary.role}) · ${summary.provider} / ${summary.model}`,
+        activitySteps: [],
+        segments: [
+          { kind: 'subagent', id: `subseg-${summary.id}`, agent: summary },
+          ...(summary.outputExcerpt
+            ? [{ kind: 'text' as const, id: `subtxt-${summary.id}`, text: summary.outputExcerpt }]
+            : []),
+        ],
+        durationMs: summary.durationMs ?? null,
+      };
+      set((s) => {
+        const nextSessions = s.chatSessions.map((sess) =>
+          sess.id === targetSessionId
+            ? {
+                ...sess,
+                messages: [...sess.messages, assistantMsg],
+                updatedAt: new Date().toISOString(),
+              }
+            : sess
+        );
+        const active = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+        return {
+          chatSessions: nextSessions,
+          chat: active?.messages ?? s.chat,
+          isRunning: false,
+          runningChatSessionId: null,
+          runProgressLabel: null,
+          streamingTurn: null,
+        };
+      });
+      if (get().rootPath) {
+        await tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
+      }
+      await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
+    } catch (err) {
+      const errText = formatIpcError(err);
+      const quotaHit = isQuotaErrorText(errText);
+      const liveSnap = get().streamingTurn;
+      const errMsg: ChatMessage = {
+        id: `sub-err-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        role: 'assistant',
+        text: liveSnap?.text ?? '',
+        meta: `Subagent (${role}) · ${provider} / ${model || 'default'}`,
+        activitySteps: liveSnap?.steps ?? [],
+        segments: liveSnap?.segments ?? [],
+        interrupted: {
+          kind: quotaHit ? 'quota' : 'error',
+          provider,
+          model: model || 'default',
+          detail: errText,
+          resetsAt: null,
+          hadPartialOutput: Boolean(liveSnap?.text.trim()),
+        },
+      };
+      set((s) => {
+        const nextSessions = s.chatSessions.map((sess) =>
+          sess.id === targetSessionId
+            ? {
+                ...sess,
+                messages: [...sess.messages, errMsg],
+                updatedAt: new Date().toISOString(),
+              }
+            : sess
+        );
+        const active = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+        return {
+          chatSessions: nextSessions,
+          chat: active?.messages ?? s.chat,
+          isRunning: false,
+          runningChatSessionId: null,
+          runProgressLabel: null,
+          streamingTurn: null,
+        };
+      });
+      if (get().rootPath) {
+        void tauriApi.persistChatSessions(get().rootPath as string, get().chatSessions);
+      }
+      get().showToast(errText, quotaHit ? 'info' : 'error');
     }
   },
 
@@ -2767,8 +3388,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!get().requireTrust(() => void get().restoreSnapshot(snapshotId))) return;
     try {
       const [graph, note] = await tauriApi.restoreSnapshot(state.rootPath, snapshotId);
-      const spec = await tauriApi.persistGraph(state.rootPath, graph);
-      set({ graph, spec });
+      const nowIso = new Date().toISOString();
+      const nextWorkflows = state.workflows.map((wf) =>
+        wf.id === state.activeWorkflowId ? { ...wf, graph, updatedAt: nowIso } : wf
+      );
+      const spec = await tauriApi.persistWorkflows(
+        state.rootPath,
+        nextWorkflows,
+        state.activeWorkflowId
+      );
+      set({ graph, workflows: nextWorkflows, spec });
       await get().refreshFiles();
       get().showToast(note, 'success');
     } catch (err) {
@@ -2865,6 +3494,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     void tauriApi.persistChatSessions(state.rootPath, withUserSessions);
 
     try {
+      const taggedWorkflows = state.workflows.filter((wf) =>
+        (activeSession.taggedWorkflows ?? []).includes(wf.id)
+      );
       const assistant = await tauriApi.sendChatTurn({
         folderPath: state.rootPath,
         prompt: finalPrompt,
@@ -2878,6 +3510,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         taggedFiles: activeSession.taggedFiles,
         taggedNodes,
         priorMessages,
+        sessionTitle: autoTitle,
+        taggedWorkflows,
+        pinnedAgents: activeSession.pinnedAgents ?? [],
       });
       set((s) => {
         const nextSessions = s.chatSessions.map((sess) => {
@@ -3029,6 +3664,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         const reverted = await tauriApi.restoreTurnCheckpoint(state.rootPath, cpId);
         set({
           graph: reverted.graph,
+          ...(reverted.workflows && reverted.workflows.length > 0
+            ? {
+                workflows: reverted.workflows,
+                activeWorkflowId: reverted.activeWorkflowId || reverted.workflows[0].id,
+              }
+            : {}),
           spec: reverted.spec,
           editorDrafts: {},
         });
@@ -3085,6 +3726,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         undoSummary = res.summary;
         set({
           graph: res.graph,
+          ...(res.workflows && res.workflows.length > 0
+            ? {
+                workflows: res.workflows,
+                activeWorkflowId: res.activeWorkflowId || res.workflows[0].id,
+              }
+            : {}),
           spec: res.spec,
           editorDrafts: {},
         });
@@ -3402,7 +4049,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   stopRun: async () => {
     try {
       await tauriApi.stopActiveRun();
-      set({ isRunning: false, runProgressLabel: null });
+      set({
+        isRunning: false,
+        runningChatSessionId: null,
+        runProgressLabel: null,
+        streamingTurn: null,
+      });
       get().showToast('Stopped active run');
     } catch (err) {
       get().showToast(formatIpcError(err), 'error');
@@ -3738,6 +4390,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
               textVal,
               lineCount
             ),
+          },
+        };
+      }
+      if (event.type === 'subagentUpdate') {
+        return {
+          streamingTurn: {
+            ...current,
+            statusLabel:
+              event.agent.status === 'running'
+                ? `Subagent (${event.agent.role}) · ${event.agent.provider} / ${event.agent.model}...`
+                : `Subagent (${event.agent.role}) · ${event.agent.status}`,
+            segments: upsertSubagentSegment(current.segments, event.agent),
           },
         };
       }

@@ -39,6 +39,8 @@ export function CommandPaletteModal() {
   const zoomInApp = useWorkspaceStore((s) => s.zoomInApp);
   const zoomOutApp = useWorkspaceStore((s) => s.zoomOutApp);
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const createWorkflow = useWorkspaceStore((s) => s.createWorkflow);
 
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
@@ -119,6 +121,12 @@ export function CommandPaletteModal() {
         run: () => void updateAppearance({ theme: theme.id }),
       })),
       {
+        id: 'check-updates',
+        label: 'Check for Axonweft Updates',
+        hint: 'Updater',
+        run: () => void checkForUpdates({ silent: false }),
+      },
+      {
         id: 'keyboard-shortcuts',
         label: 'Show Keyboard Shortcuts',
         hint: 'Ctrl+/',
@@ -178,6 +186,21 @@ export function CommandPaletteModal() {
           label: 'Reset Folder Canvas & Chat Clean',
           hint: 'Workspace',
           run: () => void resetWorkspaceClean(),
+        },
+        {
+          id: 'new-workflow-canvas',
+          label: 'Canvas: Create New Workflow Canvas',
+          hint: 'Workflows',
+          run: () => {
+            openPanel('canvas');
+            createWorkflow();
+          },
+        },
+        {
+          id: 'open-project-memory',
+          label: 'Memory: Open Shared Project Memory',
+          hint: 'Ctrl+5',
+          run: () => openPanel('memory'),
         },
         {
           id: 'new-chat-tab',

@@ -7,6 +7,7 @@ pub mod error;
 pub mod files;
 pub mod git;
 pub mod mcp_bridge;
+pub mod memory;
 pub mod process;
 pub mod security;
 pub mod skills;
@@ -19,7 +20,7 @@ pub mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use crate::backends::detect_all_providers_async;
 use crate::browser::{
     action_browser_webview, close_all_browser_webviews, close_browser_webview, fetch_url_preview,
@@ -36,7 +37,7 @@ use crate::files::{
     delete_workspace_dir as fs_delete_workspace_dir,
     delete_workspace_file as fs_delete_workspace_file,
     duplicate_workspace_file as fs_duplicate_workspace_file, list_workspace_files,
-    read_external_attachment, read_workspace_file_preview,
+    read_external_attachment, read_media_file_payload, read_workspace_file_preview,
     rename_workspace_dir as fs_rename_workspace_dir,
     rename_workspace_file as fs_rename_workspace_file,
     search_workspace_files as fs_search_workspace_files,
@@ -51,6 +52,7 @@ use crate::git::{
 use crate::mcp_bridge::{
     probe_mcp_server as bridge_probe_mcp_server, start_harness_bridge, HarnessBridgeHandle,
 };
+use crate::memory::{load_or_init_project_memory, save_project_memory};
 use crate::security::{
     canonicalize_root, check_command_denied, check_path_denied, SecretVault, TrustStore,
 };
@@ -62,18 +64,19 @@ use crate::skills::{
 use crate::storage::{
     atomic_write_bytes, create_snapshot, create_turn_checkpoint as storage_create_turn_checkpoint,
     detect_git_branch, list_snapshots, load_chat_messages, load_chat_sessions, load_global_config,
-    load_graph, load_project_config, load_run_records, record_recent_folder,
+    load_graph, load_project_config, load_run_records, load_workflows, record_recent_folder,
     reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
     restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
-    save_chat_sessions, save_global_config, save_graph, save_project_config,
+    save_chat_sessions, save_global_config, save_graph, save_project_config, save_workflows,
 };
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
 use crate::types::{
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
     FileEntry, FilePreview, FlowGraph, FlowNode, GitWorkspaceStatus, GlobalConfig, McpProbeResult,
-    McpServerConfig, ProjectConfig, ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch,
-    SkillInfo, SnapshotMeta, StagedUpdateInfo, TurnRevertResult, UpdateCheckResult,
+    McpServerConfig, MediaFilePayload, ProjectConfig, ProjectMemory, ProviderDetection,
+    ProviderQuotaUsage, RunRecord, SearchMatch, SkillInfo, SnapshotMeta, StagedUpdateInfo,
+    SubagentRunSummary, SubagentSpec, TurnRevertResult, UpdateCheckResult, WorkflowCanvas,
     WorkspaceLoadResult,
 };
 use crate::updater::{
@@ -136,7 +139,13 @@ fn open_workspace(
         }
     }
 
-    let graph = load_graph(&root)?;
+    let (workflows, active_workflow_id) = load_workflows(&root)?;
+    let graph = workflows
+        .iter()
+        .find(|w| w.id == active_workflow_id)
+        .map(|w| w.graph.clone())
+        .unwrap_or_else(|| load_graph(&root).unwrap_or_default());
+    let memory = load_or_init_project_memory(&root)?;
     let config = load_project_config(&root)?;
     let chat_sessions = load_chat_sessions(&root)?;
     let chat = chat_sessions
@@ -171,6 +180,9 @@ fn open_workspace(
         trusted,
         git_branch,
         graph,
+        workflows,
+        active_workflow_id,
+        memory,
         config,
         chat,
         chat_sessions,
@@ -216,6 +228,46 @@ fn persist_graph(folder_path: String, graph: FlowGraph) -> AxonResult<CompiledSp
         .and_then(|n| n.to_str())
         .unwrap_or("workspace");
     Ok(compile_graph(name, &graph))
+}
+
+#[tauri::command]
+fn persist_workflows(
+    folder_path: String,
+    workflows: Vec<WorkflowCanvas>,
+    active_workflow_id: String,
+) -> AxonResult<CompiledSpec> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    save_workflows(&root, &workflows, &active_workflow_id)
+}
+
+#[tauri::command]
+fn get_project_memory(folder_path: String) -> AxonResult<ProjectMemory> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    load_or_init_project_memory(&root)
+}
+
+#[tauri::command]
+fn update_project_memory(
+    app: AppHandle,
+    folder_path: String,
+    memory: ProjectMemory,
+) -> AxonResult<ProjectMemory> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    let saved = save_project_memory(&root, &memory)?;
+    let _ = app.emit("workspace://memory-updated", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn read_media_file(
+    folder_path: Option<String>,
+    file_path: String,
+) -> AxonResult<MediaFilePayload> {
+    let root_opt = match folder_path.as_deref() {
+        Some(fp) if !fp.trim().is_empty() => Some(canonicalize_root(Path::new(fp))?),
+        _ => None,
+    };
+    read_media_file_payload(root_opt.as_deref(), &file_path)
 }
 
 #[tauri::command]
@@ -726,6 +778,9 @@ async fn send_chat_turn(
     tagged_files: Option<Vec<String>>,
     tagged_nodes: Option<Vec<FlowNode>>,
     prior_messages: Option<Vec<ChatMessage>>,
+    session_title: Option<String>,
+    tagged_workflows: Option<Vec<WorkflowCanvas>>,
+    pinned_agents: Option<Vec<String>>,
 ) -> AxonResult<ChatMessage> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
@@ -745,6 +800,40 @@ async fn send_chat_turn(
             tagged_files.unwrap_or_default(),
             tagged_nodes.unwrap_or_default(),
             prior_messages,
+            session_title,
+            tagged_workflows.unwrap_or_default(),
+            pinned_agents.unwrap_or_default(),
+        )
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn spawn_subagent_turn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    provider: String,
+    model: String,
+    role: String,
+    task: String,
+    file_scope: Option<Vec<String>>,
+) -> AxonResult<SubagentRunSummary> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    state
+        .engine
+        .run_subagent(
+            Some(app),
+            root,
+            SubagentSpec {
+                id: String::new(),
+                provider,
+                model,
+                role,
+                task,
+                file_scope: file_scope.unwrap_or_default(),
+            },
         )
         .await
 }
@@ -887,6 +976,7 @@ pub fn run() {
                 state.tasks.clone(),
                 state.terminal.clone(),
                 state.trust_store.clone(),
+                state.engine.clone(),
             ) {
                 state.engine.set_bridge(handle.clone());
                 if let Ok(mut guard) = state.bridge.lock() {
@@ -903,6 +993,10 @@ pub fn run() {
             trust_workspace,
             revoke_workspace_trust,
             persist_graph,
+            persist_workflows,
+            get_project_memory,
+            update_project_memory,
+            read_media_file,
             persist_project_config,
             persist_chat_history,
             persist_chat_sessions,
@@ -956,6 +1050,7 @@ pub fn run() {
             set_direct_api_key,
             delete_direct_api_key,
             send_chat_turn,
+            spawn_subagent_turn,
             execute_flow_run,
             stop_active_run,
             respond_approval,

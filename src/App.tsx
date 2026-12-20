@@ -15,6 +15,7 @@ import { ChatPanel } from './components/panels/ChatPanel';
 import { EditorPanel } from './components/panels/EditorPanel';
 import { FilesPanel } from './components/panels/FilesPanel';
 import { InspectorPanel } from './components/panels/InspectorPanel';
+import { MemoryPanel } from './components/panels/MemoryPanel';
 import { RunsPanel } from './components/panels/RunsPanel';
 import { SpecPanel } from './components/panels/SpecPanel';
 import { TerminalPanel } from './components/panels/TerminalPanel';
@@ -43,6 +44,7 @@ export function App() {
   const handleBrowserTabUpdate = useWorkspaceStore((s) => s.handleBrowserTabUpdate);
   const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
   const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
+  const setProjectMemory = useWorkspaceStore((s) => s.setProjectMemory);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
@@ -107,6 +109,11 @@ export function App() {
         void refreshFiles();
       })
     );
+    bind(
+      tauriApi.onMemoryUpdated((mem) => {
+        setProjectMemory(mem);
+      })
+    );
     bind(tauriApi.onUpdateProgress(handleUpdateProgress));
 
     return () => {
@@ -128,6 +135,7 @@ export function App() {
     queueTerminalCommand,
     openPanel,
     refreshFiles,
+    setProjectMemory,
     handleUpdateProgress,
   ]);
 
@@ -151,13 +159,33 @@ export function App() {
   }, [initialized, checkForUpdates]);
 
   useEffect(() => {
+    let timer: number | null = null;
+    let lastPersistedJson = JSON.stringify(useLayoutStore.getState().exportSnapshot());
+
     const unsub = useLayoutStore.subscribe((state) => {
+      if (state.resizingSash || state.draggingPanel !== null) return;
       const store = useWorkspaceStore.getState();
       if (!store.globalConfig) return;
       const snapshot = state.exportSnapshot();
-      void store.updateGlobalConfig({ layoutJson: snapshot });
+      const serialized = JSON.stringify(snapshot);
+      if (serialized === lastPersistedJson) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        const latest = useWorkspaceStore.getState();
+        if (!latest.globalConfig) return;
+        const freshSnap = useLayoutStore.getState().exportSnapshot();
+        const freshJson = JSON.stringify(freshSnap);
+        if (freshJson === lastPersistedJson) return;
+        lastPersistedJson = freshJson;
+        void latest.updateGlobalConfig({ layoutJson: freshSnap });
+      }, 350);
     });
-    return unsub;
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -198,6 +226,9 @@ export function App() {
         window.setTimeout(() => {
           window.dispatchEvent(new CustomEvent('axonweft-focus-file-search'));
         }, 40);
+      } else if (mod && ev.shiftKey && ev.key.toLowerCase() === 'b' && rootPath) {
+        ev.preventDefault();
+        togglePanel('browser');
       } else if (mod && ev.key.toLowerCase() === 'o') {
         ev.preventDefault();
         void openFolderPicker();
@@ -242,6 +273,8 @@ export function App() {
         return <FilesPanel />;
       case 'editor':
         return <EditorPanel />;
+      case 'memory':
+        return <MemoryPanel />;
       case 'inspector':
         return <InspectorPanel />;
       case 'spec':

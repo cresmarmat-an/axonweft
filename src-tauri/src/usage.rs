@@ -19,20 +19,7 @@ pub async fn fetch_provider_quota_usage(provider_id: &str, model: &str) -> Provi
     match provider_id {
         "claude" => fetch_claude_quota(model, fetched_at).await,
         "codex" => fetch_codex_quota(model, fetched_at),
-        "antigravity" => fetch_antigravity_quota(model, fetched_at).await,
-        "gemini" => ProviderQuotaUsage {
-            provider: provider_id.to_string(),
-            model: model.to_string(),
-            plan_tier: Some("Gemini CLI".to_string()),
-            five_hour: None,
-            weekly: None,
-            model_weekly: None,
-            note: Some(
-                "Gemini CLI does not expose local 5h/weekly quota percentages; live turn limits are tracked during runs."
-                    .to_string(),
-            ),
-            fetched_at,
-        },
+        "antigravity" | "gemini" => fetch_antigravity_quota(model, fetched_at).await,
         "direct_api" => ProviderQuotaUsage {
             provider: provider_id.to_string(),
             model: model.to_string(),

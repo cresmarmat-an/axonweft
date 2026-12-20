@@ -75,7 +75,8 @@ export function StatusBar() {
   const appearance = useWorkspaceStore((s) => s.appearance);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
   const updateState = useWorkspaceStore((s) => s.updateState);
-  const downloadAndStageUpdate = useWorkspaceStore((s) => s.downloadAndStageUpdate);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const downloadAndInstallUpdate = useWorkspaceStore((s) => s.downloadAndInstallUpdate);
   const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
   const tasks = useWorkspaceStore((s) => s.tasks);
@@ -384,18 +385,23 @@ export function StatusBar() {
         ) : updateState.status === 'available' && updateState.latestVersion ? (
           <button
             type="button"
-            onClick={() => void downloadAndStageUpdate()}
+            onClick={() => void downloadAndInstallUpdate()}
             title={`Download and install Axonweft v${updateState.latestVersion}`}
             className="flex items-center gap-1 font-mono text-[11px] text-[var(--accent)] hover:underline"
           >
             <Download size={10} strokeWidth={1.75} />
             <span>Update v{updateState.latestVersion}</span>
           </button>
+        ) : updateState.status === 'checking' ? (
+          <span className="flex items-center gap-1 font-mono text-[11px] text-[var(--muted-foreground)]">
+            <Loader2 size={10} strokeWidth={2} className="animate-spin" />
+            <span>Checking...</span>
+          </span>
         ) : (
           <button
             type="button"
-            onClick={() => openSettings('extensions')}
-            title="Axonweft Version & Auto-Update Settings"
+            onClick={() => void checkForUpdates({ silent: false })}
+            title="Click to check for Axonweft updates"
             className="font-mono text-[11px] hover:text-[var(--foreground)] transition-colors"
           >
             v{appVersion}

@@ -12,12 +12,14 @@ use crate::error::{AxonError, AxonResult};
 use crate::process::run_probe_command;
 use crate::security::{app_config_dir, canonicalize_inside_root, canonicalize_root};
 use crate::types::{
-    ChatMessage, ChatSession, FlowGraph, GlobalConfig, ProjectConfig, RunRecord, SnapshotMeta,
-    TurnRevertResult, CURRENT_SCHEMA_VERSION,
+    ChatMessage, ChatSession, CompiledSpec, FlowGraph, GlobalConfig, ProjectConfig, RunRecord,
+    SnapshotMeta, TurnRevertResult, WorkflowCanvas, CURRENT_SCHEMA_VERSION,
 };
 
 const AXONWEFT_DIR: &str = ".axonweft";
 const GRAPH_FILE: &str = "graph.json";
+const WORKFLOWS_DIR: &str = "workflows";
+const WORKFLOWS_INDEX_FILE: &str = "index.json";
 const PROJECT_FILE: &str = "project.json";
 const CHAT_FILE: &str = "chat.jsonl";
 const SESSIONS_FILE: &str = "sessions.json";
@@ -146,12 +148,182 @@ pub fn load_graph(root: &Path) -> AxonResult<FlowGraph> {
     };
     let _ = migrate_json_if_needed(&dir, GRAPH_FILE, &mut value);
     match serde_json::from_value::<FlowGraph>(value) {
-        Ok(graph) => Ok(graph),
+        Ok(mut graph) => {
+            migrate_legacy_graph_providers(&mut graph);
+            Ok(graph)
+        }
         Err(_) => {
             quarantine_corrupt_file(&dir, GRAPH_FILE, &raw);
             Ok(FlowGraph::default())
         }
     }
+}
+
+fn migrate_legacy_graph_providers(graph: &mut FlowGraph) {
+    for node in &mut graph.nodes {
+        if node.provider.as_deref() == Some("gemini") {
+            node.provider = Some("antigravity".to_string());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkflowsIndex {
+    active_workflow_id: String,
+    order: Vec<String>,
+}
+
+fn sanitize_workflow_id(id: &str) -> String {
+    let cleaned: String = id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if cleaned.is_empty() {
+        format!("wf-{}", &Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        cleaned
+    }
+}
+
+/*
+    Load all named Canvas workflows from .axonweft/workflows/, seamlessly
+    migrating legacy .axonweft/graph.json as "Main Workflow" on first load.
+*/
+pub fn load_workflows(root: &Path) -> AxonResult<(Vec<WorkflowCanvas>, String)> {
+    let canonical = canonicalize_root(root)?;
+    let wf_dir = axonweft_dir(&canonical).join(WORKFLOWS_DIR);
+    let index_path = wf_dir.join(WORKFLOWS_INDEX_FILE);
+
+    if index_path.is_file() {
+        if let Ok(raw_idx) = fs::read_to_string(&index_path) {
+            if let Ok(idx) = serde_json::from_str::<WorkflowsIndex>(&raw_idx) {
+                let mut workflows = Vec::new();
+                for id in &idx.order {
+                    let clean_id = sanitize_workflow_id(id);
+                    let wf_path = wf_dir.join(format!("{clean_id}.json"));
+                    if let Ok(raw_wf) = fs::read_to_string(&wf_path) {
+                        if let Ok(mut wf) = serde_json::from_str::<WorkflowCanvas>(&raw_wf) {
+                            migrate_legacy_graph_providers(&mut wf.graph);
+                            workflows.push(wf);
+                        }
+                    }
+                }
+                if !workflows.is_empty() {
+                    let active_id = if workflows.iter().any(|w| w.id == idx.active_workflow_id) {
+                        idx.active_workflow_id
+                    } else {
+                        workflows[0].id.clone()
+                    };
+                    return Ok((workflows, active_id));
+                }
+            }
+        }
+    }
+
+    let legacy_graph = load_graph(&canonical)?;
+    let now = Utc::now().to_rfc3339();
+    let main_wf = WorkflowCanvas {
+        id: "wf-main".to_string(),
+        name: "Main Workflow".to_string(),
+        description: String::new(),
+        created_at: now.clone(),
+        updated_at: now,
+        graph: legacy_graph,
+    };
+    let workflows = vec![main_wf];
+    let _ = save_workflows(&canonical, &workflows, "wf-main");
+    Ok((workflows, "wf-main".to_string()))
+}
+
+/*
+    Atomically persist all named Canvas workflows under .axonweft/workflows/ and
+    sync the active workflow's graph and compiled specification to graph.json and
+    spec.md for backward compatibility.
+*/
+pub fn save_workflows(
+    root: &Path,
+    workflows: &[WorkflowCanvas],
+    active_id: &str,
+) -> AxonResult<CompiledSpec> {
+    let canonical = canonicalize_root(root)?;
+    let dir = ensure_axonweft_dir(&canonical)?;
+    let wf_dir = dir.join(WORKFLOWS_DIR);
+    fs::create_dir_all(&wf_dir)?;
+
+    let effective_workflows: Vec<WorkflowCanvas> = if workflows.is_empty() {
+        let now = Utc::now().to_rfc3339();
+        vec![WorkflowCanvas {
+            id: "wf-main".to_string(),
+            name: "Main Workflow".to_string(),
+            description: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
+            graph: FlowGraph::default(),
+        }]
+    } else {
+        workflows
+            .iter()
+            .map(|wf| {
+                let mut cloned = wf.clone();
+                cloned.id = sanitize_workflow_id(&wf.id);
+                migrate_legacy_graph_providers(&mut cloned.graph);
+                cloned
+            })
+            .collect()
+    };
+
+    let resolved_active_id = if effective_workflows.iter().any(|w| w.id == active_id) {
+        active_id.to_string()
+    } else {
+        effective_workflows[0].id.clone()
+    };
+
+    let mut keep_files: HashSet<String> = HashSet::new();
+    keep_files.insert(WORKFLOWS_INDEX_FILE.to_string());
+    let mut order = Vec::with_capacity(effective_workflows.len());
+
+    for wf in &effective_workflows {
+        let fname = format!("{}.json", wf.id);
+        keep_files.insert(fname.clone());
+        order.push(wf.id.clone());
+        let bytes = serde_json::to_vec_pretty(wf)?;
+        atomic_write_bytes(&wf_dir.join(&fname), &bytes)?;
+    }
+
+    let index = WorkflowsIndex {
+        active_workflow_id: resolved_active_id.clone(),
+        order,
+    };
+    let index_bytes = serde_json::to_vec_pretty(&index)?;
+    atomic_write_bytes(&wf_dir.join(WORKFLOWS_INDEX_FILE), &index_bytes)?;
+
+    if let Ok(entries) = fs::read_dir(&wf_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.ends_with(".json") && !keep_files.contains(name) {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            }
+        }
+    }
+
+    let active_graph = effective_workflows
+        .iter()
+        .find(|w| w.id == resolved_active_id)
+        .map(|w| &w.graph)
+        .unwrap_or(&effective_workflows[0].graph);
+
+    save_graph(&canonical, active_graph)?;
+    let folder_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace");
+    Ok(compile_graph(folder_name, active_graph))
 }
 
 pub fn save_graph(root: &Path, graph: &FlowGraph) -> AxonResult<()> {
@@ -182,7 +354,13 @@ pub fn load_project_config(root: &Path) -> AxonResult<ProjectConfig> {
     };
     let _ = migrate_json_if_needed(&dir, PROJECT_FILE, &mut value);
     match serde_json::from_value::<ProjectConfig>(value) {
-        Ok(config) => Ok(config),
+        Ok(mut config) => {
+            if config.default_provider == "gemini" {
+                config.default_provider = "antigravity".to_string();
+                let _ = save_project_config(root, &config);
+            }
+            Ok(config)
+        }
         Err(_) => {
             quarantine_corrupt_file(&dir, PROJECT_FILE, &raw);
             Ok(ProjectConfig::default())
@@ -292,6 +470,8 @@ fn default_chat_session(
         tagged_skills: Vec::new(),
         tagged_files: Vec::new(),
         tagged_node_ids: Vec::new(),
+        tagged_workflows: Vec::new(),
+        pinned_agents: Vec::new(),
         context_used: 0,
         context_size: 0,
         session_input_tokens: 0,
@@ -502,6 +682,10 @@ struct TurnCheckpointManifest {
     id: String,
     timestamp: String,
     graph: FlowGraph,
+    #[serde(default)]
+    workflows: Vec<WorkflowCanvas>,
+    #[serde(default)]
+    active_workflow_id: String,
     files: BTreeMap<String, String>,
     #[serde(default)]
     large_files: Vec<String>,
@@ -604,6 +788,7 @@ pub fn create_turn_checkpoint(root: &Path, graph: &FlowGraph) -> AxonResult<Stri
         files.insert(rel, hash);
     }
 
+    let (workflows, active_workflow_id) = load_workflows(&canonical).unwrap_or_default();
     let short_id = Uuid::new_v4().simple().to_string();
     let id = format!(
         "turncp-{}-{}",
@@ -614,6 +799,8 @@ pub fn create_turn_checkpoint(root: &Path, graph: &FlowGraph) -> AxonResult<Stri
         id: id.clone(),
         timestamp: Utc::now().to_rfc3339(),
         graph: graph.clone(),
+        workflows,
+        active_workflow_id,
         files,
         large_files,
     };
@@ -740,12 +927,24 @@ pub fn restore_turn_checkpoint(root: &Path, checkpoint_id: &str) -> AxonResult<T
         }
     }
 
-    save_graph(&canonical, &manifest.graph)?;
-    let folder_name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("workspace");
-    let spec = compile_graph(folder_name, &manifest.graph);
+    let (restored_workflows, restored_active_id, spec) = if !manifest.workflows.is_empty() {
+        let active_id = if manifest.active_workflow_id.is_empty() {
+            manifest.workflows[0].id.clone()
+        } else {
+            manifest.active_workflow_id.clone()
+        };
+        let compiled = save_workflows(&canonical, &manifest.workflows, &active_id)?;
+        (manifest.workflows, active_id, compiled)
+    } else {
+        save_graph(&canonical, &manifest.graph)?;
+        let folder_name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace");
+        let compiled = compile_graph(folder_name, &manifest.graph);
+        let (wfs, aid) = load_workflows(&canonical).unwrap_or_default();
+        (wfs, aid, compiled)
+    };
 
     let summary = match (restored_files, deleted_files) {
         (0, 0) => "Reverted turn (no workspace files were modified)".to_string(),
@@ -767,6 +966,8 @@ pub fn restore_turn_checkpoint(root: &Path, checkpoint_id: &str) -> AxonResult<T
     Ok(TurnRevertResult {
         checkpoint_id: clean_id.to_string(),
         graph: manifest.graph,
+        workflows: restored_workflows,
+        active_workflow_id: restored_active_id,
         spec,
         restored_files,
         deleted_files,
@@ -1115,5 +1316,41 @@ mod tests {
         );
         assert!(!root.join("src/generated/extra.ts").exists());
         assert!(!root.join("src/generated").exists());
+    }
+
+    #[test]
+    fn migrates_legacy_graph_to_multi_workflows_and_migrates_gemini_provider() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+
+        let mut legacy_cfg = ProjectConfig::default();
+        legacy_cfg.default_provider = "gemini".to_string();
+        save_project_config(root, &legacy_cfg).expect("save cfg");
+        let migrated_cfg = load_project_config(root).expect("load cfg");
+        assert_eq!(migrated_cfg.default_provider, "antigravity");
+
+        let mut legacy_graph = FlowGraph::starter_template();
+        legacy_graph.nodes[0].provider = Some("gemini".to_string());
+        save_graph(root, &legacy_graph).expect("save graph");
+
+        let (mut workflows, active_id) = load_workflows(root).expect("load workflows");
+        assert_eq!(workflows.len(), 1);
+        assert_eq!(active_id, "wf-main");
+        assert_eq!(workflows[0].graph.nodes[0].provider.as_deref(), Some("antigravity"));
+
+        workflows.push(WorkflowCanvas {
+            id: "wf-deploy".to_string(),
+            name: "Deploy Pipeline".to_string(),
+            description: "Release flow".to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            graph: FlowGraph::default(),
+        });
+        save_workflows(root, &workflows, "wf-deploy").expect("save workflows");
+
+        let (reloaded, reloaded_active) = load_workflows(root).expect("reload");
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded_active, "wf-deploy");
+        assert_eq!(reloaded[1].name, "Deploy Pipeline");
     }
 }

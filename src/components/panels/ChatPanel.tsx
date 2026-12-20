@@ -6,20 +6,29 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Bold,
+  Bot,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
-  Compass,
+  Code2,
   Copy,
   Cpu,
   Download,
+  Eye,
   FileCode2,
   FilePenLine,
   Gauge,
   Globe,
+  Heading2,
   Image as ImageIcon,
+  Italic,
+  Link2,
+  List,
   Loader2,
   Maximize2,
   Minimize2,
@@ -53,12 +62,14 @@ import type {
   DiffPayload,
   QuotaWindow,
   ReasoningEffort,
+  SubagentRunSummary,
   TurnInterruption,
   TurnSegment,
 } from '../../types/domain';
 import { MarkdownView } from '../ui/MarkdownView';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { ProviderIcon } from '../ui/ProviderIcon';
+import { AxonweftStudioGlyph } from '../ui/StudioArtwork';
 
 const EFFORT_ITEMS: { id: ReasoningEffort; hint: string }[] = [
   { id: 'Low', hint: 'Fast' },
@@ -70,7 +81,7 @@ const EFFORT_ITEMS: { id: ReasoningEffort; hint: string }[] = [
 
 const MODE_ITEMS: { id: ApprovalMode; label: string; hint: string }[] = [
   { id: 'default', label: 'Ask', hint: 'Prompt' },
-  { id: 'acceptEdits', label: 'Accept Edits', hint: 'Writes' },
+  { id: 'acceptEdits', label: 'Build', hint: 'Writes' },
   { id: 'plan', label: 'Plan', hint: 'Read-only' },
   { id: 'auto', label: 'Auto', hint: 'Sandbox' },
 ];
@@ -82,6 +93,9 @@ interface SlashCommandItem {
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
+  { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+5' },
+  { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+1' },
   { cmd: '/continue', label: 'Continue Paused or Quota-Limited Turn', hint: 'Resume' },
   { cmd: '/undo', label: 'Undo Last Turn (Files + Prompt)', hint: 'Revert' },
   { cmd: '/plan', label: 'Audit & Plan Canvas Flow', hint: 'Read-only' },
@@ -89,8 +103,9 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/compact', label: 'Compact Chat Context & Reset Provider Session', hint: 'Context' },
   { cmd: '/clear', label: 'Clear Active Chat Session Tab', hint: 'Reset' },
   { cmd: '/new', label: 'Open Fresh Chat Session Tab', hint: 'New Tab' },
-  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+9' },
-  { cmd: '/terminal', label: 'Open Integrated Terminal Panel', hint: 'Ctrl+8' },
+  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+Shift+B' },
+  { cmd: '/terminal', label: 'Open Integrated Terminal Panel', hint: 'Ctrl+9' },
+  { cmd: '/check-updates', label: 'Check for Axonweft Updates', hint: 'Updater' },
   { cmd: '/export', label: 'Export Chat Transcript (.md)', hint: 'Markdown' },
 ];
 
@@ -394,6 +409,88 @@ function ToolsSegmentBlock({
   );
 }
 
+function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
+  const [open, setOpen] = useState(agent.status === 'running');
+  const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
+  const running = agent.status === 'running';
+  const failed = agent.status === 'failed';
+  const dur = formatDurationMs(agent.durationMs);
+
+  return (
+    <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] overflow-hidden text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--card)]/50 transition-colors"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {running ? (
+            <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
+          ) : (
+            <Bot
+              size={12}
+              strokeWidth={1.75}
+              className={failed ? 'text-[var(--error)] shrink-0' : 'text-[var(--foreground)] shrink-0'}
+            />
+          )}
+          <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[10px] uppercase text-[var(--muted-foreground)] shrink-0">
+            {agent.role}
+          </span>
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--foreground)] truncate">
+            <ProviderIcon providerId={agent.provider} size={11} />
+            <span className="truncate">
+              {agent.provider} / {agent.model}
+            </span>
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+          {dur && <span className="tabular-nums">{dur}</span>}
+          <span
+            className={
+              running
+                ? 'text-[var(--warning)]'
+                : failed
+                  ? 'text-[var(--error)]'
+                  : 'text-[var(--success)]'
+            }
+          >
+            {agent.status}
+          </span>
+          {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+        </div>
+      </button>
+
+      {open && (
+        <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--border)] space-y-2">
+          <div className="text-[11px] text-[var(--muted-foreground)]">
+            <span className="font-mono text-[var(--foreground)]/80">Task:</span> {agent.task}
+          </div>
+          {agent.summary && (
+            <div className="text-xs text-[var(--foreground)]/90 leading-relaxed">
+              {agent.summary}
+            </div>
+          )}
+          {agent.touchedFiles.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {agent.touchedFiles.map((fp) => (
+                <button
+                  key={fp}
+                  type="button"
+                  onClick={() => void openMediaOrFile(fp, true)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <FileCode2 size={10} strokeWidth={1.75} />
+                  <span className="truncate max-w-[180px]">{fp}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SegmentedTurnView({
   segments,
   isLive = false,
@@ -470,6 +567,9 @@ function SegmentedTurnView({
               elapsedLabel={isLast && isLive ? displayDuration : null}
             />
           );
+        }
+        if (seg.kind === 'subagent') {
+          return <SubagentSegmentCard key={seg.id} agent={seg.agent} />;
         }
         return (
           <MarkdownView
@@ -904,6 +1004,8 @@ export function ChatPanel() {
   const runningChatSessionId = useWorkspaceStore((s) => s.runningChatSessionId);
   const pendingAttachments = useWorkspaceStore((s) => s.pendingAttachments);
   const graph = useWorkspaceStore((s) => s.graph);
+  const workflows = useWorkspaceStore((s) => s.workflows);
+  const projectMemory = useWorkspaceStore((s) => s.projectMemory);
   const files = useWorkspaceStore((s) => s.files);
   const skills = useWorkspaceStore((s) => s.skills);
   const config = useWorkspaceStore((s) => s.config);
@@ -924,13 +1026,16 @@ export function ChatPanel() {
   const editAndResendMessage = useWorkspaceStore((s) => s.editAndResendMessage);
   const revertToBeforeMessage = useWorkspaceStore((s) => s.revertToBeforeMessage);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
-  const selectChatSession = useWorkspaceStore((s) => s.selectChatSession);
-  const closeChatSession = useWorkspaceStore((s) => s.closeChatSession);
-  const renameChatSession = useWorkspaceStore((s) => s.renameChatSession);
   const toggleSessionSkillTag = useWorkspaceStore((s) => s.toggleSessionSkillTag);
   const toggleSessionFileTag = useWorkspaceStore((s) => s.toggleSessionFileTag);
   const toggleSessionNodeTag = useWorkspaceStore((s) => s.toggleSessionNodeTag);
+  const toggleSessionWorkflowTag = useWorkspaceStore((s) => s.toggleSessionWorkflowTag);
+  const toggleSessionPinnedAgent = useWorkspaceStore((s) => s.toggleSessionPinnedAgent);
   const clearSessionTags = useWorkspaceStore((s) => s.clearSessionTags);
+  const launchSubagentDirect = useWorkspaceStore((s) => s.launchSubagentDirect);
+  const addMemoryTask = useWorkspaceStore((s) => s.addMemoryTask);
+  const cycleMemoryTaskStatus = useWorkspaceStore((s) => s.cycleMemoryTaskStatus);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const clearChatSession = useWorkspaceStore((s) => s.clearChatSession);
   const compactChatSession = useWorkspaceStore((s) => s.compactChatSession);
   const exportChatMarkdown = useWorkspaceStore((s) => s.exportChatMarkdown);
@@ -946,22 +1051,22 @@ export function ChatPanel() {
   const openSettings = useWorkspaceStore((s) => s.openSettings);
 
   const openPanel = useLayoutStore((s) => s.openPanel);
-  const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
-  const toggleMaximizePanel = useLayoutStore((s) => s.toggleMaximizePanel);
 
   const [input, setInput] = useState('');
+  const [composerMode, setComposerMode] = useState<'write' | 'preview'>('write');
+  const [tasksExpanded, setTasksExpanded] = useState(false);
+  const [quickTaskDraft, setQuickTaskDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
-  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
-  const [sessionTitleDraft, setSessionTitleDraft] = useState('');
-  const cancelRenameRef = useRef(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usagePos, setUsagePos] = useState<{ top: number; left: number }>({ top: 76, left: 16 });
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [plusMenuView, setPlusMenuView] = useState<'root' | 'skills' | 'files' | 'nodes'>('root');
+  const [plusMenuView, setPlusMenuView] = useState<
+    'root' | 'skills' | 'files' | 'nodes' | 'workflows' | 'agents'
+  >('root');
   const [plusSearch, setPlusSearch] = useState('');
   const [plusPos, setPlusPos] = useState<{ bottom: number; left: number }>({ bottom: 108, left: 16 });
   const [suggestionIdx, setSuggestionIdx] = useState(0);
@@ -982,25 +1087,6 @@ export function ChatPanel() {
   const programmaticScrollRef = useRef(false);
   const programmaticRafRef = useRef<number | null>(null);
 
-  const startRenameSession = (sessId: string, currentTitle: string) => {
-    cancelRenameRef.current = false;
-    setRenamingSessionId(sessId);
-    setSessionTitleDraft(currentTitle);
-  };
-
-  const commitRenameSession = (sessId: string) => {
-    if (cancelRenameRef.current) {
-      cancelRenameRef.current = false;
-      setRenamingSessionId(null);
-      return;
-    }
-    const trimmed = sessionTitleDraft.trim();
-    if (trimmed) {
-      renameChatSession(sessId, trimmed);
-    }
-    setRenamingSessionId(null);
-  };
-
   const activeSession = useMemo(
     () => chatSessions.find((s) => s.id === activeChatSessionId) ?? chatSessions[0],
     [chatSessions, activeChatSessionId]
@@ -1008,7 +1094,24 @@ export function ChatPanel() {
   const taggedSkillIds = activeSession?.taggedSkills ?? [];
   const taggedFilePaths = activeSession?.taggedFiles ?? [];
   const taggedNodeIds = activeSession?.taggedNodeIds ?? [];
-  const totalTags = taggedSkillIds.length + taggedFilePaths.length + taggedNodeIds.length;
+  const taggedWorkflowIds = activeSession?.taggedWorkflows ?? [];
+  const pinnedAgents = activeSession?.pinnedAgents ?? [];
+  const totalTags =
+    taggedSkillIds.length +
+    taggedFilePaths.length +
+    taggedNodeIds.length +
+    taggedWorkflowIds.length +
+    pinnedAgents.length;
+
+  const availableAgentsList = useMemo(() => {
+    const out: { key: string; provider: string; providerName: string; model: string }[] = [];
+    for (const p of getConnectedProviders(providers)) {
+      for (const m of p.models) {
+        out.push({ key: `${p.id}:${m}`, provider: p.id, providerName: p.shortName, model: m });
+      }
+    }
+    return out;
+  }, [providers]);
 
   const workspaceFiles = useMemo(
     () => files.filter((f) => !f.isDir && !f.isAxonweft),
@@ -1039,12 +1142,36 @@ export function ChatPanel() {
     if (inlineMentionMatch === null) return [];
     const q = inlineMentionMatch;
     const out: {
-      kind: 'skill' | 'file' | 'node';
+      kind: 'skill' | 'file' | 'node' | 'workflow' | 'agent';
       id: string;
       label: string;
       hint: string;
       tagged: boolean;
     }[] = [];
+    for (const ag of availableAgentsList) {
+      if (out.length >= 4) break;
+      if (!q || ag.key.toLowerCase().includes(q) || ag.providerName.toLowerCase().includes(q)) {
+        out.push({
+          kind: 'agent',
+          id: ag.key,
+          label: ag.key,
+          hint: 'subagent',
+          tagged: pinnedAgents.includes(ag.key),
+        });
+      }
+    }
+    for (const wf of workflows) {
+      if (out.length >= 8) break;
+      if (!q || wf.name.toLowerCase().includes(q)) {
+        out.push({
+          kind: 'workflow',
+          id: wf.id,
+          label: wf.name,
+          hint: `workflow · ${wf.graph.nodes.length}n`,
+          tagged: taggedWorkflowIds.includes(wf.id),
+        });
+      }
+    }
     for (const sk of skills) {
       if (!q || sk.name.toLowerCase().includes(q) || sk.scope.toLowerCase().includes(q)) {
         out.push({
@@ -1055,10 +1182,10 @@ export function ChatPanel() {
           tagged: taggedSkillIds.includes(sk.id),
         });
       }
-      if (out.length >= 12) break;
+      if (out.length >= 14) break;
     }
     for (const f of workspaceFiles) {
-      if (out.length >= 18) break;
+      if (out.length >= 20) break;
       if (!q || f.path.toLowerCase().includes(q)) {
         out.push({
           kind: 'file',
@@ -1070,7 +1197,7 @@ export function ChatPanel() {
       }
     }
     for (const n of graph?.nodes ?? []) {
-      if (out.length >= 22) break;
+      if (out.length >= 24) break;
       if (!q || n.title.toLowerCase().includes(q) || n.tag.toLowerCase().includes(q)) {
         out.push({
           kind: 'node',
@@ -1082,7 +1209,19 @@ export function ChatPanel() {
       }
     }
     return out.slice(0, 10);
-  }, [inlineMentionMatch, skills, workspaceFiles, graph, taggedSkillIds, taggedFilePaths, taggedNodeIds]);
+  }, [
+    inlineMentionMatch,
+    availableAgentsList,
+    workflows,
+    skills,
+    workspaceFiles,
+    graph,
+    pinnedAgents,
+    taggedWorkflowIds,
+    taggedSkillIds,
+    taggedFilePaths,
+    taggedNodeIds,
+  ]);
 
   useEffect(() => {
     setSuggestionIdx(0);
@@ -1090,8 +1229,20 @@ export function ChatPanel() {
 
   const runSlashCommand = useCallback(
     (cmd: string) => {
+      if (cmd === '/agent') {
+        const first = availableAgentsList[0];
+        setInput(first ? `/agent ${first.key} ` : '/agent claude:model ');
+        composerRef.current?.focus();
+        return;
+      }
       setInput('');
-      if (cmd === '/continue') {
+      if (cmd === '/memory') {
+        openPanel('memory');
+      } else if (cmd === '/canvas') {
+        openPanel('canvas');
+      } else if (cmd === '/check-updates') {
+        void checkForUpdates({ silent: false });
+      } else if (cmd === '/continue') {
         void continueInterruptedChat();
       } else if (cmd === '/undo') {
         const lastUser = [...chat].reverse().find((m) => m.role === 'user');
@@ -1119,7 +1270,9 @@ export function ChatPanel() {
       }
     },
     [
+      availableAgentsList,
       chat,
+      checkForUpdates,
       continueInterruptedChat,
       revertToBeforeMessage,
       runFlow,
@@ -1131,11 +1284,51 @@ export function ChatPanel() {
     ]
   );
 
-  const applyInlineTag = (item: { kind: 'skill' | 'file' | 'node'; id: string }) => {
+  const applyInlineTag = (item: {
+    kind: 'skill' | 'file' | 'node' | 'workflow' | 'agent';
+    id: string;
+  }) => {
     if (item.kind === 'skill') toggleSessionSkillTag(item.id);
     else if (item.kind === 'file') toggleSessionFileTag(item.id);
+    else if (item.kind === 'workflow') toggleSessionWorkflowTag(item.id);
+    else if (item.kind === 'agent') toggleSessionPinnedAgent(item.id);
     else toggleSessionNodeTag(item.id);
     setInput((prev) => prev.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : '')));
+  };
+
+  /*
+      Wrap or insert Markdown syntax around the current selection in the chat
+      composer while preserving cursor focus for seamless .md authoring.
+  */
+  const applyMarkdownFormat = (
+    prefix: string,
+    suffix = '',
+    placeholder = 'text'
+  ) => {
+    const el = composerRef.current;
+    if (!el) {
+      setInput((prev) => `${prev}${prefix}${placeholder}${suffix}`);
+      return;
+    }
+    const start = el.selectionStart ?? input.length;
+    const end = el.selectionEnd ?? input.length;
+    const selected = input.slice(start, end) || placeholder;
+    const next = `${input.slice(0, start)}${prefix}${selected}${suffix}${input.slice(end)}`;
+    setComposerMode('write');
+    setInput(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const selStart = start + prefix.length;
+      const selEnd = selStart + selected.length;
+      el.setSelectionRange(selStart, selEnd);
+    });
+  };
+
+  const cycleApprovalMode = () => {
+    const order: ApprovalMode[] = ['default', 'acceptEdits', 'plan', 'auto'];
+    const curIdx = order.indexOf(config?.approvalMode ?? 'default');
+    const nextMode = order[(curIdx + 1) % order.length];
+    void setApprovalMode(nextMode);
   };
 
   const scrollToBottom = useCallback((smooth = false) => {
@@ -1368,6 +1561,21 @@ export function ChatPanel() {
     ev.preventDefault();
     const trimmed = input.trim();
     if ((!trimmed && pendingAttachments.length === 0) || isRunning) return;
+    const agentMatch = trimmed.match(
+      /^\/agent\s+([^\s:]+)(?::([^\s]+))?(?:\s+--role\s+(explore|plan|code|review))?\s+([\s\S]+)$/i
+    );
+    if (agentMatch) {
+      const [, prov, mdl, roleFlag, taskBody] = agentMatch;
+      const targetProv = providers.find((p) => p.id.toLowerCase() === prov.toLowerCase());
+      const resolvedProv = targetProv?.id ?? prov;
+      const resolvedModel = mdl || targetProv?.models[0] || '';
+      setInput('');
+      setComposerMode('write');
+      stickToBottomRef.current = true;
+      setIsNearBottom(true);
+      void launchSubagentDirect(resolvedProv, resolvedModel, roleFlag || 'code', taskBody);
+      return;
+    }
     const exactSlash = SLASH_COMMANDS.find((item) => item.cmd === trimmed.toLowerCase());
     if (exactSlash && pendingAttachments.length === 0) {
       runSlashCommand(exactSlash.cmd);
@@ -1375,6 +1583,7 @@ export function ChatPanel() {
     }
     const prompt = input;
     setInput('');
+    setComposerMode('write');
     stickToBottomRef.current = true;
     setIsNearBottom(true);
     void sendChat(prompt);
@@ -1485,112 +1694,28 @@ export function ChatPanel() {
   const filteredNodes = (graph?.nodes ?? []).filter(
     (n) => !tagQ || n.title.toLowerCase().includes(tagQ) || n.tag.toLowerCase().includes(tagQ)
   );
+  const filteredWorkflows = workflows.filter(
+    (w) => !tagQ || w.name.toLowerCase().includes(tagQ)
+  );
+  const filteredAgents = availableAgentsList.filter(
+    (a) =>
+      !tagQ ||
+      a.key.toLowerCase().includes(tagQ) ||
+      a.providerName.toLowerCase().includes(tagQ)
+  );
 
   const showSearchResults = tagQ.length > 0;
   const showSkillsList = showSearchResults || plusMenuView === 'skills';
   const showFilesList = showSearchResults || plusMenuView === 'files';
   const showNodesList = showSearchResults || plusMenuView === 'nodes';
+  const showWorkflowsList = showSearchResults || plusMenuView === 'workflows';
+  const showAgentsList = showSearchResults || plusMenuView === 'agents';
+  const memoryTasks = projectMemory?.tasks ?? [];
+  const openMemoryTasks = memoryTasks.filter((t) => t.status !== 'done').length;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-1.5 border-b border-[var(--border)] bg-[var(--background)]/65 flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
-        {chatSessions.map((sess) => {
-          const active = sess.id === activeChatSessionId;
-          const tabRunning = isRunning && runningChatSessionId === sess.id;
-          const isRenaming = renamingSessionId === sess.id;
-          const tabTags =
-            sess.taggedSkills.length + sess.taggedFiles.length + sess.taggedNodeIds.length;
-          return (
-            <div
-              key={sess.id}
-              onClick={() => selectChatSession(sess.id)}
-              onDoubleClick={() => startRenameSession(sess.id, sess.title)}
-              onContextMenu={(ev) => {
-                ev.preventDefault();
-                startRenameSession(sess.id, sess.title);
-              }}
-              title="Click to switch, double-click or right-click to rename"
-              className={`group h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
-                isRenaming ? 'max-w-[220px]' : 'max-w-[200px]'
-              } ${
-                active
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)]'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/50'
-              }`}
-            >
-              {tabRunning && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] animate-pulse shrink-0" />
-              )}
-              {isRenaming ? (
-                <input
-                  autoFocus
-                  type="text"
-                  maxLength={80}
-                  value={sessionTitleDraft}
-                  onFocus={(ev) => ev.currentTarget.select()}
-                  onClick={(ev) => ev.stopPropagation()}
-                  onDoubleClick={(ev) => ev.stopPropagation()}
-                  onChange={(ev) => setSessionTitleDraft(ev.target.value)}
-                  onBlur={() => commitRenameSession(sess.id)}
-                  onKeyDown={(ev) => {
-                    ev.stopPropagation();
-                    if (ev.key === 'Enter') {
-                      commitRenameSession(sess.id);
-                    } else if (ev.key === 'Escape') {
-                      cancelRenameRef.current = true;
-                      setRenamingSessionId(null);
-                    }
-                  }}
-                  className="w-36 h-5 px-1.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)] focus:outline-none"
-                />
-              ) : (
-                <span className="truncate">{sess.title}</span>
-              )}
-              {tabTags > 0 && !isRenaming && (
-                <span className="px-1 rounded bg-[var(--background)] text-[10px] font-mono text-[var(--muted-foreground)] shrink-0">
-                  @{tabTags}
-                </span>
-              )}
-              {!isRenaming && (
-                <button
-                  type="button"
-                  title="Rename chat session tab"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    startRenameSession(sess.id, sess.title);
-                  }}
-                  className={`h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] transition-opacity shrink-0 ${
-                    active ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
-                  }`}
-                >
-                  <Pencil size={9} strokeWidth={1.75} />
-                </button>
-              )}
-              <button
-                type="button"
-                title="Close chat session tab"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  closeChatSession(sess.id);
-                }}
-                className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] opacity-60 group-hover:opacity-100 shrink-0"
-              >
-                <X size={10} strokeWidth={1.75} />
-              </button>
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          title="New Chat Session Tab"
-          onClick={() => createChatSession()}
-          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
-        >
-          <Plus size={12} strokeWidth={2} />
-        </button>
-      </div>
-
-      <div className="h-8 px-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-8 px-2.5 border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 shrink-0">
         <button
           ref={usageBtnRef}
           type="button"
@@ -1682,26 +1807,6 @@ export function ChatPanel() {
           >
             <Download size={11} strokeWidth={1.75} />
           </button>
-          <button
-            type="button"
-            title={
-              maximizedPanel === 'chat'
-                ? 'Restore Workspace Layout'
-                : 'Expand Chat Full-Width'
-            }
-            onClick={() => toggleMaximizePanel('chat')}
-            className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
-              maximizedPanel === 'chat'
-                ? 'bg-[var(--card)] text-[var(--foreground)]'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
-            }`}
-          >
-            {maximizedPanel === 'chat' ? (
-              <Minimize2 size={11} strokeWidth={1.75} />
-            ) : (
-              <Maximize2 size={11} strokeWidth={1.75} />
-            )}
-          </button>
         </div>
       </div>
 
@@ -1733,117 +1838,44 @@ export function ChatPanel() {
         >
           <div className="w-full max-w-[820px] mx-auto px-3.5 sm:px-6 py-4 space-y-5">
             {chat.length === 0 && !showStreamingHere && (
-              <div className="pt-4 sm:pt-8 space-y-5">
-                <div className="rounded-xl bg-[var(--background)]/75 border border-[var(--card-border)] surface-card-shadow p-4 space-y-2">
+              <div className="pt-6 sm:pt-10 space-y-4">
+                <div className="rounded-xl bg-[var(--card)]/75 border border-[var(--card-border)] surface-card-shadow p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ProviderIcon providerId={activeProviderId} size={14} />
-                      <span className="text-xs font-semibold text-[var(--foreground)] truncate">
-                        {activeSession?.title ?? 'Folder Agent Chat'}
+                    <div className="flex items-center gap-2.5 min-w-0 text-[var(--foreground)]">
+                      <AxonweftStudioGlyph size={20} />
+                      <span className="text-xs font-semibold truncate">
+                        {activeSession?.title ?? 'New Session'}
                       </span>
                     </div>
-                    {activeSession && (
-                      <button
-                        type="button"
-                        title="Rename this chat session tab"
-                        onClick={() => startRenameSession(activeSession.id, activeSession.title)}
-                        className="h-6 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 shrink-0"
-                      >
-                        <Pencil size={10} strokeWidth={1.75} />
-                        <span>Rename</span>
-                      </button>
-                    )}
+                    <span className="h-6 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--muted-foreground)] shrink-0 max-w-[200px]">
+                      <ProviderIcon providerId={activeProviderId} size={11} />
+                      <span className="truncate">{activeModel || 'Connect CLI'}</span>
+                    </span>
                   </div>
                   <p className="text-xs text-[var(--muted-foreground)] leading-relaxed m-0">
-                    Ask <span className="font-mono text-[var(--foreground)]">{activeModel}</span> to
-                    plan architecture, edit files, inspect pages, or build Canvas flows. Type{' '}
-                    <span className="font-mono text-[var(--foreground)]">/</span> for quick commands
-                    or <span className="font-mono text-[var(--foreground)]">@</span> to pin skills,
-                    files, and nodes for the entire session.
+                    Shared project memory stays synced across every connected CLI and canvas. Type{' '}
+                    <span className="font-mono text-[var(--foreground)]">/</span> for commands,{' '}
+                    <span className="font-mono text-[var(--foreground)]">@</span> to pin files,
+                    skills, workflows, or subagents, and{' '}
+                    <span className="font-mono text-[var(--foreground)]">Shift+Tab</span> to switch
+                    mode.
                   </p>
                 </div>
 
                 <div className="space-y-1.5">
-                  {[
-                    {
-                      icon: Compass,
-                      label: 'Plan & Audit Canvas Flow',
-                      keys: ['PLAN'],
-                      run: () => {
-                        if ((graph?.nodes.length ?? 0) > 0) void runFlow(true);
-                        else openPanel('canvas');
-                      },
-                    },
-                    {
-                      icon: Globe,
-                      label: 'Open Built-in Browser',
-                      keys: ['CTRL', '9'],
-                      run: () => openPanel('browser'),
-                    },
-                    {
-                      icon: Terminal,
-                      label: 'Open Terminal',
-                      keys: ['CTRL', '8'],
-                      run: () => openPanel('terminal'),
-                    },
-                    {
-                      icon: Search,
-                      label: 'Search Workspace Files',
-                      keys: ['CTRL', 'SHIFT', 'F'],
-                      run: () => {
-                        openPanel('files');
-                        window.setTimeout(() => {
-                          window.dispatchEvent(new CustomEvent('axonweft-focus-file-search'));
-                        }, 40);
-                      },
-                    },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.label}
-                        type="button"
-                        onClick={item.run}
-                        className="w-full h-9 px-3 rounded-xl bg-[var(--card)]/70 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:bg-[var(--card)] surface-card-shadow flex items-center justify-between gap-3 text-xs text-[var(--foreground)] transition-all btn-tactile"
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Icon size={13} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                          <span className="truncate font-medium">{item.label}</span>
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {item.keys.map((k) => (
-                            <kbd
-                              key={k}
-                              className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--card-border)] font-mono text-[10px] text-[var(--muted-foreground)]"
-                            >
-                              {k}
-                            </kbd>
-                          ))}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--muted-foreground)] px-0.5">
-                    Quick Prompts
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {STARTER_PROMPTS.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => {
-                          setInput(prompt);
-                          composerRef.current?.focus();
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-left text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => {
+                        setInput(prompt);
+                        composerRef.current?.focus();
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--card)]/65 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:bg-[var(--card)] surface-card-shadow text-left text-xs text-[var(--foreground)] transition-all btn-tactile"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -1893,13 +1925,15 @@ export function ChatPanel() {
                           </div>
                         ) : (
                           <>
-                            <div className="text-xs leading-relaxed text-[var(--foreground)]">
+                            <div className="text-xs leading-relaxed text-[var(--foreground)] space-y-1.5">
                               {msg.scopeNodeTitle && (
-                                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--card-border)] text-[var(--muted-foreground)] mr-1.5">
-                                  {msg.scopeNodeTitle}
-                                </span>
+                                <div>
+                                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--card-border)] text-[var(--muted-foreground)]">
+                                    {msg.scopeNodeTitle}
+                                  </span>
+                                </div>
                               )}
-                              <span className="whitespace-pre-wrap break-words">{msg.text}</span>
+                              <MarkdownView content={msg.text} />
                             </div>
 
                             {msg.attachments && msg.attachments.length > 0 && (
@@ -2287,6 +2321,49 @@ export function ChatPanel() {
                   </span>
                 );
               })}
+              {taggedWorkflowIds.map((wid) => {
+                const wf = workflows.find((w) => w.id === wid);
+                if (!wf) return null;
+                return (
+                  <span
+                    key={`wf-${wid}`}
+                    title="Pinned workflow canvas active for every turn in this session"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)]"
+                  >
+                    <Network size={10} strokeWidth={1.75} className="text-sky-400 shrink-0" />
+                    <span className="truncate max-w-[150px] font-mono">{wf.name}</span>
+                    <button
+                      type="button"
+                      title="Untag workflow from session"
+                      onClick={() => toggleSessionWorkflowTag(wid)}
+                      className="h-4 w-4 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center"
+                    >
+                      <X size={10} strokeWidth={1.75} />
+                    </button>
+                  </span>
+                );
+              })}
+              {pinnedAgents.map((agentKey) => {
+                const [prov] = agentKey.split(':');
+                return (
+                  <span
+                    key={`agent-${agentKey}`}
+                    title="Pinned cross-CLI subagent collaborator available to lead model"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)]"
+                  >
+                    <ProviderIcon providerId={prov} size={10} />
+                    <span className="truncate max-w-[165px] font-mono">{agentKey}</span>
+                    <button
+                      type="button"
+                      title="Unpin subagent"
+                      onClick={() => toggleSessionPinnedAgent(agentKey)}
+                      className="h-4 w-4 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center"
+                    >
+                      <X size={10} strokeWidth={1.75} />
+                    </button>
+                  </span>
+                );
+              })}
               {totalTags > 1 && (
                 <button
                   type="button"
@@ -2311,59 +2388,246 @@ export function ChatPanel() {
             </div>
           )}
 
+          {memoryTasks.length > 0 && (
+            <div className="rounded-xl bg-[var(--background)] border border-[var(--border)] overflow-hidden text-xs">
+              <div className="h-7 px-2.5 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTasksExpanded((o) => !o)}
+                  className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--foreground)] hover:opacity-85 min-w-0"
+                >
+                  {tasksExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  <Brain size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
+                  <span className="truncate">
+                    Project Tasks ({memoryTasks.length - openMemoryTasks}/{memoryTasks.length} done)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPanel('memory')}
+                  className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                >
+                  Memory
+                </button>
+              </div>
+              {tasksExpanded && (
+                <div className="px-2.5 pb-2 pt-1 border-t border-[var(--border)] space-y-1 max-h-36 overflow-y-auto hairline-scroll">
+                  {memoryTasks.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => void cycleMemoryTaskStatus(t.id)}
+                      className="w-full flex items-center gap-1.5 text-left py-0.5 hover:text-[var(--foreground)] transition-colors"
+                    >
+                      {t.status === 'done' ? (
+                        <CheckCircle2 size={11} className="text-[var(--success)] shrink-0" />
+                      ) : t.status === 'in_progress' ? (
+                        <Clock size={11} className="text-[var(--warning)] shrink-0" />
+                      ) : (
+                        <Circle size={11} className="text-[var(--muted-foreground)] shrink-0" />
+                      )}
+                      <span
+                        className={`text-[11px] truncate ${
+                          t.status === 'done'
+                            ? 'line-through text-[var(--muted-foreground)]'
+                            : 'text-[var(--foreground)]'
+                        }`}
+                      >
+                        {t.title}
+                      </span>
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1 pt-1">
+                    <input
+                      type="text"
+                      value={quickTaskDraft}
+                      onChange={(ev) => setQuickTaskDraft(ev.target.value)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' && quickTaskDraft.trim()) {
+                          ev.preventDefault();
+                          const nextTitle = quickTaskDraft.trim();
+                          setQuickTaskDraft('');
+                          void addMemoryTask(nextTitle);
+                        }
+                      }}
+                      placeholder="Add shared task..."
+                      className="flex-1 h-6 px-2 rounded bg-[var(--sidebar)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <form
             onSubmit={handleSubmit}
             className="rounded-2xl bg-[var(--card)] border border-[var(--card-border)] focus-within:border-[var(--accent)]/65 surface-elevated transition-colors overflow-hidden"
           >
-            <div className="px-3.5 pt-3 pb-2">
-              <textarea
-                ref={composerRef}
-                rows={2}
-                value={input}
-                onPaste={handlePaste}
-                onChange={(ev) => setInput(ev.target.value)}
-                onKeyDown={(ev) => {
-                  const activeListLen =
-                    slashSuggestions.length > 0
-                      ? slashSuggestions.length
-                      : inlineSuggestions.length;
-                  if (activeListLen > 0) {
-                    if (ev.key === 'ArrowDown') {
+            <div className="px-3 pt-1.5 pb-1 border-b border-[var(--border)]/70 flex items-center justify-between gap-2 chrome-bar">
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="Bold (**text**) - Ctrl+B"
+                  onClick={() => applyMarkdownFormat('**', '**', 'bold')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <Bold size={11} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  title="Italic (*text*) - Ctrl+I"
+                  onClick={() => applyMarkdownFormat('*', '*', 'italic')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <Italic size={11} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  title="Inline Code (`code`) - Ctrl+E"
+                  onClick={() => applyMarkdownFormat('`', '`', 'code')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <Code2 size={11} strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  title="Heading (## Title)"
+                  onClick={() => applyMarkdownFormat('## ', '', 'Heading')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <Heading2 size={11} strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  title="Bullet List (- item)"
+                  onClick={() => applyMarkdownFormat('- ', '', 'item')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <List size={11} strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  title="Markdown Link ([label](url))"
+                  onClick={() => applyMarkdownFormat('[', '](https://)', 'label')}
+                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                >
+                  <Link2 size={11} strokeWidth={1.75} />
+                </button>
+              </div>
+              <div className="flex items-center gap-0.5 rounded-md bg-[var(--background)] border border-[var(--border)] surface-well p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setComposerMode('write')}
+                  className={`px-1.5 py-0.5 rounded transition-all ${
+                    composerMode === 'write'
+                      ? 'tab-elevated text-[var(--foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
+                  }`}
+                >
+                  Write .md
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComposerMode('preview')}
+                  className={`px-1.5 py-0.5 rounded inline-flex items-center gap-1 transition-all ${
+                    composerMode === 'preview'
+                      ? 'tab-elevated text-[var(--foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
+                  }`}
+                >
+                  <Eye size={10} strokeWidth={1.75} />
+                  <span>Preview</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mx-2 mt-2 mb-1.5 px-2.5 py-2 rounded-xl bg-[var(--background)]/85 border border-[var(--border)] surface-well">
+              {composerMode === 'preview' ? (
+                <div className="min-h-[48px] max-h-44 overflow-y-auto hairline-scroll text-xs">
+                  {input.trim() ? (
+                    <MarkdownView content={input} />
+                  ) : (
+                    <span className="text-[var(--muted-foreground)]">
+                      Nothing to preview yet. Switch to Write .md to type Markdown.
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <textarea
+                  ref={composerRef}
+                  rows={2}
+                  value={input}
+                  onPaste={handlePaste}
+                  onChange={(ev) => setInput(ev.target.value)}
+                  onKeyDown={(ev) => {
+                    const mod = ev.ctrlKey || ev.metaKey;
+                    if (mod && ev.key.toLowerCase() === 'b') {
                       ev.preventDefault();
-                      setSuggestionIdx((i) => Math.min(activeListLen - 1, i + 1));
+                      applyMarkdownFormat('**', '**', 'bold');
                       return;
                     }
-                    if (ev.key === 'ArrowUp') {
+                    if (mod && ev.key.toLowerCase() === 'i') {
                       ev.preventDefault();
-                      setSuggestionIdx((i) => Math.max(0, i - 1));
+                      applyMarkdownFormat('*', '*', 'italic');
                       return;
                     }
-                    if (ev.key === 'Escape') {
+                    if (mod && ev.key.toLowerCase() === 'e') {
                       ev.preventDefault();
-                      setInput('');
+                      applyMarkdownFormat('`', '`', 'code');
                       return;
                     }
-                  }
-                  if (ev.key === 'Enter' && !ev.shiftKey) {
-                    if (slashSuggestions.length > 0) {
+                    if (mod && ev.shiftKey && ev.key.toLowerCase() === 'c') {
                       ev.preventDefault();
-                      const chosen = slashSuggestions[suggestionIdx] ?? slashSuggestions[0];
-                      runSlashCommand(chosen.cmd);
+                      applyMarkdownFormat('\n```\n', '\n```\n', 'code');
                       return;
                     }
-                    if (inlineSuggestions.length > 0) {
+                    if (ev.key === 'Tab' && (ev.shiftKey || input.length === 0)) {
                       ev.preventDefault();
-                      const chosen = inlineSuggestions[suggestionIdx] ?? inlineSuggestions[0];
-                      applyInlineTag(chosen);
+                      cycleApprovalMode();
                       return;
                     }
-                    ev.preventDefault();
-                    handleSubmit(ev);
-                  }
-                }}
-                placeholder="Ask anything, / for commands, @ for context..."
-                className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none leading-relaxed resize-none overflow-y-auto hairline-scroll"
-              />
+                    const activeListLen =
+                      slashSuggestions.length > 0
+                        ? slashSuggestions.length
+                        : inlineSuggestions.length;
+                    if (activeListLen > 0) {
+                      if (ev.key === 'ArrowDown') {
+                        ev.preventDefault();
+                        setSuggestionIdx((i) => Math.min(activeListLen - 1, i + 1));
+                        return;
+                      }
+                      if (ev.key === 'ArrowUp') {
+                        ev.preventDefault();
+                        setSuggestionIdx((i) => Math.max(0, i - 1));
+                        return;
+                      }
+                      if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        setInput('');
+                        return;
+                      }
+                    }
+                    if (ev.key === 'Enter' && !ev.shiftKey) {
+                      if (slashSuggestions.length > 0) {
+                        ev.preventDefault();
+                        const chosen = slashSuggestions[suggestionIdx] ?? slashSuggestions[0];
+                        runSlashCommand(chosen.cmd);
+                        return;
+                      }
+                      if (inlineSuggestions.length > 0) {
+                        ev.preventDefault();
+                        const chosen = inlineSuggestions[suggestionIdx] ?? inlineSuggestions[0];
+                        applyInlineTag(chosen);
+                        return;
+                      }
+                      ev.preventDefault();
+                      handleSubmit(ev);
+                    }
+                  }}
+                  placeholder="Write in Markdown (.md), / for commands, @ for context, Shift+Tab to cycle mode..."
+                  className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none leading-relaxed resize-none overflow-y-auto hairline-scroll"
+                />
+              )}
             </div>
 
             <div className="px-2.5 pb-2.5 pt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)]/70">
@@ -2438,7 +2702,7 @@ export function ChatPanel() {
                   type="submit"
                   disabled={!input.trim() && pendingAttachments.length === 0}
                   title="Send (Enter)"
-                  className="h-7 w-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 flex items-center justify-center transition-opacity shrink-0 disabled:opacity-35 btn-tactile"
+                  className="h-7 w-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center justify-center transition-all shrink-0 disabled:opacity-35 btn-tactile btn-primary-depth"
                 >
                   <ArrowUp size={14} strokeWidth={2} />
                 </button>
@@ -2746,7 +3010,11 @@ export function ChatPanel() {
                         ? 'Tag Skills for Session'
                         : plusMenuView === 'files'
                           ? 'Tag Workspace Files'
-                          : 'Tag Canvas Nodes'}
+                          : plusMenuView === 'workflows'
+                            ? 'Tag Workflow Canvases'
+                            : plusMenuView === 'agents'
+                              ? 'Pin Cross-CLI Subagents'
+                              : 'Tag Canvas Nodes'}
                     </span>
                   </button>
                 ) : (
@@ -2848,6 +3116,42 @@ export function ChatPanel() {
                     <span>
                       {taggedNodeIds.length > 0 ? `${taggedNodeIds.length} / ` : ''}
                       {graph?.nodes.length ?? 0}
+                    </span>
+                    <ChevronRight size={12} strokeWidth={1.75} />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPlusMenuView('workflows')}
+                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="flex items-center gap-2 text-[var(--foreground)]">
+                    <Network size={13} strokeWidth={1.75} className="text-sky-400 shrink-0" />
+                    <span>Tag Workflow Canvases</span>
+                  </span>
+                  <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--muted-foreground)]">
+                    <span>
+                      {taggedWorkflowIds.length > 0 ? `${taggedWorkflowIds.length} / ` : ''}
+                      {workflows.length}
+                    </span>
+                    <ChevronRight size={12} strokeWidth={1.75} />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPlusMenuView('agents')}
+                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="flex items-center gap-2 text-[var(--foreground)]">
+                    <Bot size={13} strokeWidth={1.75} className="text-violet-400 shrink-0" />
+                    <span>Pin Cross-CLI Subagents</span>
+                  </span>
+                  <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--muted-foreground)]">
+                    <span>
+                      {pinnedAgents.length > 0 ? `${pinnedAgents.length} / ` : ''}
+                      {availableAgentsList.length}
                     </span>
                     <ChevronRight size={12} strokeWidth={1.75} />
                   </span>
@@ -2969,13 +3273,85 @@ export function ChatPanel() {
                   </div>
                 )}
 
+                {showWorkflowsList && filteredWorkflows.length > 0 && (
+                  <div className="space-y-0.5">
+                    <div className="px-2 py-0.5 text-[10px] font-mono uppercase text-[var(--muted-foreground)]">
+                      Workflow Canvases
+                    </div>
+                    {filteredWorkflows.map((wf) => {
+                      const checked = taggedWorkflowIds.includes(wf.id);
+                      return (
+                        <button
+                          key={wf.id}
+                          type="button"
+                          onClick={() => toggleSessionWorkflowTag(wf.id)}
+                          className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
+                            checked
+                              ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
+                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <Network size={11} strokeWidth={1.75} className="text-sky-400 shrink-0" />
+                            <span className="truncate">{wf.name}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                              {wf.graph.nodes.length} nodes
+                            </span>
+                            {checked && <Check size={12} strokeWidth={2} className="text-[var(--success)]" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showAgentsList && filteredAgents.length > 0 && (
+                  <div className="space-y-0.5">
+                    <div className="px-2 py-0.5 text-[10px] font-mono uppercase text-[var(--muted-foreground)]">
+                      Cross-CLI Collaborator Models
+                    </div>
+                    {filteredAgents.map((ag) => {
+                      const checked = pinnedAgents.includes(ag.key);
+                      return (
+                        <button
+                          key={ag.key}
+                          type="button"
+                          onClick={() => toggleSessionPinnedAgent(ag.key)}
+                          className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
+                            checked
+                              ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
+                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <ProviderIcon providerId={ag.provider} size={11} />
+                            <span className="truncate font-mono">{ag.model}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                              {ag.providerName}
+                            </span>
+                            {checked && <Check size={12} strokeWidth={2} className="text-[var(--success)]" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {((showSkillsList && filteredSkills.length === 0 && !showSearchResults) ||
                   (showFilesList && filteredFiles.length === 0 && !showSearchResults) ||
                   (showNodesList && filteredNodes.length === 0 && !showSearchResults) ||
+                  (showWorkflowsList && filteredWorkflows.length === 0 && !showSearchResults) ||
+                  (showAgentsList && filteredAgents.length === 0 && !showSearchResults) ||
                   (showSearchResults &&
                     filteredSkills.length === 0 &&
                     filteredFiles.length === 0 &&
-                    filteredNodes.length === 0)) && (
+                    filteredNodes.length === 0 &&
+                    filteredWorkflows.length === 0 &&
+                    filteredAgents.length === 0)) && (
                   <div className="px-3 py-4 text-center text-[var(--muted-foreground)]">
                     No matching items found.
                   </div>

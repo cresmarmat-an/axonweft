@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Brain,
   Columns2,
   FileCode2,
   FilePenLine,
@@ -14,6 +15,8 @@ import {
   Minimize2,
   Move,
   Network,
+  RefreshCw,
+  Settings,
   SlidersHorizontal,
   Terminal,
   X,
@@ -23,6 +26,7 @@ import {
   PANEL_ORDER,
   useLayoutStore,
 } from '../../store/layoutStore';
+import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { PanelId, ZoneId } from '../../types/domain';
 import { PopoverMenu } from '../ui/PopoverMenu';
 
@@ -35,6 +39,7 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
   chat: MessageSquare,
   files: FolderTree,
   editor: FilePenLine,
+  memory: Brain,
   inspector: SlidersHorizontal,
   spec: FileCode2,
   runs: History,
@@ -42,10 +47,18 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
   browser: Globe,
 };
 
-const PANEL_SUB_BADGE: Partial<Record<PanelId, string>> = {
-  canvas: 'graph.json',
-  chat: 'chat.jsonl',
-};
+const ACTIVITY_RAIL_ITEMS: { id: PanelId; label: string; shortcut: string }[] = [
+  { id: 'chat', label: 'Chats', shortcut: 'Ctrl+2' },
+  { id: 'files', label: 'Files', shortcut: 'Ctrl+3' },
+  { id: 'canvas', label: 'Workflows', shortcut: 'Ctrl+1' },
+  { id: 'editor', label: 'Editor & Preview', shortcut: 'Ctrl+4' },
+  { id: 'memory', label: 'Project Memory', shortcut: 'Ctrl+5' },
+  { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+9' },
+  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+Shift+B' },
+  { id: 'runs', label: 'Runs & Tasks', shortcut: 'Ctrl+8' },
+  { id: 'inspector', label: 'Inspector', shortcut: 'Ctrl+6' },
+  { id: 'spec', label: 'Compiled Spec', shortcut: 'Ctrl+7' },
+];
 
 /*
     Pointer-driven drag-and-drop docking (immune to Tauri/WebView2 native file
@@ -130,22 +143,21 @@ function PanelHeader({
   const [moveOpen, setMoveOpen] = useState(false);
   const moveBtnRef = useRef<HTMLButtonElement>(null);
 
-  const isMultiTabs = !singlePanelId && panelIds.length > 1 && zoneMode === 'tabs';
+  const isMultiTabs = !singlePanelId && panelIds.length > 1 && zoneMode === 'tabs' && maximizedPanel === null;
   const targetId = singlePanelId ?? activeId;
   const SingleIcon = PANEL_ICON_MAP[targetId];
-  const subBadge = PANEL_SUB_BADGE[targetId];
 
   return (
     <div
       onPointerDown={(ev) => {
         if (!isMultiTabs) startPanelPointerDrag(ev, targetId);
       }}
-      className={`group/pheader h-[36px] shrink-0 px-2 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center justify-between gap-2 select-none ${
+      className={`group/pheader h-[36px] shrink-0 px-2 bg-[var(--sidebar)] border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 select-none ${
         !isMultiTabs ? 'cursor-grab active:cursor-grabbing' : ''
       }`}
     >
       {isMultiTabs ? (
-        <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
           {panelIds.map((pid) => {
             const Icon = PANEL_ICON_MAP[pid];
             const selected = pid === activeId;
@@ -155,9 +167,9 @@ function PanelHeader({
                 onPointerDown={(ev) => startPanelPointerDrag(ev, pid)}
                 onClick={() => setActiveTab(zone, pid)}
                 title={`Click to focus, drag to dock ${PANEL_LABELS[pid]}`}
-                className={`group/ptab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-colors shrink-0 ${
+                className={`group/ptab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
                   selected
-                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--border)]'
+                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]/70 border border-transparent'
                 }`}
               >
@@ -185,15 +197,10 @@ function PanelHeader({
           <GripVertical
             size={12}
             strokeWidth={1.75}
-            className="text-[var(--muted-foreground)] opacity-20 group-hover/pheader:opacity-65 transition-opacity shrink-0"
+            className="text-[var(--muted-foreground)] opacity-25 group-hover/pheader:opacity-70 transition-opacity shrink-0"
           />
           <SingleIcon size={13} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
           <span className="tracking-[-0.01em] truncate">{PANEL_LABELS[targetId]}</span>
-          {subBadge && (
-            <span className="hidden xl:inline font-mono font-normal text-[var(--muted-foreground)] opacity-70 truncate">
-              {subBadge}
-            </span>
-          )}
         </div>
       )}
 
@@ -297,12 +304,14 @@ function DockZone({
   zone,
   panelIds,
   renderPanel,
+  maximizedPanel,
   style,
   className,
 }: {
   zone: ZoneId;
   panelIds: PanelId[];
   renderPanel: (id: PanelId) => ReactNode;
+  maximizedPanel: PanelId | null;
   style?: React.CSSProperties;
   className?: string;
 }) {
@@ -310,32 +319,30 @@ function DockZone({
   const zoneMode = useLayoutStore((s) => s.zoneMode[zone]);
 
   if (panelIds.length === 0) return null;
-  const activeId = activeTab && panelIds.includes(activeTab) ? activeTab : panelIds[0];
+  const maxHere = maximizedPanel && panelIds.includes(maximizedPanel) ? maximizedPanel : null;
+  const activeId = maxHere ?? (activeTab && panelIds.includes(activeTab) ? activeTab : panelIds[0]);
 
-  if (zoneMode === 'split' && panelIds.length > 1) {
+  if (zoneMode === 'split' && panelIds.length > 1 && !maxHere) {
     return (
       <section
         style={style}
-        className={`flex min-w-0 min-h-0 gap-1.5 ${
+        className={`flex min-w-0 min-h-0 gap-2 ${
           zone === 'bottom' ? 'flex-row' : 'flex-col'
         } ${className ?? ''}`}
       >
         {panelIds.map((pid) => {
           const surfaceBg = pid === 'canvas' ? 'bg-[var(--content)]' : 'bg-[var(--sidebar)]';
-          const usesOwnHeader = pid === 'canvas';
           return (
             <div
               key={pid}
               className={`flex-1 min-h-0 min-w-0 flex flex-col rounded-xl border border-[var(--card-border)] surface-panel overflow-hidden ${surfaceBg}`}
             >
-              {!usesOwnHeader && (
-                <PanelHeader
-                  zone={zone}
-                  panelIds={panelIds}
-                  activeId={pid}
-                  singlePanelId={pid}
-                />
-              )}
+              <PanelHeader
+                zone={zone}
+                panelIds={panelIds}
+                activeId={pid}
+                singlePanelId={pid}
+              />
               <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
                 {renderPanel(pid)}
               </div>
@@ -346,7 +353,6 @@ function DockZone({
     );
   }
 
-  const hideChromeHeader = panelIds.length === 1 && activeId === 'canvas';
   const surfaceBg = activeId === 'canvas' ? 'bg-[var(--content)]' : 'bg-[var(--sidebar)]';
 
   return (
@@ -356,10 +362,24 @@ function DockZone({
         className ?? ''
       }`}
     >
-      {!hideChromeHeader && <PanelHeader zone={zone} panelIds={panelIds} activeId={activeId} />}
-      <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-        {renderPanel(activeId)}
-      </div>
+      <PanelHeader
+        zone={zone}
+        panelIds={panelIds}
+        activeId={activeId}
+        singlePanelId={maxHere ?? undefined}
+      />
+      {panelIds.map((pid) => (
+        <div
+          key={pid}
+          className={
+            pid === activeId
+              ? 'flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden'
+              : 'hidden'
+          }
+        >
+          {renderPanel(pid)}
+        </div>
+      ))}
     </section>
   );
 }
@@ -376,7 +396,17 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
   const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
   const movePanelToZone = useLayoutStore((s) => s.movePanelToZone);
   const openPanel = useLayoutStore((s) => s.openPanel);
+  const togglePanel = useLayoutStore((s) => s.togglePanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const gitChangedCount = useWorkspaceStore((s) => s.gitStatus?.changes.length ?? 0);
+  const pendingTasksCount = useWorkspaceStore(
+    (s) => s.projectMemory?.tasks.filter((t) => t.status !== 'done').length ?? 0
+  );
+  const runningTasksCount = useWorkspaceStore(
+    (s) => s.tasks.filter((t) => t.status === 'running').length
+  );
 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverDropZone, setHoverDropZone] = useState<ZoneId | null>(null);
@@ -476,171 +506,280 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
     window.addEventListener('blur', cleanup);
   };
 
-  if (totalOpen === 0) {
-    return (
-      <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--background)] p-6">
-        <div className="w-full max-w-sm rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] p-6 text-center space-y-3 surface-card-shadow">
-          <LayoutPanelLeft size={20} strokeWidth={1.75} className="mx-auto text-[var(--muted-foreground)]" />
-          <div className="text-xs font-medium text-[var(--foreground)]">All panels are closed</div>
-          <p className="text-xs text-[var(--muted-foreground)]">
-            Toggle any panel from the top bar or restore your default 3-column workspace.
-          </p>
-          <div className="flex items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => openPanel('canvas')}
-              className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
-            >
-              Open Canvas
-            </button>
-            <button
-              type="button"
-              onClick={() => openPanel('chat')}
-              className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
-            >
-              Open Chats
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset('default')}
-              className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90"
-            >
-              Restore Default
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const DragIcon = draggingPanel ? PANEL_ICON_MAP[draggingPanel] : null;
   const activeMaximized =
     maximizedPanel && panels[maximizedPanel]?.open ? maximizedPanel : null;
+  const maxZone = activeMaximized ? panels[activeMaximized].zone : null;
+  const onlyLeftOpen =
+    leftPanels.length > 0 &&
+    centerPanels.length === 0 &&
+    rightPanels.length === 0 &&
+    bottomPanels.length === 0;
+  const hasCenterOrBottom = centerPanels.length > 0 || bottomPanels.length > 0;
 
   return (
-    <main
-      style={{ padding: 'var(--dock-pad, 6px)' }}
-      className="relative flex-1 min-h-0 flex flex-row overflow-hidden bg-[var(--surface-well)]"
-    >
-      {activeMaximized ? (
-        <DockZone
-          zone={panels[activeMaximized].zone}
-          panelIds={[activeMaximized]}
-          renderPanel={renderPanel}
-          className="flex-1"
-        />
-      ) : (
-        <>
-          {leftPanels.length > 0 && (
-            <>
-              <DockZone
-                zone="left"
-                panelIds={leftPanels}
-                renderPanel={renderPanel}
-                style={{ width: `${leftWidth}px` }}
-                className="shrink-0"
-              />
-              <div
-                className="sash-v"
-                onMouseDown={(ev) => startHorizontalResize('left', ev.clientX)}
-              />
-            </>
-          )}
-
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-            {centerPanels.length > 0 && (
-              <DockZone
-                zone="center"
-                panelIds={centerPanels}
-                renderPanel={renderPanel}
-                className="flex-1"
-              />
-            )}
-
-            {centerPanels.length > 0 && bottomPanels.length > 0 && (
-              <div
-                className="sash-h"
-                onMouseDown={(ev) => startBottomResize(ev.clientY)}
-              />
-            )}
-
-            {bottomPanels.length > 0 && (
-              <DockZone
-                zone="bottom"
-                panelIds={bottomPanels}
-                renderPanel={renderPanel}
-                style={centerPanels.length > 0 ? { height: `${bottomHeight}px` } : undefined}
-                className={centerPanels.length > 0 ? 'shrink-0' : 'flex-1'}
-              />
-            )}
-          </div>
-
-          {rightPanels.length > 0 && (
-            <>
-              <div
-                className="sash-v"
-                onMouseDown={(ev) => startHorizontalResize('right', ev.clientX)}
-              />
-              <DockZone
-                zone="right"
-                panelIds={rightPanels}
-                renderPanel={renderPanel}
-                style={{ width: `${rightWidth}px` }}
-                className="shrink-0"
-              />
-            </>
-          )}
-        </>
-      )}
-
-      {draggingPanel && (
-        <div className="absolute inset-0 z-40 bg-[var(--background)]/75 backdrop-blur-[1px] p-3 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-2.5">
-          {(
-            [
-              { z: 'left', label: 'Dock Left Pane', cls: 'row-span-2' },
-              { z: 'center', label: 'Dock Center Stage', cls: '' },
-              { z: 'right', label: 'Dock Right Pane', cls: 'row-span-2' },
-              { z: 'bottom', label: 'Dock Bottom Drawer', cls: '' },
-            ] as { z: ZoneId; label: string; cls: string }[]
-          ).map((target) => {
-            const active = hoverDropZone === target.z;
+    <div className="relative flex-1 min-h-0 flex flex-row overflow-hidden bg-[var(--surface-well)]">
+      <aside
+        aria-label="Workbench Activity Rail"
+        style={{ boxShadow: 'inset -1px 0 0 0 var(--border), 4px 0 18px -6px rgba(0, 0, 0, 0.45)' }}
+        className="w-[44px] shrink-0 bg-[var(--sidebar)] flex flex-col items-center justify-between py-2 select-none z-10"
+      >
+        <div className="flex flex-col items-center gap-1 w-full">
+          {ACTIVITY_RAIL_ITEMS.map(({ id, label, shortcut }) => {
+            const Icon = PANEL_ICON_MAP[id];
+            const isOpen = panels[id]?.open;
+            const badgeCount =
+              id === 'files'
+                ? gitChangedCount
+                : id === 'memory'
+                  ? pendingTasksCount
+                  : id === 'runs'
+                    ? runningTasksCount
+                    : 0;
             return (
-              <div
-                key={target.z}
-                ref={(el) => {
-                  zoneRefs.current[target.z] = el;
-                }}
-                className={`rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 text-xs font-medium transition-colors ${target.cls} ${
-                  active
-                    ? 'border-[var(--foreground)] bg-[var(--card)]/90 text-[var(--foreground)]'
-                    : 'border-[var(--muted-foreground)]/50 bg-[var(--sidebar)]/80 text-[var(--muted-foreground)]'
+              <button
+                key={id}
+                type="button"
+                title={`${label} (${shortcut})`}
+                onClick={() => togglePanel(id)}
+                className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
+                  isOpen
+                    ? 'text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] tab-elevated'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/55 border border-transparent'
                 }`}
               >
-                <span>{target.label}</span>
-                {active && (
-                  <span className="text-[11px] text-[var(--success)]">
-                    Release to dock {PANEL_LABELS[draggingPanel]}
+                {isOpen && (
+                  <span className="absolute -left-1.5 top-2 bottom-2 w-[2.5px] rounded-r bg-[var(--accent)]" />
+                )}
+                <Icon size={15} strokeWidth={1.75} />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--foreground)] text-[var(--background)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none shadow-sm">
+                    {badgeCount > 9 ? '9+' : badgeCount}
                   </span>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>
-      )}
 
-      {draggingPanel &&
-        dragPos &&
-        DragIcon &&
-        createPortal(
-          <div
-            style={{ top: dragPos.y + 12, left: dragPos.x + 12 }}
-            className="fixed z-[95] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--foreground)]/60 surface-popover-shadow flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+        <div className="flex flex-col items-center gap-1 w-full pt-2 border-t border-[var(--border)]/75">
+          <button
+            type="button"
+            title="Check for Updates"
+            onClick={() => void checkForUpdates({ silent: false })}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/60 transition-colors"
           >
-            <DragIcon size={12} strokeWidth={1.75} />
-            <span>{PANEL_LABELS[draggingPanel]}</span>
-          </div>,
-          document.body
+            <RefreshCw size={14} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            title="Settings"
+            onClick={() => openSettings('providers')}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/60 transition-colors"
+          >
+            <Settings size={14} strokeWidth={1.75} />
+          </button>
+        </div>
+      </aside>
+
+      <main
+        style={{ padding: 'var(--dock-pad, 8px)' }}
+        className="relative flex-1 min-w-0 min-h-0 flex flex-row overflow-hidden bg-[var(--surface-well)]"
+      >
+        {totalOpen === 0 ? (
+          <div className="flex-1 min-h-0 flex items-center justify-center p-6">
+            <div className="w-full max-w-sm rounded-2xl bg-[var(--sidebar)] border border-[var(--card-border)] p-6 text-center space-y-3 surface-elevated">
+              <LayoutPanelLeft size={20} strokeWidth={1.75} className="mx-auto text-[var(--muted-foreground)]" />
+              <div className="text-xs font-medium text-[var(--foreground)]">No panels open</div>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                Pick any tool from the left rail or restore the default studio layout.
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openPanel('chat')}
+                  className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
+                >
+                  Open Chats
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPanel('canvas')}
+                  className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
+                >
+                  Open Canvas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset('default')}
+                  className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 btn-primary-depth"
+                >
+                  Restore
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            {leftPanels.length > 0 && (
+              <>
+                <DockZone
+                  zone="left"
+                  panelIds={leftPanels}
+                  renderPanel={renderPanel}
+                  maximizedPanel={activeMaximized}
+                  style={
+                    maxZone === 'left' || onlyLeftOpen
+                      ? undefined
+                      : { width: `${leftWidth}px` }
+                  }
+                  className={
+                    maxZone && maxZone !== 'left'
+                      ? 'hidden'
+                      : maxZone === 'left' || onlyLeftOpen
+                        ? 'flex-1'
+                        : 'shrink-0'
+                  }
+                />
+                {!onlyLeftOpen && !maxZone && (
+                  <div
+                    className="sash-v"
+                    onMouseDown={(ev) => startHorizontalResize('left', ev.clientX)}
+                  />
+                )}
+              </>
+            )}
+
+            {hasCenterOrBottom && (
+              <div
+                className={
+                  maxZone && maxZone !== 'center' && maxZone !== 'bottom'
+                    ? 'hidden'
+                    : 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                }
+              >
+                {centerPanels.length > 0 && (
+                  <DockZone
+                    zone="center"
+                    panelIds={centerPanels}
+                    renderPanel={renderPanel}
+                    maximizedPanel={activeMaximized}
+                    className={
+                      maxZone && maxZone !== 'center' ? 'hidden' : 'flex-1'
+                    }
+                  />
+                )}
+
+                {centerPanels.length > 0 && bottomPanels.length > 0 && !maxZone && (
+                  <div
+                    className="sash-h"
+                    onMouseDown={(ev) => startBottomResize(ev.clientY)}
+                  />
+                )}
+
+                {bottomPanels.length > 0 && (
+                  <DockZone
+                    zone="bottom"
+                    panelIds={bottomPanels}
+                    renderPanel={renderPanel}
+                    maximizedPanel={activeMaximized}
+                    style={
+                      maxZone === 'bottom' || centerPanels.length === 0
+                        ? undefined
+                        : { height: `${bottomHeight}px` }
+                    }
+                    className={
+                      maxZone && maxZone !== 'bottom'
+                        ? 'hidden'
+                        : maxZone === 'bottom' || centerPanels.length === 0
+                          ? 'flex-1'
+                          : 'shrink-0'
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {rightPanels.length > 0 && (
+              <>
+                {(leftPanels.length > 0 || hasCenterOrBottom) && !maxZone && (
+                  <div
+                    className="sash-v"
+                    onMouseDown={(ev) => startHorizontalResize('right', ev.clientX)}
+                  />
+                )}
+                <DockZone
+                  zone="right"
+                  panelIds={rightPanels}
+                  renderPanel={renderPanel}
+                  maximizedPanel={activeMaximized}
+                  style={
+                    maxZone === 'right' || (leftPanels.length === 0 && !hasCenterOrBottom)
+                      ? undefined
+                      : { width: `${rightWidth}px` }
+                  }
+                  className={
+                    maxZone && maxZone !== 'right'
+                      ? 'hidden'
+                      : maxZone === 'right' || (leftPanels.length === 0 && !hasCenterOrBottom)
+                        ? 'flex-1'
+                        : 'shrink-0'
+                  }
+                />
+              </>
+            )}
+          </>
         )}
-    </main>
+
+        {draggingPanel && (
+          <div className="absolute inset-0 z-40 bg-[var(--background)]/75 backdrop-blur-[1px] p-3 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-2.5">
+            {(
+              [
+                { z: 'left', label: 'Dock Left Pane', cls: 'row-span-2' },
+                { z: 'center', label: 'Dock Center Stage', cls: '' },
+                { z: 'right', label: 'Dock Right Pane', cls: 'row-span-2' },
+                { z: 'bottom', label: 'Dock Bottom Drawer', cls: '' },
+              ] as { z: ZoneId; label: string; cls: string }[]
+            ).map((target) => {
+              const active = hoverDropZone === target.z;
+              return (
+                <div
+                  key={target.z}
+                  ref={(el) => {
+                    zoneRefs.current[target.z] = el;
+                  }}
+                  className={`rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 text-xs font-medium transition-colors ${target.cls} ${
+                    active
+                      ? 'border-[var(--foreground)] bg-[var(--card)]/90 text-[var(--foreground)]'
+                      : 'border-[var(--muted-foreground)]/50 bg-[var(--sidebar)]/80 text-[var(--muted-foreground)]'
+                  }`}
+                >
+                  <span>{target.label}</span>
+                  {active && (
+                    <span className="text-[11px] text-[var(--success)]">
+                      Release to dock {PANEL_LABELS[draggingPanel]}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {draggingPanel &&
+          dragPos &&
+          DragIcon &&
+          createPortal(
+            <div
+              style={{ top: dragPos.y + 12, left: dragPos.x + 12 }}
+              className="fixed z-[95] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--foreground)]/60 surface-popover-shadow flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+            >
+              <DragIcon size={12} strokeWidth={1.75} />
+              <span>{PANEL_LABELS[draggingPanel]}</span>
+            </div>,
+            document.body
+          )}
+      </main>
+    </div>
   );
 }

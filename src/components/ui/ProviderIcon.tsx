@@ -64,22 +64,6 @@ export function ProviderIcon({ providerId, size = 14 }: ProviderIconProps) {
       </svg>
     );
   }
-  if (providerId === 'gemini') {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M12 2.5C13.5 8 16 10.5 21.5 12C16 13.5 13.5 16 12 21.5C10.5 16 8 13.5 2.5 12C8 10.5 10.5 8 12 2.5Z" />
-      </svg>
-    );
-  }
   if (providerId === 'direct_api') {
     return <Zap size={size} strokeWidth={1.75} />;
   }

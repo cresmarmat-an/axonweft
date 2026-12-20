@@ -6,6 +6,7 @@ export const PANEL_ORDER: PanelId[] = [
   'chat',
   'files',
   'editor',
+  'memory',
   'inspector',
   'spec',
   'runs',
@@ -18,6 +19,7 @@ export const PANEL_LABELS: Record<PanelId, string> = {
   chat: 'Chats',
   files: 'Files',
   editor: 'Editor',
+  memory: 'Memory',
   inspector: 'Inspector',
   spec: 'Spec',
   runs: 'Runs & Tasks',
@@ -30,7 +32,10 @@ export interface PanelPlacement {
   zone: ZoneId;
 }
 
+export const CURRENT_LAYOUT_VERSION = 2;
+
 export interface DockLayoutSnapshot {
+  layoutVersion?: number;
   panels: Record<PanelId, PanelPlacement>;
   activeTab: Record<ZoneId, PanelId | null>;
   zoneMode: Record<ZoneId, ZoneMode>;
@@ -53,8 +58,9 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
       panels: {
         canvas: { open: true, zone: 'center' },
         chat: { open: true, zone: 'left' },
-        files: { open: false, zone: 'left' },
+        files: { open: false, zone: 'right' },
         editor: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'center' },
         inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
         runs: { open: false, zone: 'bottom' },
@@ -63,8 +69,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
       },
       activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-      leftWidth: 460,
-      rightWidth: 392,
+      leftWidth: 480,
+      rightWidth: 380,
       bottomHeight: 220,
     };
   }
@@ -75,6 +81,7 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'right' },
         files: { open: true, zone: 'left' },
         editor: { open: false, zone: 'center' },
+        memory: { open: true, zone: 'left' },
         inspector: { open: true, zone: 'left' },
         spec: { open: true, zone: 'right' },
         runs: { open: false, zone: 'bottom' },
@@ -83,7 +90,7 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
       },
       activeTab: { left: 'inspector', center: 'canvas', right: 'spec', bottom: null },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'split', bottom: 'tabs' },
-      leftWidth: 272,
+      leftWidth: 280,
       rightWidth: 420,
       bottomHeight: 220,
     };
@@ -92,58 +99,62 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
     return {
       panels: {
         canvas: { open: true, zone: 'center' },
-        chat: { open: true, zone: 'right' },
-        files: { open: true, zone: 'left' },
+        chat: { open: true, zone: 'left' },
+        files: { open: true, zone: 'right' },
         editor: { open: true, zone: 'center' },
-        inspector: { open: false, zone: 'left' },
+        memory: { open: false, zone: 'center' },
+        inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
         runs: { open: true, zone: 'bottom' },
         terminal: { open: true, zone: 'bottom' },
         browser: { open: false, zone: 'center' },
       },
-      activeTab: { left: 'files', center: 'canvas', right: 'chat', bottom: 'terminal' },
+      activeTab: { left: 'chat', center: 'editor', right: 'files', bottom: 'terminal' },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'split' },
-      leftWidth: 264,
-      rightWidth: 380,
+      leftWidth: 440,
+      rightWidth: 272,
       bottomHeight: 240,
     };
   }
   if (key === 'focus') {
     return {
       panels: {
-        canvas: { open: true, zone: 'center' },
-        chat: { open: false, zone: 'right' },
-        files: { open: false, zone: 'left' },
+        canvas: { open: false, zone: 'center' },
+        chat: { open: true, zone: 'left' },
+        files: { open: false, zone: 'right' },
         editor: { open: false, zone: 'center' },
-        inspector: { open: false, zone: 'left' },
+        memory: { open: false, zone: 'center' },
+        inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
         runs: { open: false, zone: 'bottom' },
         terminal: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'center' },
       },
-      activeTab: { left: null, center: 'canvas', right: null, bottom: null },
+      activeTab: { left: 'chat', center: null, right: null, bottom: null },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-      leftWidth: 272,
-      rightWidth: 392,
+      leftWidth: 480,
+      rightWidth: 380,
       bottomHeight: 220,
     };
   }
   return {
+    layoutVersion: CURRENT_LAYOUT_VERSION,
     panels: {
       canvas: { open: true, zone: 'center' },
-      chat: { open: true, zone: 'right' },
-      files: { open: true, zone: 'left' },
+      chat: { open: true, zone: 'left' },
+      files: { open: false, zone: 'left' },
       editor: { open: false, zone: 'center' },
-      inspector: { open: true, zone: 'left' },
+      memory: { open: false, zone: 'center' },
+      inspector: { open: false, zone: 'right' },
       spec: { open: false, zone: 'right' },
       runs: { open: false, zone: 'bottom' },
       terminal: { open: false, zone: 'bottom' },
       browser: { open: false, zone: 'center' },
     },
-    activeTab: { left: 'files', center: 'canvas', right: 'chat', bottom: null },
+    activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
     zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-    leftWidth: 272,
-    rightWidth: 392,
+    leftWidth: 440,
+    rightWidth: 360,
     bottomHeight: 220,
   };
 }
@@ -322,13 +333,28 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const candidate = raw as Partial<DockLayoutSnapshot>;
     if (!candidate.panels || !candidate.activeTab || !candidate.zoneMode) return;
     const defaults = buildPreset('default');
+    if (candidate.layoutVersion !== CURRENT_LAYOUT_VERSION) {
+      set({
+        ...defaults,
+        activePreset: 'default',
+        maximizedPanel: null,
+      });
+      return;
+    }
     const mergedPanels = { ...defaults.panels, ...candidate.panels };
+    const safeActiveTab: Record<ZoneId, PanelId | null> = {
+      left: nextActiveForZone(mergedPanels, 'left', candidate.activeTab.left ?? defaults.activeTab.left),
+      center: nextActiveForZone(mergedPanels, 'center', candidate.activeTab.center ?? defaults.activeTab.center),
+      right: nextActiveForZone(mergedPanels, 'right', candidate.activeTab.right ?? defaults.activeTab.right),
+      bottom: nextActiveForZone(mergedPanels, 'bottom', candidate.activeTab.bottom ?? defaults.activeTab.bottom),
+    };
     set({
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: mergedPanels,
-      activeTab: { ...defaults.activeTab, ...candidate.activeTab },
+      activeTab: safeActiveTab,
       zoneMode: { ...defaults.zoneMode, ...candidate.zoneMode },
-      leftWidth: typeof candidate.leftWidth === 'number' ? candidate.leftWidth : 272,
-      rightWidth: typeof candidate.rightWidth === 'number' ? candidate.rightWidth : 392,
+      leftWidth: typeof candidate.leftWidth === 'number' ? candidate.leftWidth : 440,
+      rightWidth: typeof candidate.rightWidth === 'number' ? candidate.rightWidth : 360,
       bottomHeight: typeof candidate.bottomHeight === 'number' ? candidate.bottomHeight : 220,
       maximizedPanel: null,
     });
@@ -337,6 +363,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   exportSnapshot: () => {
     const s = get();
     return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: s.panels,
       activeTab: s.activeTab,
       zoneMode: s.zoneMode,

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BookmarkPlus, RotateCcw, X } from 'lucide-react';
 import {
   PANEL_LABELS,
@@ -36,6 +37,7 @@ export function PanelOrganizerPopover({
   onClose,
 }: PanelOrganizerPopoverProps) {
   const popRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 42, left: 16 });
   const panels = useLayoutStore((s) => s.panels);
   const activePreset = useLayoutStore((s) => s.activePreset);
   const customPreset = useLayoutStore((s) => s.customPreset);
@@ -54,21 +56,42 @@ export function PanelOrganizerPopover({
 
   useEffect(() => {
     if (!open) return;
+    const updateCoords = () => {
+      const anchor = anchorRef.current;
+      const width = 320;
+      if (anchor) {
+        const rect = anchor.getBoundingClientRect();
+        const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+        const top = Math.min(rect.bottom + 6, Math.max(42, window.innerHeight - 440));
+        setCoords({ top, left });
+      }
+    };
+    updateCoords();
     const onDown = (ev: MouseEvent) => {
       const target = ev.target as Node;
       if (popRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
       onClose();
     };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updateCoords);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updateCoords);
+    };
   }, [open, anchorRef, onClose]);
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       ref={popRef}
-      className="fixed top-[42px] left-24 z-50 w-80 rounded-xl bg-[var(--card)] border border-[var(--card-border)] shadow-2xl overflow-hidden"
+      style={{ top: coords.top, left: coords.left }}
+      className="fixed z-[85] w-80 rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden"
     >
       <div className="px-3 py-2 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center justify-between">
         <span className="text-xs font-medium text-[var(--foreground)]">Organize Panels</span>
@@ -177,6 +200,7 @@ export function PanelOrganizerPopover({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

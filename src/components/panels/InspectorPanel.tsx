@@ -1,5 +1,19 @@
 import { useRef, useState } from 'react';
-import { ChevronDown, FileCode2, FolderPlus, Minus, Plus, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  Eye,
+  FileCode2,
+  FileText,
+  Film,
+  FolderPlus,
+  Image as ImageIcon,
+  Minus,
+  Music,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { classifyFileKind, fileBasename, mediaKindBadge } from '../../lib/mediaFiles';
 import {
   appendPort,
   buildPortList,
@@ -38,6 +52,7 @@ export function InspectorPanel() {
   const deleteSelectedNodes = useWorkspaceStore((s) => s.deleteSelectedNodes);
   const attachExternalFilesToNode = useWorkspaceStore((s) => s.attachExternalFilesToNode);
   const removeFileFromNode = useWorkspaceStore((s) => s.removeFileFromNode);
+  const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
 
   const [modelOpen, setModelOpen] = useState(false);
   const [manualFileDraft, setManualFileDraft] = useState('');
@@ -379,27 +394,56 @@ export function InspectorPanel() {
 
         {attachedFiles.length > 0 && (
           <div className="space-y-1">
-            {attachedFiles.map((fp) => (
-              <div
-                key={fp}
-                className="px-2 py-1 rounded-md bg-[var(--background)] border border-[var(--card-border)] flex items-center justify-between gap-1.5"
-              >
-                <span className="flex items-center gap-1.5 min-w-0 font-mono text-xs text-[var(--foreground)]/90">
-                  <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                  <span className="truncate" title={fp}>
-                    {fp}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  title="Remove file"
-                  onClick={() => removeFileFromNode(node.id, fp)}
-                  className="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0"
+            {attachedFiles.map((fp) => {
+              const kind = classifyFileKind(fp);
+              return (
+                <div
+                  key={fp}
+                  className="px-2 py-1 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-between gap-1.5 transition-colors"
                 >
-                  <X size={11} strokeWidth={1.75} />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    title={`Open & preview ${fp}`}
+                    onClick={() => void openMediaOrFile(fp, true)}
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left font-mono text-xs text-[var(--foreground)]/90 hover:text-[var(--foreground)]"
+                  >
+                    {kind === 'image' ? (
+                      <ImageIcon size={11} strokeWidth={1.75} className="text-sky-400 shrink-0" />
+                    ) : kind === 'video' ? (
+                      <Film size={11} strokeWidth={1.75} className="text-violet-400 shrink-0" />
+                    ) : kind === 'audio' ? (
+                      <Music size={11} strokeWidth={1.75} className="text-emerald-400 shrink-0" />
+                    ) : kind === 'pdf' || kind === 'markdown' ? (
+                      <FileText size={11} strokeWidth={1.75} className="text-amber-400 shrink-0" />
+                    ) : (
+                      <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
+                    )}
+                    <span className="truncate">{fileBasename(fp)}</span>
+                    <span className="px-1 py-0.2 rounded bg-[var(--card)] border border-[var(--border)] text-[9px] text-[var(--muted-foreground)] shrink-0">
+                      {mediaKindBadge(kind)}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      title={`Preview ${fileBasename(fp)}`}
+                      onClick={() => void openMediaOrFile(fp, true)}
+                      className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                    >
+                      <Eye size={11} strokeWidth={1.75} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove file"
+                      onClick={() => removeFileFromNode(node.id, fp)}
+                      className="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0"
+                    >
+                      <X size={11} strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 

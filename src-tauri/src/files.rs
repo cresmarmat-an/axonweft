@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -8,12 +9,16 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use crate::error::{AxonError, AxonResult};
-use crate::security::{canonicalize_inside_root, canonicalize_root};
-use crate::storage::atomic_write_bytes;
-use crate::types::{ChatAttachment, FileEntry, FilePreview, SearchMatch};
+use crate::security::{canonicalize_inside_root, canonicalize_root, check_path_denied};
+use crate::storage::{atomic_write_bytes, load_project_config};
+use crate::types::{
+    ChatAttachment, FileEntry, FilePreview, MediaFileKind, MediaFilePayload, SearchMatch,
+};
 
 const MAX_LISTED_FILES: usize = 1500;
 const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+const MAX_MEDIA_TEXT_BYTES: usize = 1024 * 1024;
+const MAX_MEDIA_BINARY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TEXT_EXCERPT_CHARS: usize = 16_000;
 const WATCH_DEBOUNCE_MS: u64 = 250;
@@ -444,6 +449,169 @@ pub fn read_external_attachment(abs_path: &Path) -> AxonResult<ChatAttachment> {
     })
 }
 
+pub fn classify_media_extension(ext: &str) -> (MediaFileKind, &'static str) {
+    match ext.to_ascii_lowercase().as_str() {
+        "md" | "mdx" | "markdown" => (MediaFileKind::Markdown, "text/markdown"),
+        "pdf" => (MediaFileKind::Pdf, "application/pdf"),
+        "png" => (MediaFileKind::Image, "image/png"),
+        "jpg" | "jpeg" => (MediaFileKind::Image, "image/jpeg"),
+        "gif" => (MediaFileKind::Image, "image/gif"),
+        "webp" => (MediaFileKind::Image, "image/webp"),
+        "svg" => (MediaFileKind::Image, "image/svg+xml"),
+        "bmp" => (MediaFileKind::Image, "image/bmp"),
+        "ico" => (MediaFileKind::Image, "image/x-icon"),
+        "avif" => (MediaFileKind::Image, "image/avif"),
+        "mp4" | "m4v" => (MediaFileKind::Video, "video/mp4"),
+        "webm" => (MediaFileKind::Video, "video/webm"),
+        "mov" => (MediaFileKind::Video, "video/quicktime"),
+        "ogv" => (MediaFileKind::Video, "video/ogg"),
+        "mp3" => (MediaFileKind::Audio, "audio/mpeg"),
+        "wav" => (MediaFileKind::Audio, "audio/wav"),
+        "ogg" => (MediaFileKind::Audio, "audio/ogg"),
+        "flac" => (MediaFileKind::Audio, "audio/flac"),
+        "m4a" => (MediaFileKind::Audio, "audio/mp4"),
+        "aac" => (MediaFileKind::Audio, "audio/aac"),
+        "json" => (MediaFileKind::Text, "application/json"),
+        "html" | "htm" => (MediaFileKind::Text, "text/html"),
+        "css" => (MediaFileKind::Text, "text/css"),
+        "xml" => (MediaFileKind::Text, "application/xml"),
+        "yaml" | "yml" => (MediaFileKind::Text, "text/yaml"),
+        "toml" | "txt" | "log" | "csv" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rs"
+        | "py" | "go" | "java" | "kt" | "c" | "h" | "cpp" | "hpp" | "cs" | "rb" | "php" | "sh"
+        | "ps1" | "bat" | "cmd" | "sql" | "ini" | "cfg" | "env" | "gitignore" | "luau" | "lua"
+        | "svelte" | "vue" | "astro" | "scss" | "sass" | "less" | "graphql" | "gql" | "prisma"
+        | "proto" | "swift" | "dart" | "zig" | "r" | "ex" | "exs" | "scala" | "gradle" | "cmake"
+        | "nsh" | "nsi" | "wxs" | "lock" | "dockerfile" | "makefile" => {
+            (MediaFileKind::Text, "text/plain")
+        }
+        _ => (MediaFileKind::Binary, "application/octet-stream"),
+    }
+}
+
+/*
+    Read a workspace or externally attached file as a typed MediaFilePayload for
+    rich in-app previewing (.md, .pdf, images, videos, audio, and source text).
+*/
+pub fn read_media_file_payload(
+    root: Option<&Path>,
+    file_path: &str,
+) -> AxonResult<MediaFilePayload> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err(AxonError::InvalidInput("File path cannot be empty.".to_string()));
+    }
+
+    let raw_path = Path::new(trimmed);
+    let (target, display_path, is_external) = if raw_path.is_absolute() {
+        let canonical_target = dunce::canonicalize(raw_path).map_err(|_| {
+            AxonError::NotFound(trimmed.to_string())
+        })?;
+        if !canonical_target.is_file() {
+            return Err(AxonError::NotFound(trimmed.to_string()));
+        }
+        if let Some(root_dir) = root {
+            if let Ok(canonical_root) = canonicalize_root(root_dir) {
+                if let Ok(rel) = canonical_target.strip_prefix(&canonical_root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if let Ok(cfg) = load_project_config(&canonical_root) {
+                        if let Some(rule) = check_path_denied(&rel_str, "read", &cfg.deny_rules) {
+                            return Err(AxonError::InvalidInput(format!(
+                                "Blocked by workspace deny rule: {rule}"
+                            )));
+                        }
+                    }
+                    (canonical_target, rel_str, false)
+                } else {
+                    (canonical_target, trimmed.to_string(), true)
+                }
+            } else {
+                (canonical_target, trimmed.to_string(), true)
+            }
+        } else {
+            (canonical_target, trimmed.to_string(), true)
+        }
+    } else {
+        let Some(root_dir) = root else {
+            return Err(AxonError::InvalidInput(
+                "Workspace root is required to read relative file paths.".to_string(),
+            ));
+        };
+        let canonical_root = canonicalize_root(root_dir)?;
+        let normalized_rel = trimmed.replace('\\', "/");
+        if let Ok(cfg) = load_project_config(&canonical_root) {
+            if let Some(rule) = check_path_denied(&normalized_rel, "read", &cfg.deny_rules) {
+                return Err(AxonError::InvalidInput(format!(
+                    "Blocked by workspace deny rule: {rule}"
+                )));
+            }
+        }
+        let target = canonicalize_inside_root(&canonical_root, Path::new(&normalized_rel))?;
+        if !target.is_file() {
+            return Err(AxonError::NotFound(normalized_rel));
+        }
+        (target, normalized_rel, false)
+    };
+
+    let meta = fs::metadata(&target)?;
+    let byte_size = meta.len();
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let (mut kind, mime_type) = classify_media_extension(ext);
+
+    let mut base64_data = None;
+    let mut text_content = None;
+    let mut truncated = false;
+
+    if kind == MediaFileKind::Binary {
+        let file = fs::File::open(&target)?;
+        let mut buf = Vec::new();
+        file.take((MAX_MEDIA_TEXT_BYTES + 1) as u64)
+            .read_to_end(&mut buf)?;
+        let has_nul = buf.iter().take(4096).any(|&b| b == 0);
+        if !has_nul {
+            kind = MediaFileKind::Text;
+            if buf.len() > MAX_MEDIA_TEXT_BYTES {
+                truncated = true;
+                text_content = Some(String::from_utf8_lossy(&buf[..MAX_MEDIA_TEXT_BYTES]).into_owned());
+            } else {
+                text_content = Some(String::from_utf8_lossy(&buf).into_owned());
+            }
+        }
+    } else if matches!(kind, MediaFileKind::Markdown | MediaFileKind::Text) {
+        let bytes = fs::read(&target)?;
+        if bytes.len() > MAX_MEDIA_TEXT_BYTES {
+            truncated = true;
+            text_content = Some(String::from_utf8_lossy(&bytes[..MAX_MEDIA_TEXT_BYTES]).into_owned());
+        } else {
+            text_content = Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+    } else if byte_size > MAX_MEDIA_BINARY_BYTES {
+        truncated = true;
+    } else {
+        let bytes = fs::read(&target)?;
+        base64_data = Some(BASE64.encode(&bytes));
+    }
+
+    Ok(MediaFilePayload {
+        path: display_path,
+        name,
+        is_external,
+        mime_type: mime_type.to_string(),
+        kind,
+        byte_size,
+        base64_data,
+        text_content,
+        truncated,
+    })
+}
+
 pub struct WorkspaceWatcher {
     watcher: Mutex<Option<RecommendedWatcher>>,
     watched_root: Mutex<Option<PathBuf>>,
@@ -468,11 +636,16 @@ impl WorkspaceWatcher {
             let Ok(event) = res else {
                 return;
             };
-            let is_git_internal = event.paths.iter().any(|p| {
-                p.components()
-                    .any(|c| c.as_os_str() == ".git" || c.as_os_str() == "target")
-            });
-            if is_git_internal {
+            let is_ignored_internal = !event.paths.is_empty()
+                && event.paths.iter().all(|p| {
+                    p.components().any(|c| {
+                        matches!(
+                            c.as_os_str().to_str(),
+                            Some(".git" | ".axonweft" | "node_modules" | "target" | "dist")
+                        )
+                    })
+                });
+            if is_ignored_internal {
                 return;
             }
             if let Ok(mut guard) = last_emit.lock() {
@@ -551,5 +724,46 @@ mod tests {
         assert_eq!(renamed, "src/features/identity");
         assert!(dir.path().join("src/features/identity/login.ts").is_file());
         assert!(!dir.path().join("src/features/auth").exists());
+    }
+
+    #[test]
+    fn reads_rich_media_payloads_for_markdown_pdf_image_and_video() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("README.md"), "# Hello\n\nMarkdown body").unwrap();
+        fs::write(dir.path().join("spec.pdf"), b"%PDF-1.4\n%fake").unwrap();
+        fs::write(dir.path().join("diagram.png"), [137u8, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+        fs::write(dir.path().join("demo.mp4"), b"ftypisom0000").unwrap();
+
+        let md = read_media_file_payload(Some(dir.path()), "README.md").expect("md");
+        assert_eq!(md.kind, MediaFileKind::Markdown);
+        assert_eq!(md.mime_type, "text/markdown");
+        assert!(md.text_content.unwrap_or_default().contains("# Hello"));
+        assert!(!md.is_external);
+
+        let pdf = read_media_file_payload(Some(dir.path()), "spec.pdf").expect("pdf");
+        assert_eq!(pdf.kind, MediaFileKind::Pdf);
+        assert_eq!(pdf.mime_type, "application/pdf");
+        assert!(pdf.base64_data.is_some());
+
+        let img = read_media_file_payload(Some(dir.path()), "diagram.png").expect("png");
+        assert_eq!(img.kind, MediaFileKind::Image);
+        assert_eq!(img.mime_type, "image/png");
+        assert!(img.base64_data.is_some());
+
+        let vid = read_media_file_payload(Some(dir.path()), "demo.mp4").expect("mp4");
+        assert_eq!(vid.kind, MediaFileKind::Video);
+        assert_eq!(vid.mime_type, "video/mp4");
+        assert!(vid.base64_data.is_some());
+
+        fs::write(dir.path().join("init.server.luau"), "local x = 1\nreturn x\n").unwrap();
+        fs::write(dir.path().join("LICENSE"), "Apache-2.0 License\n").unwrap();
+
+        let luau = read_media_file_payload(Some(dir.path()), "init.server.luau").expect("luau");
+        assert_eq!(luau.kind, MediaFileKind::Text);
+        assert!(luau.text_content.unwrap_or_default().contains("local x = 1"));
+
+        let license = read_media_file_payload(Some(dir.path()), "LICENSE").expect("license");
+        assert_eq!(license.kind, MediaFileKind::Text);
+        assert!(license.text_content.unwrap_or_default().contains("Apache-2.0"));
     }
 }

@@ -3,31 +3,34 @@
 @tailwind utilities;
 
 :root {
-  --background: #0d0e11;
-  --surface-well: #090a0d;
-  --content: #101216;
-  --sidebar: #14161b;
+  --background: #0c0d10;
+  --surface-well: #060709;
+  --content: #0e1014;
+  --sidebar: #13151a;
   --card: #1b1e25;
-  --border: #22262f;
-  --card-border: #2a303c;
-  --surface-highlight: rgba(255, 255, 255, 0.055);
-  --foreground: #eef0f4;
-  --muted-foreground: #8b92a1;
-  --primary: #eef0f4;
-  --primary-foreground: #0d0e11;
-  --accent: #eef0f4;
-  --accent-foreground: #0d0e11;
+  --border: #222630;
+  --card-border: #2c313d;
+  --surface-highlight: rgba(255, 255, 255, 0.065);
+  --bevel-top: rgba(255, 255, 255, 0.085);
+  --bevel-bottom: rgba(0, 0, 0, 0.48);
+  --surface-sheen: rgba(255, 255, 255, 0.032);
+  --foreground: #f0f2f5;
+  --muted-foreground: #8a919e;
+  --primary: #f0f2f5;
+  --primary-foreground: #0c0d10;
+  --accent: #f0f2f5;
+  --accent-foreground: #0c0d10;
   --success: #3fb97c;
   --warning: #d99b38;
   --error: #dc5b5b;
   --link: #7db4f8;
-  --backdrop: rgba(6, 7, 10, 0.6);
-  --shadow-panel: inset 0 1px 0 0 rgba(255, 255, 255, 0.055), 0 12px 30px -12px rgba(0, 0, 0, 0.68), 0 2px 6px rgba(0, 0, 0, 0.36);
-  --shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.05), 0 4px 14px -4px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-elevated: inset 0 1px 0 0 rgba(255, 255, 255, 0.075), 0 14px 32px -10px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.34);
-  --shadow-popover: inset 0 1px 0 0 rgba(255, 255, 255, 0.07), 0 16px 38px -8px rgba(0, 0, 0, 0.68), 0 3px 8px rgba(0, 0, 0, 0.34);
-  --shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.32);
-  --shadow-button: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --backdrop: rgba(4, 5, 8, 0.68);
+  --shadow-panel: inset 0 1px 0 0 var(--bevel-top), inset 0 -1px 0 0 var(--bevel-bottom), 0 18px 40px -14px rgba(0, 0, 0, 0.86), 0 6px 16px -4px rgba(0, 0, 0, 0.56), 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-card: inset 0 1px 0 0 var(--bevel-top), inset 0 -1px 0 0 var(--bevel-bottom), 0 8px 22px -6px rgba(0, 0, 0, 0.62), 0 2px 5px rgba(0, 0, 0, 0.42);
+  --shadow-elevated: inset 0 1px 0 0 rgba(255, 255, 255, 0.1), inset 0 -1px 0 0 var(--bevel-bottom), 0 20px 44px -12px rgba(0, 0, 0, 0.8), 0 6px 14px -3px rgba(0, 0, 0, 0.52);
+  --shadow-popover: inset 0 1px 0 0 rgba(255, 255, 255, 0.1), inset 0 -1px 0 0 var(--bevel-bottom), 0 24px 52px -10px rgba(0, 0, 0, 0.88), 0 6px 16px rgba(0, 0, 0, 0.55);
+  --shadow-inset: inset 0 2px 5px rgba(0, 0, 0, 0.48), inset 0 0 0 1px rgba(0, 0, 0, 0.22), 0 1px 0 0 rgba(255, 255, 255, 0.035);
+  --shadow-button: inset 0 1px 0 0 rgba(255, 255, 255, 0.09), inset 0 -1px 0 0 rgba(0, 0, 0, 0.32), 0 2px 5px rgba(0, 0, 0, 0.36);
   --syntax-keyword: #89b4fa;
   --syntax-string: #7fd49c;
   --syntax-number: #e5b567;
@@ -81,26 +84,35 @@ body,
 
 .dot-grid {
   background-color: var(--content);
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--muted-foreground) 18%, transparent) 1px,
-    transparent 1px
-  );
-  background-size: 20px 20px;
 }
 
 .surface-panel {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 96px);
   box-shadow: var(--shadow-panel);
 }
 
+.chrome-bar {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 100%);
+  box-shadow: inset 0 1px 0 0 var(--bevel-top), 0 2px 6px -2px rgba(0, 0, 0, 0.26);
+}
+
+.tab-elevated {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 100%);
+  box-shadow: inset 0 1px 0 0 var(--bevel-top), 0 2px 6px -1px rgba(0, 0, 0, 0.36);
+}
+
 .surface-card-shadow {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 72px);
   box-shadow: var(--shadow-card);
 }
 
 .surface-elevated {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 110px);
   box-shadow: var(--shadow-elevated);
 }
 
 .surface-popover-shadow {
+  background-image: linear-gradient(180deg, var(--surface-sheen) 0%, transparent 80px);
   box-shadow: var(--shadow-popover);
 }
 
@@ -112,7 +124,13 @@ body,
   box-shadow: var(--shadow-button);
 }
 
-.btn-tactile:active:not(:disabled) {
+.btn-primary-depth {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(0, 0, 0, 0.06) 100%);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 0 rgba(0, 0, 0, 0.24), 0 3px 10px -2px rgba(0, 0, 0, 0.45);
+}
+
+.btn-tactile:active:not(:disabled),
+.btn-primary-depth:active:not(:disabled) {
   transform: translateY(0.5px);
 }
 

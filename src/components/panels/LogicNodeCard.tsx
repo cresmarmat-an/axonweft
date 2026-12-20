@@ -10,13 +10,19 @@ import {
   ChevronDown,
   Copy,
   FileCode2,
+  FileText,
+  Film,
+  Image as ImageIcon,
   MessageSquare,
+  Music,
+  Paperclip,
   Plus,
   SlidersHorizontal,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { classifyFileKind, fileBasename } from '../../lib/mediaFiles';
 import {
   appendPort,
   getNodeInputs,
@@ -71,6 +77,8 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const deleteNode = useWorkspaceStore((s) => s.deleteNode);
   const setScopedNode = useWorkspaceStore((s) => s.setScopedNode);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
+  const attachExternalFilesToNode = useWorkspaceStore((s) => s.attachExternalFilesToNode);
+  const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
   const openPanel = useLayoutStore((s) => s.openPanel);
 
   const [editingField, setEditingField] = useState<'title' | 'tag' | 'contract' | null>(null);
@@ -82,6 +90,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const [portDraft, setPortDraft] = useState('');
   const [modelPopOpen, setModelPopOpen] = useState(false);
   const modelBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelEditRef = useRef(false);
 
   const inputs = useMemo(() => getNodeInputs(node), [node]);
   const outputs = useMemo(() => getNodeOutputs(node), [node]);
@@ -123,12 +132,18 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           : null);
 
   const startEdit = (field: 'title' | 'tag' | 'contract') => {
+    cancelEditRef.current = false;
     setEditingPort(null);
     setDraft(field === 'title' ? node.title : field === 'tag' ? node.tag : node.contract);
     setEditingField(field);
   };
 
   const commitEdit = () => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingField(null);
+      return;
+    }
     if (!editingField) return;
     const trimmed = draft.trim();
     updateGraph((prev) => ({
@@ -148,12 +163,18 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   };
 
   const startPortEdit = (direction: 'inputs' | 'outputs', id: string, currentLabel: string) => {
+    cancelEditRef.current = false;
     setEditingField(null);
     setPortDraft(currentLabel);
     setEditingPort({ direction, id });
   };
 
   const commitPortEdit = () => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingPort(null);
+      return;
+    }
     if (!editingPort) return;
     const trimmed = portDraft.trim();
     const list = editingPort.direction === 'inputs' ? inputs : outputs;
@@ -252,6 +273,14 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </button>
           <button
             type="button"
+            title="Tag & Attach Files (.md, .pdf, images, videos, code)"
+            onClick={() => void attachExternalFilesToNode(node.id)}
+            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+          >
+            <Paperclip size={12} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
             title="Duplicate Node"
             onClick={() => duplicateNode(node.id)}
             className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
@@ -299,7 +328,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                 onBlur={commitEdit}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Enter') commitEdit();
-                  if (ev.key === 'Escape') setEditingField(null);
+                  if (ev.key === 'Escape') {
+                    cancelEditRef.current = true;
+                    setEditingField(null);
+                  }
                 }}
                 className="w-full px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-xs font-medium text-[var(--foreground)] focus:outline-none"
               />
@@ -332,7 +364,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                 onBlur={commitEdit}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Enter') commitEdit();
-                  if (ev.key === 'Escape') setEditingField(null);
+                  if (ev.key === 'Escape') {
+                    cancelEditRef.current = true;
+                    setEditingField(null);
+                  }
                 }}
                 placeholder="TAG"
                 className="w-16 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
@@ -370,7 +405,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                   ev.preventDefault();
                   commitEdit();
                 }
-                if (ev.key === 'Escape') setEditingField(null);
+                if (ev.key === 'Escape') {
+                  cancelEditRef.current = true;
+                  setEditingField(null);
+                }
               }}
               placeholder="Describe what this node does..."
               className="w-full p-1.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-xs text-[var(--foreground)] focus:outline-none resize-none"
@@ -392,23 +430,50 @@ export const LogicNodeCard = memo(function LogicNodeCard({
 
           {attachedFiles.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
-              {attachedFiles.slice(0, 2).map((fp) => {
-                const shortName = fp.split(/[\\/]/).pop() ?? fp;
+              {attachedFiles.slice(0, 3).map((fp) => {
+                const shortName = fileBasename(fp);
+                const kind = classifyFileKind(fp);
                 return (
-                  <div
+                  <button
                     key={fp}
-                    title={fp}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-xs font-mono text-[var(--muted-foreground)] max-w-[180px]"
+                    type="button"
+                    title={`Click to preview ${fp}`}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      void openMediaOrFile(fp, true);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:text-[var(--foreground)] text-xs font-mono text-[var(--muted-foreground)] max-w-[185px] transition-colors cursor-pointer"
                   >
-                    <FileCode2 size={11} strokeWidth={1.75} className="shrink-0" />
+                    {kind === 'image' ? (
+                      <ImageIcon size={11} strokeWidth={1.75} className="text-sky-400 shrink-0" />
+                    ) : kind === 'video' ? (
+                      <Film size={11} strokeWidth={1.75} className="text-violet-400 shrink-0" />
+                    ) : kind === 'audio' ? (
+                      <Music size={11} strokeWidth={1.75} className="text-emerald-400 shrink-0" />
+                    ) : kind === 'pdf' || kind === 'markdown' ? (
+                      <FileText size={11} strokeWidth={1.75} className="text-amber-400 shrink-0" />
+                    ) : (
+                      <FileCode2 size={11} strokeWidth={1.75} className="shrink-0" />
+                    )}
                     <span className="truncate">{shortName}</span>
-                  </div>
+                  </button>
                 );
               })}
-              {attachedFiles.length > 2 && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--muted-foreground)]">
-                  +{attachedFiles.length - 2}
-                </span>
+              {attachedFiles.length > 3 && (
+                <button
+                  type="button"
+                  title="View all attached files in Inspector"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    selectNode(node.id);
+                    openPanel('inspector');
+                  }}
+                  className="px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                >
+                  +{attachedFiles.length - 3}
+                </button>
               )}
             </div>
           )}
@@ -455,7 +520,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                         onBlur={commitPortEdit}
                         onKeyDown={(ev) => {
                           if (ev.key === 'Enter') commitPortEdit();
-                          if (ev.key === 'Escape') setEditingPort(null);
+                          if (ev.key === 'Escape') {
+                            cancelEditRef.current = true;
+                            setEditingPort(null);
+                          }
                         }}
                         className="w-full min-w-0 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)] focus:outline-none"
                       />
@@ -563,7 +631,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                         onBlur={commitPortEdit}
                         onKeyDown={(ev) => {
                           if (ev.key === 'Enter') commitPortEdit();
-                          if (ev.key === 'Escape') setEditingPort(null);
+                          if (ev.key === 'Escape') {
+                            cancelEditRef.current = true;
+                            setEditingPort(null);
+                          }
                         }}
                         className="w-full min-w-0 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-right text-[var(--foreground)] focus:outline-none"
                       />

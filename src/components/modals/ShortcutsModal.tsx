@@ -9,7 +9,8 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
       { keys: 'Ctrl + K', desc: 'Open Command Palette' },
       { keys: 'Ctrl + O', desc: 'Open Project Folder' },
       { keys: 'Ctrl + Shift + F', desc: 'Search Text Across Workspace Files' },
-      { keys: 'Ctrl + 1 .. 9', desc: 'Toggle Dock Panels (Canvas, Chats, Files, Editor, Browser, etc.)' },
+      { keys: 'Ctrl + 1 .. 9', desc: 'Toggle Dock Panels (Canvas, Chats, Files, Editor, Memory, etc.)' },
+      { keys: 'Ctrl + Shift + B', desc: 'Toggle Built-In Browser Panel' },
       { keys: 'Maximize Button on Panel Header', desc: 'Expand Any Panel Full-Width or Restore Layout' },
       { keys: 'Ctrl + + / Ctrl + - / Ctrl + 0', desc: 'Zoom In / Zoom Out / Reset Interface Zoom' },
       { keys: 'Browser - / 100% / + or Ctrl + Wheel', desc: 'Zoom Built-In Browser Page (25% to 300%)' },
@@ -32,7 +33,9 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
   {
     title: 'Chats & Code Editor',
     items: [
-      { keys: '+, /, or @ in Chat Composer', desc: 'Run Slash Commands, Upload Files, or Tag Skills/Files/Nodes' },
+      { keys: 'Shift + Tab (Chat Composer)', desc: 'Cycle Approval Mode (Ask, Build, Plan, Auto)' },
+      { keys: 'Ctrl + B / Ctrl + I / Ctrl + E', desc: 'Format Markdown (.md) Bold, Italic, or Inline Code in Chat' },
+      { keys: '+, /, or @ in Chat Composer', desc: 'Run Slash Commands, Upload Files, or Tag Skills/Files/Nodes/Workflows/Subagents' },
       { keys: 'Pencil / Right-Click / Double-Click Tab', desc: 'Rename Chat Session or Terminal Tab' },
       { keys: 'Ctrl + V (Image)', desc: 'Paste Screenshot into Chat Composer' },
       { keys: 'Ctrl + S (Editor Panel)', desc: 'Save Active File' },

@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Background,
-  BackgroundVariant,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
@@ -21,14 +19,10 @@ import {
   Copy,
   Eraser,
   FileCode2,
-  GripVertical,
   LayoutTemplate,
   Map as MapIcon,
   Maximize2,
-  Minimize2,
   Minus,
-  Move,
-  Network,
   Play,
   Plus,
   Redo2,
@@ -47,8 +41,7 @@ import {
 } from '../../lib/nodePorts';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { NodePort, ZoneId } from '../../types/domain';
-import { startPanelPointerDrag } from '../dock/DockWorkspace';
+import type { NodePort } from '../../types/domain';
 import { PopoverMenu } from '../ui/PopoverMenu';
 import { nodeAccentColor } from '../ui/ProviderIcon';
 import { LogicNodeCard, type LogicFlowNode, type LogicNodeData } from './LogicNodeCard';
@@ -78,6 +71,8 @@ interface CreateDialogState {
 
 function CanvasInner() {
   const graph = useWorkspaceStore((s) => s.graph);
+  const workflows = useWorkspaceStore((s) => s.workflows);
+  const activeWorkflowId = useWorkspaceStore((s) => s.activeWorkflowId);
   const spec = useWorkspaceStore((s) => s.spec);
   const config = useWorkspaceStore((s) => s.config);
   const selectedNodeIds = useWorkspaceStore((s) => s.selectedNodeIds);
@@ -87,6 +82,12 @@ function CanvasInner() {
   const appearanceTheme = useWorkspaceStore((s) => s.appearance.theme);
   const undoStackLen = useWorkspaceStore((s) => s.undoStack.length);
   const redoStackLen = useWorkspaceStore((s) => s.redoStack.length);
+
+  const createWorkflow = useWorkspaceStore((s) => s.createWorkflow);
+  const switchWorkflow = useWorkspaceStore((s) => s.switchWorkflow);
+  const renameWorkflow = useWorkspaceStore((s) => s.renameWorkflow);
+  const duplicateWorkflow = useWorkspaceStore((s) => s.duplicateWorkflow);
+  const deleteWorkflow = useWorkspaceStore((s) => s.deleteWorkflow);
 
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const setSelectedNodes = useWorkspaceStore((s) => s.setSelectedNodes);
@@ -110,11 +111,6 @@ function CanvasInner() {
   const exportFlowJson = useWorkspaceStore((s) => s.exportFlowJson);
   const importFlowJson = useWorkspaceStore((s) => s.importFlowJson);
 
-  const canvasZone = useLayoutStore((s) => s.panels.canvas.zone);
-  const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
-  const closePanel = useLayoutStore((s) => s.closePanel);
-  const movePanelToZone = useLayoutStore((s) => s.movePanelToZone);
-  const toggleMaximizePanel = useLayoutStore((s) => s.toggleMaximizePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
 
   const { zoomIn, zoomOut, fitView, screenToFlowPosition, getZoom } = useReactFlow();
@@ -122,11 +118,13 @@ function CanvasInner() {
   const [zoomPct, setZoomPct] = useState(100);
   const [spacePanning, setSpacePanning] = useState(false);
   const [lintOpen, setLintOpen] = useState(false);
-  const [moveOpen, setMoveOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verifyCmdDraft, setVerifyCmdDraft] = useState('');
   const [verifyPos, setVerifyPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [renamingWfId, setRenamingWfId] = useState<string | null>(null);
+  const [wfNameDraft, setWfNameDraft] = useState('');
+  const cancelWfRenameRef = useRef(false);
 
   const [createDialog, setCreateDialog] = useState<CreateDialogState | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -138,7 +136,6 @@ function CanvasInner() {
   const [draftVerifyCmd, setDraftVerifyCmd] = useState('');
 
   const lintBtnRef = useRef<HTMLButtonElement>(null);
-  const moveBtnRef = useRef<HTMLButtonElement>(null);
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
   const verifyPopRef = useRef<HTMLDivElement>(null);
   const createTitleRef = useRef<HTMLInputElement>(null);
@@ -423,21 +420,108 @@ function CanvasInner() {
       className="relative flex-1 min-h-0 flex flex-col bg-[var(--content)] overflow-hidden"
       onClick={() => setContextMenu(null)}
     >
-      <div
-        onPointerDown={(ev) => startPanelPointerDrag(ev, 'canvas')}
-        className="group/cheader h-[36px] shrink-0 px-2.5 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-xs font-medium text-[var(--foreground)]">
-          <GripVertical
-            size={12}
-            strokeWidth={1.75}
-            className="text-[var(--muted-foreground)] opacity-20 group-hover/cheader:opacity-65 transition-opacity shrink-0"
-          />
-          <Network size={13} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-          <span className="tracking-[-0.01em] truncate">Canvas</span>
-          <span className="hidden xl:inline font-mono font-normal text-[var(--muted-foreground)] opacity-70 truncate">
-            graph.json
-          </span>
+      <div className="h-9 px-2 border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 shrink-0 select-none">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
+          {workflows.map((wf) => {
+            const active = wf.id === activeWorkflowId;
+            const isRenaming = renamingWfId === wf.id;
+            return (
+              <div
+                key={wf.id}
+                onClick={() => switchWorkflow(wf.id)}
+                onDoubleClick={(ev) => {
+                  ev.stopPropagation();
+                  cancelWfRenameRef.current = false;
+                  setRenamingWfId(wf.id);
+                  setWfNameDraft(wf.name);
+                }}
+                title={`${wf.name} (${wf.graph.nodes.length} nodes) - double-click to rename`}
+                className={`group/wftab h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[180px] ${
+                  active
+                    ? 'tab-elevated text-[var(--foreground)] font-medium'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/55 border border-transparent'
+                }`}
+              >
+                {isRenaming ? (
+                  <input
+                    autoFocus
+                    value={wfNameDraft}
+                    onFocus={(ev) => ev.currentTarget.select()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    onDoubleClick={(ev) => ev.stopPropagation()}
+                    onChange={(ev) => setWfNameDraft(ev.target.value)}
+                    onBlur={() => {
+                      if (cancelWfRenameRef.current) {
+                        cancelWfRenameRef.current = false;
+                        setRenamingWfId(null);
+                        return;
+                      }
+                      if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
+                      setRenamingWfId(null);
+                    }}
+                    onKeyDown={(ev) => {
+                      ev.stopPropagation();
+                      if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        cancelWfRenameRef.current = false;
+                        if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
+                        setRenamingWfId(null);
+                      } else if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        cancelWfRenameRef.current = true;
+                        setRenamingWfId(null);
+                      }
+                    }}
+                    className="w-28 h-5 px-1 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)] focus:outline-none"
+                  />
+                ) : (
+                  <>
+                    <span className="truncate">{wf.name}</span>
+                    <span className="font-mono text-[10px] text-[var(--muted-foreground)] tabular-nums shrink-0">
+                      {wf.graph.nodes.length}
+                    </span>
+                  </>
+                )}
+                {!isRenaming && (
+                  <button
+                    type="button"
+                    title={`Duplicate ${wf.name}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      duplicateWorkflow(wf.id);
+                    }}
+                    className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] opacity-0 group-hover/wftab:opacity-100 transition-opacity shrink-0"
+                  >
+                    <Copy size={9} strokeWidth={1.75} />
+                  </button>
+                )}
+                {workflows.length > 1 && !isRenaming && (
+                  <button
+                    type="button"
+                    title={`Delete ${wf.name}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      deleteWorkflow(wf.id);
+                    }}
+                    className={`h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)] transition-opacity shrink-0 ${
+                      active ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover/wftab:opacity-100'
+                    }`}
+                  >
+                    <X size={10} strokeWidth={1.75} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            title="New Workflow Canvas"
+            onClick={() => createWorkflow()}
+            className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] inline-flex items-center gap-1 transition-colors shrink-0"
+          >
+            <Plus size={11} strokeWidth={2} />
+            <span>Flow</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -513,7 +597,7 @@ function CanvasInner() {
             disabled={isRunning || isEmpty}
             title="Audit Flow (Read-only Plan)"
             onClick={() => void runFlow(true)}
-            className="h-6 px-2 rounded-md text-xs text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1 transition-colors disabled:opacity-35"
+            className="h-6 px-2 rounded-md text-xs text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1 transition-colors disabled:opacity-35 btn-tactile"
           >
             <Compass size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
             <span>Plan</span>
@@ -524,7 +608,7 @@ function CanvasInner() {
             type="button"
             title="Configure Bounded Verify-Until-Pass Loop"
             onClick={() => setVerifyOpen((o) => !o)}
-            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1.5 transition-colors ${
+            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1.5 transition-colors btn-tactile ${
               verifyLoopEnabled
                 ? 'bg-[var(--card)] border-[var(--success)]/60 text-[var(--foreground)]'
                 : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
@@ -545,7 +629,7 @@ function CanvasInner() {
               type="button"
               title="Stop Active Run"
               onClick={() => void stopRun()}
-              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--card)] border border-[var(--error)] text-[var(--error)] hover:bg-[var(--background)] flex items-center gap-1 transition-colors"
+              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--card)] border border-[var(--error)] text-[var(--error)] hover:bg-[var(--background)] flex items-center gap-1 transition-colors btn-tactile"
             >
               <Square size={10} strokeWidth={2} />
               <span>Stop</span>
@@ -556,48 +640,12 @@ function CanvasInner() {
               disabled={isEmpty}
               title="Compile & Execute Flow"
               onClick={() => void runFlow(false)}
-              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 flex items-center gap-1 transition-opacity disabled:opacity-35"
+              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center gap-1 transition-all disabled:opacity-35 btn-tactile btn-primary-depth"
             >
               <Play size={11} strokeWidth={2} />
               <span>Run</span>
             </button>
           )}
-
-          <div className="h-3.5 w-px bg-[var(--card-border)] mx-0.5" />
-
-          <button
-            type="button"
-            title={maximizedPanel === 'canvas' ? 'Restore Canvas Layout' : 'Expand Canvas Full-Width'}
-            onClick={() => toggleMaximizePanel('canvas')}
-            className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
-              maximizedPanel === 'canvas'
-                ? 'bg-[var(--card)] text-[var(--foreground)]'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
-            }`}
-          >
-            {maximizedPanel === 'canvas' ? (
-              <Minimize2 size={12} strokeWidth={1.75} />
-            ) : (
-              <Maximize2 size={12} strokeWidth={1.75} />
-            )}
-          </button>
-          <button
-            ref={moveBtnRef}
-            type="button"
-            title="Move Canvas to Zone"
-            onClick={() => setMoveOpen((o) => !o)}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
-          >
-            <Move size={13} strokeWidth={1.75} />
-          </button>
-          <button
-            type="button"
-            title="Close Canvas"
-            onClick={() => closePanel('canvas')}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
-          >
-            <X size={13} strokeWidth={1.75} />
-          </button>
         </div>
       </div>
 
@@ -647,7 +695,6 @@ function CanvasInner() {
           maxZoom={1.6}
           fitView
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color={themePreset.canvasDot} />
           {showMinimap && !isEmpty && (
             <MiniMap
               pannable
@@ -675,7 +722,7 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={() => openCreateDialog({ x: 120, y: 144 })}
-                  className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 flex items-center gap-1"
+                  className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-95 flex items-center gap-1 btn-tactile btn-primary-depth"
                 >
                   <Plus size={12} strokeWidth={2} />
                   <span>Add Node</span>
@@ -683,7 +730,7 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={loadStarterFlow}
-                  className="h-7 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
+                  className="h-7 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
                 >
                   Starter Template
                 </button>
@@ -836,32 +883,6 @@ function CanvasInner() {
         ]}
       />
 
-      <PopoverMenu
-        open={moveOpen}
-        anchorRef={moveBtnRef}
-        onClose={() => setMoveOpen(false)}
-        minWidth={176}
-        sections={[
-          {
-            title: 'Dock Panel To',
-            items: (['left', 'center', 'right', 'bottom'] as ZoneId[]).map((z) => ({
-              id: z,
-              label:
-                z === 'left'
-                  ? 'Left Pane'
-                  : z === 'center'
-                    ? 'Center Stage'
-                    : z === 'right'
-                      ? 'Right Pane'
-                      : 'Bottom Drawer',
-              hint: z[0].toUpperCase(),
-              active: canvasZone === z,
-              onSelect: () => movePanelToZone('canvas', z),
-            })),
-          },
-        ]}
-      />
-
       {contextMenu && (
         <div
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
@@ -1008,9 +1029,9 @@ function CanvasInner() {
                 ev.preventDefault();
                 submitCreateDialog();
               }}
-              className="w-full max-w-lg rounded-xl bg-[var(--card)] border border-[var(--card-border)] shadow-2xl overflow-hidden flex flex-col"
+              className="w-full max-w-lg rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden flex flex-col"
             >
-              <div className="h-11 px-4 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center justify-between gap-2">
+              <div className="h-11 px-4 border-b border-[var(--card-border)] chrome-bar flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-[var(--foreground)]">
                   <Box size={14} strokeWidth={1.75} className="text-[var(--accent)]" />
                   <span>Create Node</span>
@@ -1273,7 +1294,7 @@ function CanvasInner() {
                   </button>
                   <button
                     type="submit"
-                    className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 flex items-center gap-1 transition-opacity"
+                    className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-95 flex items-center gap-1 transition-all btn-tactile btn-primary-depth"
                   >
                     <Plus size={12} strokeWidth={2} />
                     <span>Create Node</span>

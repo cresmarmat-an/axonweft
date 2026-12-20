@@ -559,7 +559,6 @@ impl Default for GlobalConfig {
         enabled_providers.insert("claude".to_string(), true);
         enabled_providers.insert("antigravity".to_string(), true);
         enabled_providers.insert("codex".to_string(), true);
-        enabled_providers.insert("gemini".to_string(), true);
         enabled_providers.insert("direct_api".to_string(), false);
 
         Self {
@@ -616,6 +615,153 @@ pub struct ActivityStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowCanvas {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub graph: FlowGraph,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTaskItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    #[serde(default)]
+    pub owner_model: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDecision {
+    pub id: String,
+    pub summary: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub author_model: Option<String>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTurnDigest {
+    pub id: String,
+    pub timestamp: String,
+    #[serde(default)]
+    pub session_title: String,
+    pub provider: String,
+    pub model: String,
+    pub role: String,
+    pub summary: String,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMemory {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: String,
+    #[serde(default)]
+    pub overview: String,
+    #[serde(default)]
+    pub conventions: Vec<String>,
+    #[serde(default)]
+    pub tasks: Vec<MemoryTaskItem>,
+    #[serde(default)]
+    pub decisions: Vec<MemoryDecision>,
+    #[serde(default)]
+    pub recent_turns: Vec<MemoryTurnDigest>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl Default for ProjectMemory {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            overview: String::new(),
+            conventions: Vec::new(),
+            tasks: Vec::new(),
+            decisions: Vec::new(),
+            recent_turns: Vec::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentSpec {
+    #[serde(default)]
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default = "default_subagent_role")]
+    pub role: String,
+    pub task: String,
+    #[serde(default)]
+    pub file_scope: Vec<String>,
+}
+
+fn default_subagent_role() -> String {
+    "code".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRunSummary {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub role: String,
+    pub task: String,
+    pub status: String,
+    pub summary: String,
+    #[serde(default)]
+    pub output_excerpt: String,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaFileKind {
+    Markdown,
+    Pdf,
+    Image,
+    Video,
+    Audio,
+    Text,
+    Binary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFilePayload {
+    pub path: String,
+    pub name: String,
+    pub is_external: bool,
+    pub mime_type: String,
+    pub kind: MediaFileKind,
+    pub byte_size: u64,
+    #[serde(default)]
+    pub base64_data: Option<String>,
+    #[serde(default)]
+    pub text_content: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TurnSegment {
     Thought {
@@ -625,6 +771,10 @@ pub enum TurnSegment {
     Tools {
         id: String,
         steps: Vec<ActivityStep>,
+    },
+    Subagent {
+        id: String,
+        agent: SubagentRunSummary,
     },
     Text {
         id: String,
@@ -719,6 +869,10 @@ pub struct ChatMessage {
 pub struct TurnRevertResult {
     pub checkpoint_id: String,
     pub graph: FlowGraph,
+    #[serde(default)]
+    pub workflows: Vec<WorkflowCanvas>,
+    #[serde(default)]
+    pub active_workflow_id: String,
     pub spec: CompiledSpec,
     pub restored_files: usize,
     pub deleted_files: usize,
@@ -816,6 +970,10 @@ pub struct ChatSession {
     #[serde(default)]
     pub tagged_node_ids: Vec<String>,
     #[serde(default)]
+    pub tagged_workflows: Vec<String>,
+    #[serde(default)]
+    pub pinned_agents: Vec<String>,
+    #[serde(default)]
     pub context_used: u64,
     #[serde(default)]
     pub context_size: u64,
@@ -888,6 +1046,12 @@ pub struct WorkspaceLoadResult {
     pub trusted: bool,
     pub git_branch: Option<String>,
     pub graph: FlowGraph,
+    #[serde(default)]
+    pub workflows: Vec<WorkflowCanvas>,
+    #[serde(default)]
+    pub active_workflow_id: String,
+    #[serde(default)]
+    pub memory: ProjectMemory,
     pub config: ProjectConfig,
     pub chat: Vec<ChatMessage>,
     #[serde(default)]
@@ -971,6 +1135,10 @@ pub enum AgentEvent {
     FlowPatchProposed {
         provider: String,
         patch: FlowPatch,
+    },
+    SubagentUpdate {
+        provider: String,
+        agent: SubagentRunSummary,
     },
     TurnComplete {
         provider: String,

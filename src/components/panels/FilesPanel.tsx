@@ -195,6 +195,9 @@ export function FilesPanel() {
   const [committing, setCommitting] = useState(false);
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const cancelRenameRef = useRef(false);
+  const renameBusyRef = useRef(false);
+  const createBusyRef = useRef(false);
 
   useEffect(() => {
     const onOpenSearch = () => setTab('search');
@@ -286,7 +289,7 @@ export function FilesPanel() {
   };
 
   const commitInlineCreate = async () => {
-    if (!inlineCreate) return;
+    if (!inlineCreate || createBusyRef.current) return;
     const cleaned = inlineCreateName
       .trim()
       .replace(/\\/g, '/')
@@ -295,21 +298,29 @@ export function FilesPanel() {
       setInlineCreate(null);
       return;
     }
+    createBusyRef.current = true;
     const targetPath = inlineCreate.parentDir ? `${inlineCreate.parentDir}/${cleaned}` : cleaned;
-    const ok =
-      inlineCreate.kind === 'file'
-        ? await createWorkspaceFile(targetPath)
-        : await createWorkspaceDir(targetPath);
-    if (ok) {
-      if (inlineCreate.kind === 'dir') {
-        expandDirPath(targetPath);
+    const kind = inlineCreate.kind;
+    try {
+      const ok =
+        kind === 'file'
+          ? await createWorkspaceFile(targetPath)
+          : await createWorkspaceDir(targetPath);
+      if (ok) {
+        if (kind === 'dir') {
+          expandDirPath(targetPath);
+        }
+        setInlineCreateName('');
+        setInlineCreate(null);
       }
-      setInlineCreateName('');
-      setInlineCreate(null);
+    } finally {
+      createBusyRef.current = false;
     }
   };
 
   const beginRename = (path: string, isDir: boolean, currentName: string) => {
+    cancelRenameRef.current = false;
+    renameBusyRef.current = false;
     setContextMenu(null);
     setInlineCreate(null);
     setRenamingItem({ path, isDir });
@@ -317,7 +328,12 @@ export function FilesPanel() {
   };
 
   const commitRename = async () => {
-    if (!renamingItem) return;
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      setRenamingItem(null);
+      return;
+    }
+    if (!renamingItem || renameBusyRef.current) return;
     const cleaned = renameDraft
       .trim()
       .replace(/\\/g, '/')
@@ -336,12 +352,18 @@ export function FilesPanel() {
       setRenamingItem(null);
       return;
     }
-    const ok = renamingItem.isDir
-      ? await renameWorkspaceDir(renamingItem.path, nextPath)
-      : await renameWorkspaceFile(renamingItem.path, nextPath);
-    if (ok) {
-      setRenamingItem(null);
-      setRenameDraft('');
+    renameBusyRef.current = true;
+    const item = renamingItem;
+    setRenamingItem(null);
+    try {
+      const ok = item.isDir
+        ? await renameWorkspaceDir(item.path, nextPath)
+        : await renameWorkspaceFile(item.path, nextPath);
+      if (ok) {
+        setRenameDraft('');
+      }
+    } finally {
+      renameBusyRef.current = false;
     }
   };
 
@@ -457,6 +479,7 @@ export function FilesPanel() {
                         void commitRename();
                       } else if (ev.key === 'Escape') {
                         ev.preventDefault();
+                        cancelRenameRef.current = true;
                         setRenamingItem(null);
                       }
                     }}
@@ -600,6 +623,7 @@ export function FilesPanel() {
                     void commitRename();
                   } else if (ev.key === 'Escape') {
                     ev.preventDefault();
+                    cancelRenameRef.current = true;
                     setRenamingItem(null);
                   }
                 }}
@@ -688,15 +712,15 @@ export function FilesPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-2 border-b border-[var(--card-border)] flex items-center justify-between gap-1.5 shrink-0">
+      <div className="h-8 px-2 border-b border-[var(--card-border)] chrome-bar flex items-center justify-between gap-1.5 shrink-0">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setTab('explorer')}
-            className={`h-6 px-2 rounded-md text-xs transition-colors ${
+            className={`h-6 px-2 rounded-md text-xs transition-all ${
               tab === 'explorer'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
             }`}
           >
             Explorer
@@ -704,10 +728,10 @@ export function FilesPanel() {
           <button
             type="button"
             onClick={() => setTab('search')}
-            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-all ${
               tab === 'search'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
             }`}
           >
             <Search size={11} strokeWidth={1.75} />
@@ -719,10 +743,10 @@ export function FilesPanel() {
               setTab('changes');
               void refreshGitStatus();
             }}
-            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-colors ${
+            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-all ${
               tab === 'changes'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
             }`}
           >
             <GitBranch size={11} strokeWidth={1.75} />

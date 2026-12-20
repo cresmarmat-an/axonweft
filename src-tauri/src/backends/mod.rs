@@ -3,7 +3,6 @@ pub mod claude;
 pub mod codex;
 pub mod custom_cli;
 pub mod direct_api;
-pub mod gemini;
 
 use std::collections::HashMap;
 use std::fs;
@@ -98,14 +97,12 @@ pub async fn detect_all_providers_async(
     let g_claude = global.clone();
     let g_agy = global.clone();
     let g_codex = global.clone();
-    let g_gemini = global.clone();
     let g_direct = global.clone();
     let custom_clis = global.custom_clis.clone();
 
     let claude_fut = detect_claude_async(g_claude, strip);
     let agy_fut = tokio::task::spawn_blocking(move || detect_antigravity(&g_agy));
     let codex_fut = tokio::task::spawn_blocking(move || detect_codex(&g_codex, strip));
-    let gemini_fut = tokio::task::spawn_blocking(move || detect_gemini(&g_gemini));
     let custom_futs = join_all(
         custom_clis
             .into_iter()
@@ -113,11 +110,10 @@ pub async fn detect_all_providers_async(
     );
     let direct_fut = detect_direct_api(&g_direct);
 
-    let (claude_res, agy_res, codex_res, gemini_res, custom_results, direct_res) = tokio::join!(
+    let (claude_res, agy_res, codex_res, custom_results, direct_res) = tokio::join!(
         claude_fut,
         agy_fut,
         codex_fut,
-        gemini_fut,
         custom_futs,
         direct_fut
     );
@@ -129,9 +125,6 @@ pub async fn detect_all_providers_async(
     }
     if let Ok(codex) = codex_res {
         results.push(codex);
-    }
-    if let Ok(gemini) = gemini_res {
-        results.push(gemini);
     }
     for item in custom_results {
         if let Ok(custom) = item {
@@ -594,35 +587,6 @@ fn probe_codex_app_server_models(resolved: &ResolvedCommand, removed_env: &[&str
     discovered
 }
 
-fn has_gemini_cli_auth() -> bool {
-    for env_key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"] {
-        if std::env::var(env_key).is_ok_and(|v| !v.trim().is_empty()) {
-            return true;
-        }
-    }
-    let Some(home) = dirs::home_dir() else {
-        return false;
-    };
-    let gemini_dir = home.join(".gemini");
-    if let Ok(meta) = fs::metadata(gemini_dir.join("oauth_creds.json")) {
-        if meta.len() > 10 {
-            return true;
-        }
-    }
-    if let Ok(raw) = fs::read_to_string(gemini_dir.join("google_accounts.json")) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if val
-                .get("active")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 struct ClaudeProbeResult {
     detection: ProviderDetection,
     config_dir: Option<PathBuf>,
@@ -921,72 +885,6 @@ fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection
     }
 }
 
-fn detect_gemini(global: &GlobalConfig) -> ProviderDetection {
-    let custom_path = global.custom_binary_paths.get("gemini").map(String::as_str);
-    let enabled = global
-        .enabled_providers
-        .get("gemini")
-        .copied()
-        .unwrap_or(true);
-    let resolved = resolve_executable("gemini", custom_path);
-    let mut installed = false;
-    let mut authenticated = false;
-    let mut version = None;
-    let mut binary_path = None;
-    let mut models = Vec::new();
-    let mut status_detail = "Not installed on PATH".to_string();
-
-    if let Some(cmd) = resolved {
-        installed = true;
-        binary_path = Some(cmd.display_path.clone());
-        if let Ok(ver) = run_probe_resolved(&cmd, &["--version"], None, 4, &[]) {
-            if ver.success {
-                version = Some(ver.stdout.trim().to_string());
-            }
-        }
-
-        let has_auth = has_gemini_cli_auth();
-        if has_auth {
-            authenticated = true;
-            if let Ok(out) = run_probe_resolved(&cmd, &["models", "-o", "json"], None, 8, &[]) {
-                if out.success {
-                    models = parse_cli_model_list(&out.stdout);
-                }
-            }
-            if models.is_empty() {
-                if let Ok(out) = run_probe_resolved(&cmd, &["--list-models"], None, 8, &[]) {
-                    if out.success {
-                        models = parse_cli_model_list(&out.stdout);
-                    }
-                }
-            }
-            status_detail = if models.is_empty() {
-                "Ready (Google OAuth / GEMINI_API_KEY)".to_string()
-            } else {
-                format!("Ready ({} live models from Gemini CLI)", models.len())
-            };
-        } else {
-            status_detail = "Installed; authenticate via Terminal (`gemini`)".to_string();
-        }
-    }
-
-    ProviderDetection {
-        id: "gemini".to_string(),
-        name: "Gemini CLI".to_string(),
-        short_name: "Gemini".to_string(),
-        kind: "cli".to_string(),
-        installed,
-        authenticated,
-        enabled,
-        binary_path,
-        version,
-        models,
-        status_detail,
-        supports_native_approval: false,
-        login_command: Some("gemini".to_string()),
-    }
-}
-
 fn detect_custom_cli(custom: &CustomCliConfig) -> ProviderDetection {
     let resolved = resolve_executable(&custom.binary, Some(&custom.binary));
     let mut installed = false;
@@ -1230,9 +1128,8 @@ pub async fn execute_backend_request(
 ) -> AxonResult<String> {
     match req.provider_id.as_str() {
         "claude" => claude::run(req, events_tx, approvals, job, cancel).await,
-        "antigravity" => antigravity::run(req, events_tx, approvals, job, cancel).await,
+        "antigravity" | "gemini" => antigravity::run(req, events_tx, approvals, job, cancel).await,
         "codex" => codex::run(req, events_tx, job, cancel).await,
-        "gemini" => gemini::run(req, events_tx, job, cancel).await,
         "direct_api" => direct_api::run(req, events_tx, approvals, cancel).await,
         _ => {
             if req.custom_cli.is_some() {

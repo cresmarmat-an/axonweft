@@ -1,19 +1,27 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use chrono::Utc;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use crate::backends::{execute_backend_request, ApprovalBroker, BackendRequest};
+use crate::backends::{
+    detect_all_providers_async, execute_backend_request, ApprovalBroker, BackendRequest,
+};
 use crate::compiler::compile_graph;
 use crate::diagnostics::DiagnosticsLogger;
 use crate::error::{AxonError, AxonResult};
 use crate::mcp_bridge::HarnessBridgeHandle;
+use crate::memory::{
+    build_project_memory_prompt_block, load_or_init_project_memory, record_turn_in_memory,
+};
 use crate::process::{configure_tokio_command, run_probe_command, JobProcessHandle};
 use crate::security::{canonicalize_inside_root, check_command_denied, check_path_denied};
 use crate::skills::build_active_skills_prompt;
@@ -23,9 +31,10 @@ use crate::storage::{
 };
 use crate::tasks::BackgroundTaskManager;
 use crate::types::{
-    ActivityStep, AgentEvent, ChatAttachment, ChatMessage, DiffPayload, ExecutionMode, FlowEdge,
-    FlowGraph, FlowNode, FlowPatch, HookEvent, McpServerConfig, NodePort, NodeRunState, NodeType,
-    ProjectConfig, RunRecord, TurnInterruption, TurnSegment,
+    ActivityStep, AgentEvent, ApprovalMode, ChatAttachment, ChatMessage, DiffPayload,
+    ExecutionMode, FlowEdge, FlowGraph, FlowNode, FlowPatch, HookEvent, McpServerConfig,
+    MemoryTurnDigest, NodePort, NodeRunState, NodeType, ProjectConfig, ProviderDetection,
+    RunRecord, SubagentRunSummary, SubagentSpec, TurnInterruption, TurnSegment, WorkflowCanvas,
 };
 
 #[derive(Clone, Serialize)]
@@ -42,10 +51,14 @@ struct ActiveCancellation {
     job: JobProcessHandle,
 }
 
+#[derive(Clone)]
 pub struct ExecutionEngine {
     run_locks: Arc<RunLockManager>,
     approvals: ApprovalBroker,
-    active: Arc<Mutex<Option<ActiveCancellation>>>,
+    active_runs: Arc<Mutex<HashMap<String, ActiveCancellation>>>,
+    active_turn_tx: Arc<Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>>,
+    file_claims: Arc<AsyncMutex<HashSet<String>>>,
+    file_claims_notify: Arc<Notify>,
     diagnostics: Arc<DiagnosticsLogger>,
     bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
     tasks: BackgroundTaskManager,
@@ -56,7 +69,10 @@ impl ExecutionEngine {
         Self {
             run_locks: Arc::new(RunLockManager::default()),
             approvals: ApprovalBroker::default(),
-            active: Arc::new(Mutex::new(None)),
+            active_runs: Arc::new(Mutex::new(HashMap::new())),
+            active_turn_tx: Arc::new(Mutex::new(None)),
+            file_claims: Arc::new(AsyncMutex::new(HashSet::new())),
+            file_claims_notify: Arc::new(Notify::new()),
             diagnostics,
             bridge: Arc::new(Mutex::new(None)),
             tasks,
@@ -92,32 +108,376 @@ impl ExecutionEngine {
 
     pub fn stop_active(&self) -> bool {
         self.approvals.cancel_all();
-        if let Ok(mut guard) = self.active.lock() {
-            if let Some(handle) = guard.take() {
+        if let Ok(mut guard) = self.active_runs.lock() {
+            if guard.is_empty() {
+                return false;
+            }
+            for (_, handle) in guard.drain() {
                 handle.token.cancel();
                 handle.job.terminate_tree();
-                return true;
             }
+            return true;
         }
         false
     }
 
-    fn set_active(&self, token: CancellationToken, job: JobProcessHandle) {
-        if let Ok(mut guard) = self.active.lock() {
-            *guard = Some(ActiveCancellation { token, job });
+    fn register_active(&self, id: String, token: CancellationToken, job: JobProcessHandle) {
+        if let Ok(mut guard) = self.active_runs.lock() {
+            guard.insert(id, ActiveCancellation { token, job });
         }
     }
 
-    fn clear_active(&self) {
-        if let Ok(mut guard) = self.active.lock() {
-            *guard = None;
+    fn unregister_active(&self, id: &str) {
+        if let Ok(mut guard) = self.active_runs.lock() {
+            guard.remove(id);
+        }
+    }
+
+    fn set_active_turn_tx(&self, tx: Option<mpsc::UnboundedSender<AgentEvent>>) {
+        if let Ok(mut guard) = self.active_turn_tx.lock() {
+            *guard = tx;
+        }
+    }
+
+    fn emit_subagent_event(&self, app: &Option<AppHandle>, summary: &SubagentRunSummary) {
+        let ev = AgentEvent::SubagentUpdate {
+            provider: summary.provider.clone(),
+            agent: summary.clone(),
+        };
+        let forwarded_to_parent = self
+            .active_turn_tx
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|tx| tx.send(ev.clone()).is_ok());
+        if !forwarded_to_parent {
+            if let Some(ref handle) = app {
+                let _ = handle.emit("agent://event", &ev);
+            }
         }
     }
 
     /*
+        List all connected, enabled CLIs and their live models available for
+        cross-CLI subagent delegation.
+    */
+    pub async fn list_available_agents(
+        &self,
+        root: Option<&Path>,
+    ) -> AxonResult<Vec<ProviderDetection>> {
+        let global = load_global_config()?;
+        let project = root.and_then(|r| load_project_config(r).ok());
+        let all = detect_all_providers_async(global, project).await;
+        Ok(all
+            .into_iter()
+            .filter(|p| p.installed && p.authenticated && p.enabled && !p.models.is_empty())
+            .collect())
+    }
+
+    async fn acquire_file_scope(&self, raw_scope: &[String]) -> Vec<String> {
+        let normalized: Vec<String> = raw_scope
+            .iter()
+            .map(|s| s.trim().replace('\\', "/").trim_start_matches("./").to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let wanted: Vec<String> = if normalized.is_empty() {
+            vec!["*".to_string()]
+        } else {
+            normalized
+        };
+
+        loop {
+            let mut guard = self.file_claims.lock().await;
+            let conflict = guard.contains("*")
+                || (wanted.iter().any(|w| w == "*") && !guard.is_empty())
+                || wanted.iter().any(|w| {
+                    guard.iter().any(|held| {
+                        held == w
+                            || held.starts_with(&format!("{w}/"))
+                            || w.starts_with(&format!("{held}/"))
+                    })
+                });
+            if !conflict {
+                for item in &wanted {
+                    guard.insert(item.clone());
+                }
+                return wanted;
+            }
+            drop(guard);
+            self.file_claims_notify.notified().await;
+        }
+    }
+
+    async fn release_file_scope(&self, claimed: &[String]) {
+        if claimed.is_empty() {
+            return;
+        }
+        let mut guard = self.file_claims.lock().await;
+        for item in claimed {
+            guard.remove(item);
+        }
+        drop(guard);
+        self.file_claims_notify.notify_waiters();
+    }
+
+    /*
+        Run a cross-CLI subagent on any available provider and model. Read-only
+        roles (`explore`, `plan`, `review`) run concurrently without lock
+        contention; `code` subagents coordinate overlapping file scopes cleanly
+        while sharing the project's living memory.
+    */
+    pub async fn run_subagent(
+        &self,
+        app: Option<AppHandle>,
+        root: PathBuf,
+        mut spec: SubagentSpec,
+    ) -> AxonResult<SubagentRunSummary> {
+        if spec.id.trim().is_empty() {
+            spec.id = format!("sub-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        }
+        let role = match spec.role.trim().to_ascii_lowercase().as_str() {
+            "explore" | "plan" | "review" => spec.role.trim().to_ascii_lowercase(),
+            _ => "code".to_string(),
+        };
+        let is_read_only = matches!(role.as_str(), "explore" | "plan" | "review");
+        let provider_id = if spec.provider.trim().is_empty() || spec.provider.trim() == "gemini" {
+            "antigravity".to_string()
+        } else {
+            spec.provider.trim().to_string()
+        };
+        let model = spec.model.trim().to_string();
+        let task_text = spec.task.trim().to_string();
+        if task_text.is_empty() {
+            return Err(AxonError::InvalidInput("Subagent task cannot be empty.".to_string()));
+        }
+
+        let global = load_global_config()?;
+        let config = load_project_config(&root).unwrap_or_default();
+        let memory = load_or_init_project_memory(&root).unwrap_or_default();
+        let memory_block = build_project_memory_prompt_block(&memory);
+
+        let scope_note = if is_read_only {
+            "You are running as a READ-ONLY subagent. Inspect files, search, analyze, and report concise findings. Do NOT modify workspace files.".to_string()
+        } else if spec.file_scope.is_empty() {
+            "You are running as a CODING subagent inside the project workspace. Implement the requested task cleanly and verify your changes.".to_string()
+        } else {
+            format!(
+                "You are running as a CODING subagent with exclusive write scope limited to: {}. Only edit files inside this scope.",
+                spec.file_scope.join(", ")
+            )
+        };
+
+        let subagent_prompt = format!(
+            "You are an Axonweft subagent (id: {}, role: {role}) collaborating with a lead agent in this workspace.\n{scope_note}\nReturn a clear, concise summary of your findings, edits, and verification results.\n\n{memory_block}## Delegated Task\n{task_text}",
+            spec.id
+        );
+
+        let running_summary = SubagentRunSummary {
+            id: spec.id.clone(),
+            provider: provider_id.clone(),
+            model: if model.is_empty() {
+                "default".to_string()
+            } else {
+                model.clone()
+            },
+            role: role.clone(),
+            task: task_text.clone(),
+            status: "running".to_string(),
+            summary: format!("Running {role} task on {provider_id}..."),
+            output_excerpt: String::new(),
+            touched_files: Vec::new(),
+            duration_ms: None,
+        };
+        self.emit_subagent_event(&app, &running_summary);
+
+        let claimed_scope = if is_read_only {
+            Vec::new()
+        } else {
+            self.acquire_file_scope(&spec.file_scope).await
+        };
+
+        let before_fp = if is_read_only {
+            BTreeMap::new()
+        } else {
+            capture_workspace_file_fingerprints(&root)
+        };
+
+        let custom_cli = global
+            .custom_clis
+            .iter()
+            .find(|c| c.id == provider_id)
+            .cloned();
+
+        let req = BackendRequest {
+            workspace_root: root.clone(),
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            prompt: subagent_prompt,
+            attachments: Vec::new(),
+            effort: config.effort,
+            approval_mode: if is_read_only {
+                ApprovalMode::Plan
+            } else {
+                ApprovalMode::AcceptEdits
+            },
+            session_id: None,
+            plan_only: is_read_only,
+            strip_api_keys: config.strip_api_keys,
+            antigravity_transport: config.antigravity_transport.clone(),
+            custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
+            custom_cli,
+            direct_api_vendor: global.direct_api_vendor,
+            direct_api_base_url: global.direct_api_base_url.clone(),
+            mcp_servers: Vec::new(),
+        };
+
+        let started = std::time::Instant::now();
+        let cancel = CancellationToken::new();
+        let job = JobProcessHandle::new_kill_on_close();
+        let run_key = format!("subagent:{}", spec.id);
+        self.register_active(run_key.clone(), cancel.clone(), job.clone());
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let drain = tokio::spawn(async move {
+            let mut partial = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let AgentEvent::TextDelta { text, .. } = ev {
+                    partial.push_str(&text);
+                }
+            }
+            partial
+        });
+
+        let exec_res = execute_backend_request(
+            req,
+            tx,
+            self.approvals.clone(),
+            job,
+            cancel,
+        )
+        .await;
+
+        self.unregister_active(&run_key);
+        let partial_out = drain.await.unwrap_or_default();
+        self.release_file_scope(&claimed_scope).await;
+
+        let touched_files = if is_read_only {
+            Vec::new()
+        } else {
+            let after_fp = capture_workspace_file_fingerprints(&root);
+            diff_workspace_fingerprints(&before_fp, &after_fp)
+        };
+        let duration_ms = Some(started.elapsed().as_millis() as u64);
+        let display_model = if model.is_empty() {
+            "default".to_string()
+        } else {
+            model
+        };
+
+        let final_summary = match exec_res {
+            Ok(text) => {
+                let effective = if text.trim().is_empty() {
+                    partial_out
+                } else {
+                    text
+                };
+                let first_line = summarize_output_line(&effective, "Subagent completed.");
+                SubagentRunSummary {
+                    id: spec.id,
+                    provider: provider_id.clone(),
+                    model: display_model.clone(),
+                    role: role.clone(),
+                    task: task_text,
+                    status: "completed".to_string(),
+                    summary: first_line,
+                    output_excerpt: effective.chars().take(6000).collect(),
+                    touched_files: touched_files.clone(),
+                    duration_ms,
+                }
+            }
+            Err(err) => SubagentRunSummary {
+                id: spec.id,
+                provider: provider_id.clone(),
+                model: display_model.clone(),
+                role: role.clone(),
+                task: task_text,
+                status: "failed".to_string(),
+                summary: format!("Subagent failed: {err}"),
+                output_excerpt: if partial_out.trim().is_empty() {
+                    err.to_string()
+                } else {
+                    partial_out.chars().take(4000).collect()
+                },
+                touched_files: touched_files.clone(),
+                duration_ms,
+            },
+        };
+
+        self.emit_subagent_event(&app, &final_summary);
+        if let Ok(updated_mem) = record_turn_in_memory(
+            &root,
+            MemoryTurnDigest {
+                id: String::new(),
+                timestamp: Utc::now().to_rfc3339(),
+                session_title: "Subagent".to_string(),
+                provider: provider_id,
+                model: display_model,
+                role: format!("subagent:{role}"),
+                summary: final_summary.summary.clone(),
+                touched_files,
+            },
+        ) {
+            if let Some(ref handle) = app {
+                let _ = handle.emit("workspace://memory-updated", &updated_mem);
+            }
+        }
+
+        Ok(final_summary)
+    }
+
+    pub async fn run_parallel_subagents(
+        &self,
+        app: Option<AppHandle>,
+        root: PathBuf,
+        specs: Vec<SubagentSpec>,
+    ) -> AxonResult<Vec<SubagentRunSummary>> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let capped: Vec<SubagentSpec> = specs.into_iter().take(6).collect();
+        let futs = capped.into_iter().map(|spec| {
+            let engine = self.clone();
+            let app_ref = app.clone();
+            let root_ref = root.clone();
+            async move {
+                match engine.run_subagent(app_ref, root_ref, spec.clone()).await {
+                    Ok(summary) => summary,
+                    Err(err) => SubagentRunSummary {
+                        id: if spec.id.is_empty() {
+                            format!("sub-{}", &Uuid::new_v4().simple().to_string()[..8])
+                        } else {
+                            spec.id
+                        },
+                        provider: spec.provider,
+                        model: spec.model,
+                        role: spec.role,
+                        task: spec.task,
+                        status: "failed".to_string(),
+                        summary: err.to_string(),
+                        output_excerpt: err.to_string(),
+                        touched_files: Vec::new(),
+                        duration_ms: None,
+                    },
+                }
+            }
+        });
+        Ok(join_all(futs).await)
+    }
+
+    /*
         Run an interactive chat turn scoped to a specific chat tab session,
-        carrying session-tagged skills/files/nodes, external attachments, and
-        isolated per-tab provider session IDs.
+        carrying session-tagged skills/files/nodes/workflows, pinned cross-CLI
+        subagents, shared project memory, and isolated per-tab provider sessions.
     */
     #[allow(clippy::too_many_arguments)]
     pub async fn run_chat_turn(
@@ -135,6 +495,9 @@ impl ExecutionEngine {
         tagged_files: Vec<String>,
         tagged_nodes: Vec<FlowNode>,
         prior_messages_override: Option<Vec<ChatMessage>>,
+        session_title: Option<String>,
+        tagged_workflows: Vec<WorkflowCanvas>,
+        pinned_agents: Vec<String>,
     ) -> AxonResult<ChatMessage> {
         let global = load_global_config()?;
         if !isolated_session {
@@ -197,6 +560,10 @@ impl ExecutionEngine {
             .cloned()
             .collect();
 
+        let memory = load_or_init_project_memory(&root).unwrap_or_default();
+        let memory_block = build_project_memory_prompt_block(&memory);
+        let before_fp = capture_workspace_file_fingerprints(&root);
+
         let full_prompt = build_chat_prompt(
             &root,
             &user_prompt,
@@ -210,6 +577,9 @@ impl ExecutionEngine {
             &effective_pinned,
             &tagged_files,
             &tagged_nodes,
+            &tagged_workflows,
+            &pinned_agents,
+            &memory_block,
             &config.deny_rules,
         );
 
@@ -255,11 +625,13 @@ impl ExecutionEngine {
 
         let cancel = CancellationToken::new();
         let job = JobProcessHandle::new_kill_on_close();
-        self.set_active(cancel.clone(), job.clone());
+        let lead_run_id = format!("lead-{}", Uuid::new_v4().simple());
+        self.register_active(lead_run_id.clone(), cancel.clone(), job.clone());
 
         let turn_started = std::time::Instant::now();
         run_hooks(&root, &config, HookEvent::SessionStart);
         let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        self.set_active_turn_tx(Some(tx.clone()));
 
         let app_clone = app.clone();
         let collector = tokio::spawn(async move {
@@ -377,6 +749,9 @@ impl ExecutionEngine {
                             request_id: Some(request_id.clone()),
                         });
                     }
+                    AgentEvent::SubagentUpdate { agent, .. } => {
+                        upsert_subagent_segment(&mut segments, agent.clone());
+                    }
                     _ => {}
                 }
             }
@@ -400,7 +775,8 @@ impl ExecutionEngine {
         )
         .await;
 
-        self.clear_active();
+        self.set_active_turn_tx(None);
+        self.unregister_active(&lead_run_id);
         run_hooks(&root, &config, HookEvent::Stop);
 
         let (mut steps, mut segments, thinking, partial_text, last_diff, new_session, quota_signal) =
@@ -541,14 +917,18 @@ impl ExecutionEngine {
                         Some(TurnSegment::Tools { id, steps })
                     }
                 }
+                TurnSegment::Subagent { id, agent } => Some(TurnSegment::Subagent { id, agent }),
             })
             .collect();
+
+        let after_fp = capture_workspace_file_fingerprints(&root);
+        let touched_files = diff_workspace_fingerprints(&before_fp, &after_fp);
 
         let assistant_msg = ChatMessage {
             id: format!("msg-{}", Uuid::new_v4()),
             timestamp: Utc::now().to_rfc3339(),
             role: "assistant".to_string(),
-            text: cleaned_text,
+            text: cleaned_text.clone(),
             meta: Some(format!("{provider_id} / {display_model} ({:?})", config.effort)),
             scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
             attachments: Vec::new(),
@@ -563,6 +943,28 @@ impl ExecutionEngine {
             flow_patch,
         };
         append_chat_message(&root, &assistant_msg)?;
+
+        let turn_digest_summary = if !cleaned_text.trim().is_empty() {
+            summarize_output_line(&cleaned_text, &user_prompt)
+        } else {
+            summarize_output_line(&user_prompt, "Completed chat turn")
+        };
+        if let Ok(updated_mem) = record_turn_in_memory(
+            &root,
+            MemoryTurnDigest {
+                id: String::new(),
+                timestamp: assistant_msg.timestamp.clone(),
+                session_title: session_title.unwrap_or_else(|| "Chat".to_string()),
+                provider: provider_id,
+                model: display_model.to_string(),
+                role: "lead".to_string(),
+                summary: turn_digest_summary,
+                touched_files,
+            },
+        ) {
+            let _ = app.emit("workspace://memory-updated", &updated_mem);
+        }
+
         Ok(assistant_msg)
     }
 
@@ -618,9 +1020,15 @@ impl ExecutionEngine {
             None
         };
 
+        let before_flow_fp = capture_workspace_file_fingerprints(&root);
+        let memory_block = load_or_init_project_memory(&root)
+            .map(|m| build_project_memory_prompt_block(&m))
+            .unwrap_or_default();
+
         let cancel = CancellationToken::new();
         let job = JobProcessHandle::new_kill_on_close();
-        self.set_active(cancel.clone(), job.clone());
+        let flow_run_id = format!("flow-{}", Uuid::new_v4().simple());
+        self.register_active(flow_run_id.clone(), cancel.clone(), job.clone());
 
         run_hooks(&root, &config, HookEvent::SessionStart);
 
@@ -669,12 +1077,12 @@ impl ExecutionEngine {
                     }
                     let prompt = if plan_only {
                         format!(
-                            "Perform a read-only architectural audit of this specification against the repository. Do not edit files.\n\n{}",
+                            "Perform a read-only architectural audit of this specification against the repository. Do not edit files.\n\n{memory_block}{}",
                             spec.markdown
                         )
                     } else {
                         format!(
-                            "Implement this deterministic specification in the current workspace.\n\n{}",
+                            "Implement this deterministic specification in the current workspace.\n\n{memory_block}{}",
                             spec.markdown
                         )
                     };
@@ -1199,7 +1607,7 @@ impl ExecutionEngine {
             ));
         }
 
-        self.clear_active();
+        self.unregister_active(&flow_run_id);
         run_hooks(&root, &config, HookEvent::Stop);
 
         let backend_label = if used_providers.len() > 1 {
@@ -1214,10 +1622,10 @@ impl ExecutionEngine {
         let record = RunRecord {
             id: format!("run-{}", Uuid::new_v4()),
             timestamp: Utc::now().to_rfc3339(),
-            kind,
-            status,
+            kind: kind.clone(),
+            status: status.clone(),
             spec_hash: spec.hash,
-            backend_label,
+            backend_label: backend_label.clone(),
             node_count: graph.nodes.len(),
             checkpoint_id: checkpoint.as_ref().map(|c| c.id.clone()),
             git_ref: checkpoint.and_then(|c| c.git_ref),
@@ -1226,6 +1634,27 @@ impl ExecutionEngine {
             failed_node_id,
         };
         append_run_record(&root, &record)?;
+        let after_flow_fp = capture_workspace_file_fingerprints(&root);
+        let flow_touched = diff_workspace_fingerprints(&before_flow_fp, &after_flow_fp);
+        if let Ok(updated_mem) = record_turn_in_memory(
+            &root,
+            MemoryTurnDigest {
+                id: String::new(),
+                timestamp: record.timestamp.clone(),
+                session_title: "Workflow Run".to_string(),
+                provider: backend_label,
+                model: if config.default_model.trim().is_empty() {
+                    "default".to_string()
+                } else {
+                    config.default_model.clone()
+                },
+                role: kind,
+                summary: format!("Workflow run ({} nodes) finished with status: {status}", graph.nodes.len()),
+                touched_files: flow_touched,
+            },
+        ) {
+            let _ = app.emit("workspace://memory-updated", &updated_mem);
+        }
         let _ = app.emit("run://complete", &record);
         Ok(record)
     }
@@ -1302,12 +1731,18 @@ fn build_chat_prompt(
     pinned_skills: &[String],
     tagged_files: &[String],
     tagged_nodes: &[FlowNode],
+    tagged_workflows: &[WorkflowCanvas],
+    pinned_agents: &[String],
+    memory_block: &str,
     deny_rules: &[String],
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str(
-        "You are operating inside Axonweft, a visual logic-flow coding harness with a Built-in Browser, Terminal, Background Task runner, and Canvas.\n\
-         When MCP tools named `axonweft_*` are available (`axonweft_browser_open`, `axonweft_browser_fetch`, `axonweft_terminal_run`, `axonweft_task_start`, `axonweft_task_logs`, `axonweft_task_stop`), use them directly to preview apps, inspect URLs, run commands, or manage dev servers.\n\
+        "You are operating inside Axonweft, a multi-CLI coding studio and visual workflow harness with Shared Project Memory, a Built-in Browser, Terminal, Background Task runner, and Multi-Canvas Workflows.\n\
+         When MCP tools named `axonweft_*` are available:\n\
+         - Use `axonweft_list_agents`, `axonweft_spawn_agent`, and `axonweft_spawn_parallel_agents` to delegate research (`explore`), architecture (`plan`), code reviews (`review`), or disjoint implementation tasks (`code` with `file_scope`) to ANY available model from ANY connected CLI.\n\
+         - Use `axonweft_memory_read` and `axonweft_memory_update` to keep shared project overview, conventions, tasks, and key technical decisions updated for every model and session.\n\
+         - Use `axonweft_browser_open`, `axonweft_browser_fetch`, `axonweft_terminal_run`, `axonweft_task_start`, `axonweft_task_logs`, and `axonweft_task_stop` to verify apps and run tools.\n\
          If MCP tools are unavailable on your backend, you can trigger a harness action with a fenced ```axonweft-action JSON block: {\"action\":\"browser_open\",\"url\":\"http://localhost:5173\"} or {\"action\":\"task_start\",\"label\":\"Dev Server\",\"command\":\"npm run dev\"}.\n\
          When the user asks you to create, design, scaffold, or modify Canvas flow nodes, \
          include ONE fenced ```axonweft-flow-patch JSON block matching this schema:\n\
@@ -1316,6 +1751,27 @@ fn build_chat_prompt(
          ```\n\
          Keep responses direct and grounded in the workspace.\n\n",
     );
+
+    if !memory_block.is_empty() {
+        prompt.push_str(memory_block);
+    }
+
+    if !pinned_agents.is_empty() {
+        prompt.push_str("Session-Pinned Collaborator Subagents (available via `axonweft_spawn_agent` / `axonweft_spawn_parallel_agents`):\n");
+        for agent in pinned_agents {
+            prompt.push_str(&format!("- {agent}\n"));
+        }
+        prompt.push('\n');
+    }
+
+    if !tagged_workflows.is_empty() {
+        prompt.push_str("Session-Tagged Workflow Canvases:\n");
+        for wf in tagged_workflows.iter().take(4) {
+            let compiled = compile_graph(&wf.name, &wf.graph);
+            prompt.push_str(&format!("### Workflow: {}\n{}\n", wf.name, compiled.markdown));
+        }
+        prompt.push('\n');
+    }
 
     let skills_block = build_active_skills_prompt(root, disabled_skills, pinned_skills);
     if !skills_block.is_empty() {
@@ -1518,6 +1974,106 @@ fn append_tool_segment(segments: &mut Vec<TurnSegment>, step: ActivityStep) {
         id: format!("seg-{}", segments.len() + 1),
         steps: vec![step],
     });
+}
+
+fn upsert_subagent_segment(segments: &mut Vec<TurnSegment>, agent: SubagentRunSummary) {
+    for seg in segments.iter_mut() {
+        if let TurnSegment::Subagent {
+            agent: existing, ..
+        } = seg
+        {
+            if existing.id == agent.id {
+                *existing = agent;
+                return;
+            }
+        }
+    }
+    segments.push(TurnSegment::Subagent {
+        id: format!("subseg-{}", agent.id),
+        agent,
+    });
+}
+
+fn summarize_output_line(raw: &str, fallback: &str) -> String {
+    let candidate = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))
+        .unwrap_or(fallback)
+        .trim_start_matches(['#', '-', '*', ' ']);
+    let trimmed = if candidate.is_empty() { fallback } else { candidate };
+    trimmed.chars().take(240).collect()
+}
+
+fn capture_workspace_file_fingerprints(root: &Path) -> BTreeMap<String, (u64, u128)> {
+    let mut out = BTreeMap::new();
+    collect_fingerprints_rec(root, root, &mut out);
+    out
+}
+
+fn collect_fingerprints_rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, (u64, u128)>) {
+    if out.len() >= 4000 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 4000 {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_lower = name.to_string_lossy().to_ascii_lowercase();
+        let path = entry.path();
+        if ft.is_dir() {
+            if matches!(
+                name_lower.as_str(),
+                ".axonweft" | ".git" | "node_modules" | "target" | "dist" | "build" | ".next"
+            ) {
+                continue;
+            }
+            collect_fingerprints_rec(root, &path, out);
+        } else if ft.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if let Ok(meta) = fs::metadata(&path) {
+                    let mtime_ms = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    out.insert(rel_str, (meta.len(), mtime_ms));
+                }
+            }
+        }
+    }
+}
+
+fn diff_workspace_fingerprints(
+    before: &BTreeMap<String, (u64, u128)>,
+    after: &BTreeMap<String, (u64, u128)>,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for (path, val) in after {
+        if before.get(path) != Some(val) {
+            changed.push(path.clone());
+        }
+    }
+    for path in before.keys() {
+        if !after.contains_key(path) {
+            changed.push(path.clone());
+        }
+    }
+    changed.sort();
+    changed.truncate(20);
+    changed
 }
 
 fn update_tool_step_result(

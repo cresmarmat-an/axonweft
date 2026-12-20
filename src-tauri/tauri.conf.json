@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Axonweft",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "dev.cresmarmatan.axonweft",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src http: https: blob: data:"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; object-src 'self' data: blob:; font-src 'self' data:; frame-src http: https: blob: data:"
     }
   },
   "bundle": {

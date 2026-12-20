@@ -285,9 +285,6 @@ export function SettingsModal() {
     if (provider === 'codex') {
       return `codex exec --sandbox ${mode === 'plan' ? 'read-only' : 'workspace-write'} --ask-for-approval ${mode === 'auto' ? 'never' : 'on-request'} -`;
     }
-    if (provider === 'gemini') {
-      return `gemini --approval-mode ${mode === 'acceptEdits' || mode === 'auto' ? 'auto_edit' : 'default'}`;
-    }
     return `${provider} (mode=${mode})`;
   };
 
@@ -764,13 +761,13 @@ export function SettingsModal() {
                       <input
                         value={customName}
                         onChange={(e) => setCustomName(e.target.value)}
-                        placeholder="Name (e.g. OpenCode CLI)"
+                        placeholder="Name (e.g. Aider CLI)"
                         className="h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
                       />
                       <input
                         value={customBin}
                         onChange={(e) => setCustomBin(e.target.value)}
-                        placeholder="Binary (e.g. opencode)"
+                        placeholder="Binary (e.g. aider)"
                         className="h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
                       />
                     </div>

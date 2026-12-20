@@ -26,6 +26,7 @@ export type PanelId =
   | 'chat'
   | 'files'
   | 'editor'
+  | 'memory'
   | 'inspector'
   | 'spec'
   | 'runs'
@@ -201,9 +202,87 @@ export interface ActivityStep {
   lineCount?: number | null;
 }
 
+export interface WorkflowCanvas {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+  graph: FlowGraph;
+}
+
+export type MemoryTaskStatus = 'pending' | 'in_progress' | 'done';
+
+export interface MemoryTaskItem {
+  id: string;
+  title: string;
+  status: MemoryTaskStatus;
+  ownerModel?: string | null;
+  updatedAt: string;
+}
+
+export interface MemoryDecision {
+  id: string;
+  summary: string;
+  rationale: string;
+  authorModel?: string | null;
+  timestamp: string;
+}
+
+export interface MemoryTurnDigest {
+  id: string;
+  timestamp: string;
+  sessionTitle: string;
+  provider: string;
+  model: string;
+  role: string;
+  summary: string;
+  touchedFiles: string[];
+}
+
+export interface ProjectMemory {
+  schemaVersion: string;
+  overview: string;
+  conventions: string[];
+  tasks: MemoryTaskItem[];
+  decisions: MemoryDecision[];
+  recentTurns: MemoryTurnDigest[];
+  updatedAt: string;
+}
+
+export type SubagentRole = 'explore' | 'plan' | 'code' | 'review';
+
+export interface SubagentRunSummary {
+  id: string;
+  provider: string;
+  model: string;
+  role: SubagentRole | string;
+  task: string;
+  status: 'running' | 'completed' | 'failed' | string;
+  summary: string;
+  outputExcerpt: string;
+  touchedFiles: string[];
+  durationMs?: number | null;
+}
+
+export type MediaFileKind = 'markdown' | 'pdf' | 'image' | 'video' | 'audio' | 'text' | 'binary';
+
+export interface MediaFilePayload {
+  path: string;
+  name: string;
+  isExternal: boolean;
+  mimeType: string;
+  kind: MediaFileKind;
+  byteSize: number;
+  base64Data?: string | null;
+  textContent?: string | null;
+  truncated: boolean;
+}
+
 export type TurnSegment =
   | { kind: 'thought'; id: string; text: string }
   | { kind: 'tools'; id: string; steps: ActivityStep[] }
+  | { kind: 'subagent'; id: string; agent: SubagentRunSummary }
   | { kind: 'text'; id: string; text: string };
 
 export interface TurnInterruption {
@@ -263,6 +342,8 @@ export interface ChatMessage {
 export interface TurnRevertResult {
   checkpointId: string;
   graph: FlowGraph;
+  workflows?: WorkflowCanvas[];
+  activeWorkflowId?: string;
   spec: CompiledSpec;
   restoredFiles: number;
   deletedFiles: number;
@@ -333,6 +414,8 @@ export interface ChatSession {
   taggedSkills: string[];
   taggedFiles: string[];
   taggedNodeIds: string[];
+  taggedWorkflows?: string[];
+  pinnedAgents?: string[];
   contextUsed: number;
   contextSize: number;
   sessionInputTokens: number;
@@ -393,6 +476,9 @@ export interface WorkspaceLoadResult {
   trusted: boolean;
   gitBranch?: string | null;
   graph: FlowGraph;
+  workflows?: WorkflowCanvas[];
+  activeWorkflowId?: string;
+  memory?: ProjectMemory;
   config: ProjectConfig;
   chat: ChatMessage[];
   chatSessions?: ChatSession[];
@@ -447,6 +533,7 @@ export type AgentEvent =
       weeklyResetsAt?: string | null;
     }
   | { type: 'flowPatchProposed'; provider: string; patch: FlowPatch }
+  | { type: 'subagentUpdate'; provider: string; agent: SubagentRunSummary }
   | {
       type: 'turnComplete';
       provider: string;

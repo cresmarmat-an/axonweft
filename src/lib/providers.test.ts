@@ -60,12 +60,28 @@ describe('connected CLI provider model selection', () => {
     const list = [
       makeProvider({ id: 'claude', models: ['claude-opus-5-5'] }),
       makeProvider({ id: 'codex', authenticated: false, models: ['gpt-6.3-astra'] }),
-      makeProvider({ id: 'gemini', installed: false, models: ['gemini-2.5-pro'] }),
       makeProvider({ id: 'antigravity', enabled: false, models: ['gemini-4-neon-high'] }),
+      makeProvider({ id: 'custom-1', installed: false, models: ['local-model'] }),
       makeProvider({ id: 'direct_api', models: [] }),
     ];
 
     expect(getConnectedProviders(list).map((p) => p.id)).toEqual(['claude']);
+  });
+
+  it('reconciles legacy removed provider configs to connected antigravity', () => {
+    const providers = [
+      makeProvider({
+        id: 'antigravity',
+        name: 'Antigravity CLI',
+        shortName: 'Antigravity',
+        models: ['gemini-4-neon-high'],
+      }),
+    ];
+    const legacyConfig = makeConfig('gemini', 'gemini-2.5-pro');
+    expect(computeConfigModelReconciliation(providers, legacyConfig)).toEqual({
+      defaultProvider: 'antigravity',
+      defaultModel: 'gemini-4-neon-high',
+    });
   });
 
   it('reconciles stale or empty models to a live model offered by a connected CLI', () => {
