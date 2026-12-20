@@ -548,9 +548,6 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                 }`}
               >
-                {isOpen && (
-                  <span className="absolute -left-1.5 top-2 bottom-2 w-[2.5px] rounded-r bg-[var(--accent)]" />
-                )}
                 <Icon size={15} strokeWidth={1.75} />
                 {badgeCount > 0 && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--foreground)] text-[var(--background)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none shadow-sm">
