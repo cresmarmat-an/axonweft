@@ -139,7 +139,7 @@ export function TitleBar() {
           type="button"
           title="Switch Project Folder (Ctrl+O)"
           onClick={() => void openFolderPicker()}
-          className="h-7 px-2 rounded-md bg-[var(--background)]/80 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] inline-flex items-center gap-1.5 transition-colors shrink-0 max-w-[180px] btn-tactile"
+          className="h-7 px-2 rounded-md bg-background/80 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] inline-flex items-center gap-1.5 transition-colors shrink-0 max-w-[180px] btn-tactile"
         >
           <FolderOpen size={13} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
           <span className="font-medium tracking-[-0.01em] truncate">
@@ -151,7 +151,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => setTrustModalOpen(true)}
-            className="h-6 px-1.5 rounded-md bg-[var(--warning)]/12 border border-[var(--warning)]/45 text-[11px] font-mono text-[var(--warning)] shrink-0"
+            className="h-6 px-1.5 rounded-md bg-warning/12 border border-warning/45 text-[11px] font-mono text-[var(--warning)] shrink-0"
           >
             Restricted
           </button>
@@ -197,7 +197,7 @@ export function TitleBar() {
                   className={`group/ctab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[175px] ${
                     active
                       ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/55 border border-transparent'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                   }`}
                 >
                   {running ? (
@@ -318,7 +318,7 @@ export function TitleBar() {
             onClick={handleInstallUpdateClick}
             className={`relative h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0 ${
               updateState.status === 'ready'
-                ? 'text-[var(--success)] hover:bg-[var(--success)]/15'
+                ? 'text-[var(--success)] hover:bg-success/15'
                 : 'text-[var(--accent)] hover:bg-[var(--card)]'
             } disabled:opacity-75`}
           >

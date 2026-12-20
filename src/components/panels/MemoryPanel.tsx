@@ -98,7 +98,7 @@ export function MemoryPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--background)] overflow-hidden">
-      <div className="h-8 px-3 border-b border-[var(--border)] bg-[var(--sidebar)]/80 chrome-bar flex items-center justify-between gap-2 shrink-0">
+      <div className="h-8 px-3 border-b border-[var(--border)] bg-sidebar/80 chrome-bar flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3 text-[11px] font-mono text-[var(--muted-foreground)] min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
           <span>
             <strong className="text-[var(--foreground)] font-medium">{completedTasks}/{memory.tasks.length}</strong> tasks
@@ -354,7 +354,7 @@ export function MemoryPanel() {
                       <div className="text-[11px] text-[var(--muted-foreground)]">{d.rationale}</div>
                     )}
                     {d.authorModel && (
-                      <div className="font-mono text-[10px] text-[var(--muted-foreground)]/75">
+                      <div className="font-mono text-[10px] text-muted-foreground/75">
                         {d.authorModel}
                       </div>
                     )}
@@ -402,7 +402,7 @@ export function MemoryPanel() {
                       })}
                     </span>
                   </div>
-                  <div className="text-xs text-[var(--foreground)]/90 leading-relaxed">
+                  <div className="text-xs text-foreground/90 leading-relaxed">
                     {turn.summary}
                   </div>
                   {turn.touchedFiles.length > 0 && (

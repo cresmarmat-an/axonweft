@@ -26,7 +26,7 @@ export function SpecPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0 bg-[var(--background)]/40">
+      <div className="h-8 px-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0 bg-background/40">
         <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[var(--muted-foreground)] min-w-0">
           <span className="text-[var(--foreground)] truncate">
             {spec.hash.replace('sha256:', '')}
@@ -109,10 +109,10 @@ export function SpecPanel() {
         >
           {spec.markdown.split('\n').map((line, idx) => (
             <div key={idx} className="flex gap-3">
-              <span className="w-7 text-right text-[var(--muted-foreground)]/55 select-none shrink-0 tabular-nums">
+              <span className="w-7 text-right text-muted-foreground/55 select-none shrink-0 tabular-nums">
                 {idx + 1}
               </span>
-              <span className="text-[var(--foreground)]/90 whitespace-pre-wrap">{line}</span>
+              <span className="text-foreground/90 whitespace-pre-wrap">{line}</span>
             </div>
           ))}
         </div>

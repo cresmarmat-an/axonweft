@@ -254,7 +254,7 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
                   <Copy size={10} strokeWidth={1.75} />
                 )}
               </button>
-              <pre className="m-0 pr-8 max-h-44 overflow-auto hairline-scroll font-mono text-[11px] text-[var(--foreground)]/85 whitespace-pre-wrap leading-relaxed">
+              <pre className="m-0 pr-8 max-h-44 overflow-auto hairline-scroll font-mono text-[11px] text-foreground/85 whitespace-pre-wrap leading-relaxed">
                 {step.text}
               </pre>
             </div>
@@ -312,11 +312,11 @@ function ThoughtSegmentBlock({
         ) : (
           <Brain size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
         )}
-        <span className="font-medium text-[var(--foreground)]/85 shrink-0">
+        <span className="font-medium text-foreground/85 shrink-0">
           {activeLive ? 'Thinking...' : 'Thought'}
         </span>
         {!open && preview && (
-          <span className="text-[11px] text-[var(--muted-foreground)]/80 truncate min-w-0">
+          <span className="text-[11px] text-muted-foreground/80 truncate min-w-0">
             · {preview}
           </span>
         )}
@@ -380,7 +380,7 @@ function ToolsSegmentBlock({
         ) : (
           <Activity size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
         )}
-        <span className="font-medium text-[var(--foreground)]/85 shrink-0">{summary}</span>
+        <span className="font-medium text-foreground/85 shrink-0">{summary}</span>
         {isLive && runningStep && (
           <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate min-w-0">
             · {runningStep.label}
@@ -421,7 +421,7 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--card)]/50 transition-colors"
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-card/50 transition-colors"
       >
         <div className="flex items-center gap-2 min-w-0">
           {running ? (
@@ -463,10 +463,10 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
       {open && (
         <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--border)] space-y-2">
           <div className="text-[11px] text-[var(--muted-foreground)]">
-            <span className="font-mono text-[var(--foreground)]/80">Task:</span> {agent.task}
+            <span className="font-mono text-foreground/80">Task:</span> {agent.task}
           </div>
           {agent.summary && (
-            <div className="text-xs text-[var(--foreground)]/90 leading-relaxed">
+            <div className="text-xs text-foreground/90 leading-relaxed">
               {agent.summary}
             </div>
           )}
@@ -530,7 +530,7 @@ function SegmentedTurnView({
     return (
       <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
         <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
-        <span className="font-medium text-[var(--foreground)]/85">
+        <span className="font-medium text-foreground/85">
           {statusLabel || `${provider ?? 'Agent'} · Working...`}
         </span>
         {displayDuration && (
@@ -626,10 +626,10 @@ function TurnContinuationCard({
   );
 
   const toneContainer = isQuota
-    ? 'border-[var(--warning)]/40 bg-[var(--warning)]/10'
+    ? 'border-warning/40 bg-warning/10'
     : isCanceled
-      ? 'border-[var(--card-border)] bg-[var(--background)]/85'
-      : 'border-[var(--error)]/40 bg-[var(--error)]/10';
+      ? 'border-[var(--card-border)] bg-background/85'
+      : 'border-error/40 bg-error/10';
 
   const titleTone = isQuota
     ? 'text-[var(--warning)]'
@@ -655,7 +655,7 @@ function TurnContinuationCard({
           </span>
         </div>
         {isQuota && resetText && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--background)]/85 border border-[var(--card-border)] font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-background/85 border border-[var(--card-border)] font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
             <Clock size={10} strokeWidth={1.75} />
             <span>Resets {resetText}</span>
           </span>
@@ -669,7 +669,7 @@ function TurnContinuationCard({
       )}
 
       {isQuota && isLastMessage && (
-        <div className="text-[11px] text-[var(--foreground)]/85 leading-relaxed">
+        <div className="text-[11px] text-foreground/85 leading-relaxed">
           {switchedSelection
             ? `Ready to continue seamlessly with ${activeProviderName} / ${activeModel}. Completed tool results and partial output are preserved.`
             : 'Progress and provider session state are preserved. Continue here after reset, or switch CLI/model now to keep going seamlessly.'}
@@ -702,7 +702,7 @@ function TurnContinuationCard({
               type="button"
               title="Undo file & Canvas changes from this turn and move prompt back to chat box"
               onClick={onUndo}
-              className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--error)]/50 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors btn-tactile"
+              className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-error/50 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors btn-tactile"
             >
               <RotateCcw size={11} strokeWidth={1.75} />
               <span>Undo &amp; Edit</span>
@@ -769,7 +769,7 @@ function ActivityTimeline({
             ) : (
               <Activity size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
             )}
-            <span className="font-medium text-[var(--foreground)]/85">{categorizedSummary}</span>
+            <span className="font-medium text-foreground/85">{categorizedSummary}</span>
             {displayDuration && (
               <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
                 {displayDuration}
@@ -801,7 +801,7 @@ function ActivityTimeline({
             className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
           >
             <Brain size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
-            <span className="font-medium text-[var(--foreground)]/85">Thought</span>
+            <span className="font-medium text-foreground/85">Thought</span>
             {displayDuration && (
               <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
                 {displayDuration}
@@ -1811,7 +1811,7 @@ export function ChatPanel() {
       </div>
 
       {shouldSuggestCompact && (
-        <div className="px-3 py-2 border-b border-[var(--warning)]/35 bg-[var(--warning)]/12 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="px-3 py-2 border-b border-warning/35 bg-warning/12 flex items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 text-[var(--warning)] min-w-0">
             <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0" />
             <span className="truncate">
@@ -1839,7 +1839,7 @@ export function ChatPanel() {
           <div className="w-full max-w-[820px] mx-auto px-3.5 sm:px-6 py-4 space-y-5">
             {chat.length === 0 && !showStreamingHere && (
               <div className="pt-6 sm:pt-10 space-y-4">
-                <div className="rounded-xl bg-[var(--card)]/75 border border-[var(--card-border)] surface-card-shadow p-4 space-y-2.5">
+                <div className="rounded-xl bg-card/75 border border-[var(--card-border)] surface-card-shadow p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0 text-[var(--foreground)]">
                       <AxonweftStudioGlyph size={20} />
@@ -1871,7 +1871,7 @@ export function ChatPanel() {
                         setInput(prompt);
                         composerRef.current?.focus();
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--card)]/65 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:bg-[var(--card)] surface-card-shadow text-left text-xs text-[var(--foreground)] transition-all btn-tactile"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-card/65 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:bg-[var(--card)] surface-card-shadow text-left text-xs text-[var(--foreground)] transition-all btn-tactile"
                     >
                       {prompt}
                     </button>
@@ -2052,7 +2052,7 @@ export function ChatPanel() {
                                 {msg.flowPatch.edgesToAdd.length} edges)
                               </span>
                               {msg.flowPatch.replaceAll && (
-                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--warning)]/15 text-[var(--warning)] font-mono text-[10px]">
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-warning/15 text-[var(--warning)] font-mono text-[10px]">
                                   replaces canvas
                                 </span>
                               )}
@@ -2081,7 +2081,7 @@ export function ChatPanel() {
                             )}
                           </div>
                           {msg.flowPatch.nodesToAdd.length > 0 && (
-                            <div className="pt-1.5 border-t border-[var(--card-border)]/70 flex flex-wrap gap-1.5">
+                            <div className="pt-1.5 border-t border-card-border/70 flex flex-wrap gap-1.5">
                               {msg.flowPatch.nodesToAdd.map((node) => (
                                 <span
                                   key={node.id}
@@ -2100,7 +2100,7 @@ export function ChatPanel() {
                       )}
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] text-[var(--muted-foreground)]/75 truncate">
+                        <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] text-muted-foreground/75 truncate">
                           {msg.meta && <span className="truncate">{msg.meta}</span>}
                           {durationLabel && (
                             <span className="tabular-nums shrink-0">· {durationLabel}</span>
@@ -2193,7 +2193,7 @@ export function ChatPanel() {
                   className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
                     idx === suggestionIdx
                       ? 'bg-[var(--sidebar)] text-[var(--foreground)] font-medium'
-                      : 'text-[var(--foreground)]/85 hover:bg-[var(--sidebar)]'
+                      : 'text-foreground/85 hover:bg-[var(--sidebar)]'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
@@ -2222,7 +2222,7 @@ export function ChatPanel() {
                   className={`w-full px-2 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
                     idx === suggestionIdx
                       ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                      : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                      : 'hover:bg-[var(--sidebar)] text-foreground/85'
                   }`}
                 >
                   <span className="flex items-center gap-1.5 min-w-0 text-[var(--foreground)]">
@@ -2266,7 +2266,7 @@ export function ChatPanel() {
                   <span
                     key={`sk-${sid}`}
                     title="Pinned skill active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--warning)]/12 border border-[var(--warning)]/35 text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-warning/12 border border-warning/35 text-[11px] text-[var(--foreground)]"
                   >
                     <Sparkles size={10} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                     <span className="truncate max-w-[170px] font-mono">{label}</span>
@@ -2306,7 +2306,7 @@ export function ChatPanel() {
                   <span
                     key={`node-${nid}`}
                     title="Pinned Canvas node active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--success)]/12 border border-[var(--success)]/35 text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-success/12 border border-success/35 text-[11px] text-[var(--foreground)]"
                   >
                     <Network size={10} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
                     <span className="truncate max-w-[150px] font-mono">{nd.title}</span>
@@ -2461,9 +2461,9 @@ export function ChatPanel() {
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl bg-[var(--card)] border border-[var(--card-border)] focus-within:border-[var(--accent)]/65 surface-elevated transition-colors overflow-hidden"
+            className="rounded-2xl bg-[var(--card)] border border-[var(--card-border)] focus-within:border-accent/65 surface-elevated transition-colors overflow-hidden"
           >
-            <div className="px-3 pt-1.5 pb-1 border-b border-[var(--border)]/70 flex items-center justify-between gap-2 chrome-bar">
+            <div className="px-3 pt-2 pb-0.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
@@ -2541,7 +2541,7 @@ export function ChatPanel() {
               </div>
             </div>
 
-            <div className="mx-2 mt-2 mb-1.5 px-2.5 py-2 rounded-xl bg-[var(--background)]/85 border border-[var(--border)] surface-well">
+            <div className="mx-2.5 my-1 px-2.5 py-2 rounded-xl bg-background/85 border border-[var(--border)] surface-well">
               {composerMode === 'preview' ? (
                 <div className="min-h-[48px] max-h-44 overflow-y-auto hairline-scroll text-xs">
                   {input.trim() ? (
@@ -2630,7 +2630,7 @@ export function ChatPanel() {
               )}
             </div>
 
-            <div className="px-2.5 pb-2.5 pt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)]/70">
+            <div className="px-2.5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex flex-wrap items-center gap-1 min-w-0">
                 <button
                   ref={plusBtnRef}
@@ -2639,7 +2639,7 @@ export function ChatPanel() {
                   onClick={() => setPlusMenuOpen((o) => !o)}
                   className={`h-7 rounded-lg border flex items-center justify-center gap-1 text-xs transition-colors shrink-0 btn-tactile ${
                     totalTags > 0
-                      ? 'px-2 bg-[var(--warning)]/12 border-[var(--warning)]/40 text-[var(--foreground)]'
+                      ? 'px-2 bg-warning/12 border-warning/40 text-[var(--foreground)]'
                       : plusMenuOpen
                         ? 'w-7 bg-[var(--sidebar)] border-[var(--muted-foreground)] text-[var(--foreground)]'
                         : 'w-7 bg-[var(--background)] border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
@@ -3065,7 +3065,7 @@ export function ChatPanel() {
                   <span className="font-mono text-[10px] text-[var(--muted-foreground)]">Disk</span>
                 </button>
 
-                <div className="my-1 border-t border-[var(--card-border)]/70" />
+                <div className="my-1 border-t border-card-border/70" />
 
                 <button
                   type="button"
@@ -3159,14 +3159,14 @@ export function ChatPanel() {
 
                 {totalTags > 0 && (
                   <>
-                    <div className="my-1 border-t border-[var(--card-border)]/70" />
+                    <div className="my-1 border-t border-card-border/70" />
                     <button
                       type="button"
                       onClick={() => {
                         clearSessionTags();
                         setPlusMenuOpen(false);
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--error)]/10 text-[var(--error)] flex items-center gap-2 transition-colors"
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-error/10 text-[var(--error)] flex items-center gap-2 transition-colors"
                     >
                       <Trash2 size={12} strokeWidth={1.75} />
                       <span>Clear All Session Tags ({totalTags})</span>
@@ -3191,7 +3191,7 @@ export function ChatPanel() {
                           className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                             checked
                               ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                              : 'hover:bg-[var(--sidebar)] text-foreground/85'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
@@ -3225,7 +3225,7 @@ export function ChatPanel() {
                           className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                             checked
                               ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                              : 'hover:bg-[var(--sidebar)] text-foreground/85'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
@@ -3254,7 +3254,7 @@ export function ChatPanel() {
                           className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                             checked
                               ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                              : 'hover:bg-[var(--sidebar)] text-foreground/85'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
@@ -3288,7 +3288,7 @@ export function ChatPanel() {
                           className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                             checked
                               ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                              : 'hover:bg-[var(--sidebar)] text-foreground/85'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
@@ -3322,7 +3322,7 @@ export function ChatPanel() {
                           className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                             checked
                               ? 'bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'hover:bg-[var(--sidebar)] text-[var(--foreground)]/85'
+                              : 'hover:bg-[var(--sidebar)] text-foreground/85'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">

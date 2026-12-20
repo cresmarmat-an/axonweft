@@ -418,7 +418,7 @@ export function FilesPanel() {
                 ? `New folder in ${inlineCreate.parentDir}...`
                 : 'New folder (e.g. src/utils)...'
           }
-          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--background)] border border-[var(--accent)]/60 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
         />
         <button
           type="button"
@@ -455,8 +455,8 @@ export function FilesPanel() {
               style={{ paddingLeft: `${6 + depth * 12}px` }}
               className={`group w-full pr-1 py-0.5 rounded-md text-xs flex items-center gap-1 transition-colors ${
                 creatingInsideHere
-                  ? 'bg-[var(--card)]/70 text-[var(--foreground)]'
-                  : 'text-[var(--foreground)]/85 hover:bg-[var(--background)]'
+                  ? 'bg-card/70 text-[var(--foreground)]'
+                  : 'text-foreground/85 hover:bg-[var(--background)]'
               }`}
             >
               {isRenaming ? (
@@ -483,7 +483,7 @@ export function FilesPanel() {
                         setRenamingItem(null);
                       }
                     }}
-                    className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-[var(--accent)]/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                    className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
                   />
                 </div>
               ) : (
@@ -574,7 +574,7 @@ export function FilesPanel() {
               <div className="relative">
                 <div
                   style={{ left: `${11 + depth * 12}px` }}
-                  className="pointer-events-none absolute top-0 bottom-1 w-px bg-[var(--border)]/70"
+                  className="pointer-events-none absolute top-0 bottom-1 w-px bg-border/70"
                 />
                 {creatingInsideHere && renderInlineCreateRow(depth + 1)}
                 {renderNodes(node.children, depth + 1)}
@@ -596,7 +596,7 @@ export function FilesPanel() {
           className={`group w-full pr-1 py-0.5 rounded-md text-xs flex items-center gap-1 transition-colors ${
             isSelected
               ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-              : 'text-[var(--foreground)]/80 hover:bg-[var(--background)]'
+              : 'text-foreground/80 hover:bg-[var(--background)]'
           }`}
         >
           {isRenaming ? (
@@ -627,7 +627,7 @@ export function FilesPanel() {
                     setRenamingItem(null);
                   }
                 }}
-                className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-[var(--accent)]/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
               />
             </div>
           ) : (
@@ -752,7 +752,7 @@ export function FilesPanel() {
             <GitBranch size={11} strokeWidth={1.75} />
             <span>Changes</span>
             {changesCount > 0 && (
-              <span className="px-1 rounded bg-[var(--warning)]/20 text-[var(--warning)] font-mono text-[10px] tabular-nums">
+              <span className="px-1 rounded bg-warning/20 text-[var(--warning)] font-mono text-[10px] tabular-nums">
                 {changesCount}
               </span>
             )}
@@ -842,7 +842,7 @@ export function FilesPanel() {
                   if (ok) setCommitMessage('');
                   setCommitting(false);
                 }}
-                className="p-2 border-b border-[var(--card-border)] bg-[var(--background)]/60 space-y-1.5 shrink-0"
+                className="p-2 border-b border-[var(--card-border)] bg-background/60 space-y-1.5 shrink-0"
               >
                 <div className="flex items-center gap-1.5">
                   <input
@@ -885,7 +885,7 @@ export function FilesPanel() {
                       className={`group w-full px-2 py-1 rounded-md text-xs flex items-center gap-2 transition-colors ${
                         active
                           ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                          : 'text-[var(--foreground)]/80 hover:bg-[var(--background)]'
+                          : 'text-foreground/80 hover:bg-[var(--background)]'
                       }`}
                     >
                       <button
@@ -955,7 +955,7 @@ export function FilesPanel() {
                         type="button"
                         title="Discard working tree changes for this file"
                         onClick={() => void discardGitFile(selectedGitDiff.path)}
-                        className="h-6 px-2 rounded-md border border-[var(--error)]/40 text-[var(--error)] hover:bg-[var(--error)]/10 text-xs flex items-center gap-1"
+                        className="h-6 px-2 rounded-md border border-error/40 text-[var(--error)] hover:bg-error/10 text-xs flex items-center gap-1"
                       >
                         <Undo2 size={11} strokeWidth={1.75} />
                         <span>Revert</span>
@@ -974,7 +974,7 @@ export function FilesPanel() {
                             ? 'diff-del'
                             : line.startsWith('@@')
                               ? 'text-[var(--warning)]'
-                              : 'text-[var(--foreground)]/80';
+                              : 'text-foreground/80';
                       return (
                         <div key={i} className={`px-1.5 whitespace-pre ${cls}`}>
                           {line || ' '}
@@ -1049,7 +1049,7 @@ export function FilesPanel() {
           </div>
 
           {confirmDelete && (
-            <div className="px-2.5 py-2 border-b border-[var(--error)]/35 bg-[var(--error)]/10 flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="px-2.5 py-2 border-b border-error/35 bg-error/10 flex items-center justify-between gap-2 text-xs shrink-0">
               <span className="truncate text-[var(--foreground)]">
                 Delete {confirmDelete.isDir ? 'folder' : 'file'}{' '}
                 <span className="font-mono text-[var(--error)]">{confirmDelete.path}</span>?
@@ -1157,7 +1157,7 @@ export function FilesPanel() {
                     setConfirmDelete({ path: contextMenu.target!.path, isDir: true });
                     setContextMenu(null);
                   }}
-                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-[var(--error)]/12 text-[var(--error)] flex items-center gap-2"
+                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-error/12 text-[var(--error)] flex items-center gap-2"
                 >
                   <Trash2 size={12} strokeWidth={1.75} />
                   <span>Delete Folder...</span>
@@ -1258,7 +1258,7 @@ export function FilesPanel() {
                     setConfirmDelete({ path: contextMenu.target!.path, isDir: false });
                     setContextMenu(null);
                   }}
-                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-[var(--error)]/12 text-[var(--error)] flex items-center gap-2"
+                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-error/12 text-[var(--error)] flex items-center gap-2"
                 >
                   <Trash2 size={12} strokeWidth={1.75} />
                   <span>Delete File...</span>

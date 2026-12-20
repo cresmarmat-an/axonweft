@@ -52,12 +52,12 @@ const RUN_BADGE: Record<NodeRunState, { label: string; cls: string } | null> = {
   running: { label: 'RUN', cls: 'bg-[var(--foreground)] text-[var(--background)] font-medium' },
   waiting_approval: {
     label: 'WAIT',
-    cls: 'bg-[var(--background)] border border-[var(--warning)]/50 text-[var(--warning)] font-medium',
+    cls: 'bg-[var(--background)] border border-warning/50 text-[var(--warning)] font-medium',
   },
   verified: { label: 'OK', cls: 'bg-[var(--background)] text-[var(--success)]' },
   failed: {
     label: 'FAIL',
-    cls: 'bg-[var(--background)] border border-[var(--error)]/50 text-[var(--error)] font-medium',
+    cls: 'bg-[var(--background)] border border-error/50 text-[var(--error)] font-medium',
   },
   canceled: { label: 'STOP', cls: 'bg-[var(--background)] text-[var(--warning)]' },
 };
@@ -226,13 +226,13 @@ export const LogicNodeCard = memo(function LogicNodeCard({
 
   const borderTone =
     node.runState === 'failed'
-      ? 'border-[var(--error)] ring-1 ring-[var(--error)]/40'
+      ? 'border-[var(--error)] ring-1 ring-error/40'
       : node.runState === 'waiting_approval'
-        ? 'border-[var(--warning)] ring-1 ring-[var(--warning)]/40'
+        ? 'border-[var(--warning)] ring-1 ring-warning/40'
         : node.runState === 'running'
-          ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/45'
+          ? 'border-[var(--accent)] ring-1 ring-accent/45'
           : selected
-            ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+            ? 'border-[var(--accent)] ring-1 ring-accent/35'
             : 'border-[var(--card-border)] hover:border-[var(--muted-foreground)]';
 
   const activeProviderId = node.provider ?? resolvedDefault.providerId;
@@ -379,10 +379,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                   startEdit('tag');
                 }}
                 title="Double-click to edit tag"
-                className={`px-1.5 py-0.5 rounded bg-[var(--background)]/55 border border-[var(--border)]/70 font-mono text-[10px] leading-none cursor-text ${
+                className={`px-1.5 py-0.5 rounded bg-background/55 border border-border/70 font-mono text-[10px] leading-none cursor-text ${
                   node.tag
-                    ? 'text-[var(--foreground)]/85'
-                    : 'text-[var(--muted-foreground)]/45'
+                    ? 'text-foreground/85'
+                    : 'text-muted-foreground/45'
                 }`}
               >
                 {node.tag || 'TAG'}
@@ -536,7 +536,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                         title={`Input plug "${port.label}" (double-click to rename)`}
                         style={isSemanticTone ? { color: tone } : undefined}
                         className={`text-[11px] truncate cursor-text ${
-                          isSemanticTone ? 'font-medium' : 'text-[var(--foreground)]/85'
+                          isSemanticTone ? 'font-medium' : 'text-foreground/85'
                         }`}
                       >
                         {port.label}
@@ -647,7 +647,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                         title={`Output plug "${port.label}" (double-click to rename)`}
                         style={isSemanticTone ? { color: tone } : undefined}
                         className={`text-[11px] truncate text-right cursor-text ${
-                          isSemanticTone ? 'font-medium' : 'text-[var(--foreground)]/85'
+                          isSemanticTone ? 'font-medium' : 'text-foreground/85'
                         }`}
                       >
                         {port.label}
@@ -693,7 +693,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             ev.stopPropagation();
             setModelPopOpen((o) => !o);
           }}
-          className="w-full rounded-b-xl pl-3.5 pr-2.5 py-1.5 border-t border-[var(--border)] bg-[var(--background)]/35 hover:bg-[var(--background)]/70 flex items-center justify-between gap-1.5 text-left transition-colors"
+          className="w-full rounded-b-xl pl-3.5 pr-2.5 py-1.5 border-t border-[var(--border)] bg-background/35 hover:bg-background/70 flex items-center justify-between gap-1.5 text-left transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-[var(--muted-foreground)]">
             <span className="shrink-0 flex items-center">

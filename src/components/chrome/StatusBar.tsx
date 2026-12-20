@@ -357,7 +357,7 @@ export function StatusBar() {
             type="button"
             onClick={() => void applyStagedUpdate()}
             title={`Click to install verified Axonweft v${updateState.latestVersion ?? ''} and restart`}
-            className="px-1.5 py-0.5 rounded bg-[var(--success)]/15 border border-[var(--success)]/40 text-[var(--success)] font-mono text-[11px] flex items-center gap-1 hover:bg-[var(--success)]/25 transition-colors"
+            className="px-1.5 py-0.5 rounded bg-success/15 border border-success/40 text-[var(--success)] font-mono text-[11px] flex items-center gap-1 hover:bg-success/25 transition-colors"
           >
             <RefreshCw size={10} strokeWidth={2} />
             <span>Restart to Update (v{updateState.latestVersion})</span>

@@ -170,7 +170,7 @@ function PanelHeader({
                 className={`group/ptab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
                   selected
                     ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]/70 border border-transparent'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
                 }`}
               >
                 <Icon size={13} strokeWidth={1.75} className="opacity-85 shrink-0" />
@@ -545,7 +545,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                 className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
                   isOpen
                     ? 'text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] tab-elevated'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/55 border border-transparent'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                 }`}
               >
                 {isOpen && (
@@ -562,12 +562,12 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
           })}
         </div>
 
-        <div className="flex flex-col items-center gap-1 w-full pt-2 border-t border-[var(--border)]/75">
+        <div className="flex flex-col items-center gap-1 w-full pt-1">
           <button
             type="button"
             title="Check for Updates"
             onClick={() => void checkForUpdates({ silent: false })}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/60 transition-colors"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/60 transition-colors"
           >
             <RefreshCw size={14} strokeWidth={1.75} />
           </button>
@@ -575,7 +575,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
             type="button"
             title="Settings"
             onClick={() => openSettings('providers')}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/60 transition-colors"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/60 transition-colors"
           >
             <Settings size={14} strokeWidth={1.75} />
           </button>
@@ -588,7 +588,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
       >
         {totalOpen === 0 ? (
           <div className="flex-1 min-h-0 flex items-center justify-center p-6">
-            <div className="w-full max-w-sm rounded-2xl bg-[var(--sidebar)] border border-[var(--card-border)] p-6 text-center space-y-3 surface-elevated">
+            <div className="w-full max-w-sm rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] p-6 text-center space-y-3 surface-elevated">
               <LayoutPanelLeft size={20} strokeWidth={1.75} className="mx-auto text-[var(--muted-foreground)]" />
               <div className="text-xs font-medium text-[var(--foreground)]">No panels open</div>
               <p className="text-xs text-[var(--muted-foreground)]">
@@ -732,7 +732,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
         )}
 
         {draggingPanel && (
-          <div className="absolute inset-0 z-40 bg-[var(--background)]/75 backdrop-blur-[1px] p-3 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-2.5">
+          <div className="absolute inset-0 z-40 bg-background/75 backdrop-blur-[1px] p-3 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-2.5">
             {(
               [
                 { z: 'left', label: 'Dock Left Pane', cls: 'row-span-2' },
@@ -750,8 +750,8 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                   }}
                   className={`rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 text-xs font-medium transition-colors ${target.cls} ${
                     active
-                      ? 'border-[var(--foreground)] bg-[var(--card)]/90 text-[var(--foreground)]'
-                      : 'border-[var(--muted-foreground)]/50 bg-[var(--sidebar)]/80 text-[var(--muted-foreground)]'
+                      ? 'border-[var(--foreground)] bg-card/90 text-[var(--foreground)]'
+                      : 'border-muted-foreground/50 bg-sidebar/80 text-[var(--muted-foreground)]'
                   }`}
                 >
                   <span>{target.label}</span>
@@ -772,7 +772,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
           createPortal(
             <div
               style={{ top: dragPos.y + 12, left: dragPos.x + 12 }}
-              className="fixed z-[95] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--foreground)]/60 surface-popover-shadow flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+              className="fixed z-[95] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-foreground/60 surface-popover-shadow flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
             >
               <DragIcon size={12} strokeWidth={1.75} />
               <span>{PANEL_LABELS[draggingPanel]}</span>

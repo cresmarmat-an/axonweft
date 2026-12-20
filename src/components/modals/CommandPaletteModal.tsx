@@ -415,7 +415,7 @@ export function CommandPaletteModal() {
                 className={`w-full px-3 py-2 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
                   i === index
                     ? 'bg-[var(--sidebar)] text-[var(--foreground)] font-medium'
-                    : 'text-[var(--foreground)]/85 hover:bg-[var(--sidebar)]'
+                    : 'text-foreground/85 hover:bg-[var(--sidebar)]'
                 }`}
               >
                 <span className="truncate">{item.label}</span>

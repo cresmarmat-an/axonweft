@@ -73,7 +73,7 @@ export function UpdateBanner() {
 
   if (status === 'installing') {
     return (
-      <div className="h-8 shrink-0 px-3 bg-[var(--success)]/12 border-b border-[var(--success)]/30 flex items-center gap-2 text-xs text-[var(--success)]">
+      <div className="h-8 shrink-0 px-3 bg-success/12 border-b border-success/30 flex items-center gap-2 text-xs text-[var(--success)]">
         <Loader2 size={12} strokeWidth={2} className="animate-spin shrink-0" />
         <span className="truncate">
           Installing Axonweft {versionLabel} and restarting automatically...
@@ -84,7 +84,7 @@ export function UpdateBanner() {
 
   if (status === 'ready') {
     return (
-      <div className="h-8 shrink-0 px-3 bg-[var(--success)]/12 border-b border-[var(--success)]/30 flex items-center justify-between gap-3 text-xs">
+      <div className="h-8 shrink-0 px-3 bg-success/12 border-b border-success/30 flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0 text-[var(--foreground)]">
           <Sparkles size={13} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
           <span className="truncate">
@@ -99,7 +99,7 @@ export function UpdateBanner() {
             <button
               type="button"
               onClick={openReleaseNotes}
-              className="h-6 px-2 rounded-md border border-[var(--card-border)] bg-[var(--background)]/70 hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
+              className="h-6 px-2 rounded-md border border-[var(--card-border)] bg-background/70 hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
             >
               <span>Notes</span>
               <ExternalLink size={10} strokeWidth={1.75} />
@@ -116,7 +116,7 @@ export function UpdateBanner() {
           <button
             type="button"
             onClick={deferAutoUpdate}
-            className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/70 transition-colors"
+            className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/70 transition-colors"
           >
             Later
           </button>
@@ -139,7 +139,7 @@ export function UpdateBanner() {
           <button
             type="button"
             onClick={openReleaseNotes}
-            className="h-6 px-2 rounded-md border border-[var(--card-border)] bg-[var(--background)]/70 hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
+            className="h-6 px-2 rounded-md border border-[var(--card-border)] bg-background/70 hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
           >
             <span>Notes</span>
             <ExternalLink size={10} strokeWidth={1.75} />

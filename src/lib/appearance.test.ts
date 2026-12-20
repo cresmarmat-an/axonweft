@@ -4,6 +4,7 @@ import {
   getAccentPreset,
   getThemePreset,
   normalizeAppearance,
+  RADIUS_PRESETS,
   resolveMonoFontStack,
   ZOOM_MAX,
   ZOOM_MIN,
@@ -62,5 +63,10 @@ describe('appearance configuration', () => {
     const accent = getAccentPreset('indigo');
     expect(accent.id).toBe('indigo');
     expect(resolveMonoFontStack('cascadia')).toContain('Cascadia Code');
+
+    for (const preset of RADIUS_PRESETS) {
+      expect(preset.xxl).toMatch(/^\d+px$/);
+    }
+    expect(RADIUS_PRESETS.find((r) => r.id === 'sharp')?.xxl).toBe('6px');
   });
 });

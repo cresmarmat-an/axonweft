@@ -317,7 +317,7 @@ export function SettingsModal() {
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           <nav
             aria-label="Settings Categories"
-            className="sm:w-[176px] shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--card-border)] p-2 flex sm:flex-col gap-1 overflow-x-auto whitespace-nowrap hairline-scroll bg-[var(--background)]/40"
+            className="sm:w-[176px] shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--card-border)] p-2 flex sm:flex-col gap-1 overflow-x-auto whitespace-nowrap hairline-scroll bg-background/40"
           >
             {TABS.map(({ id, label, Icon }) => {
               const active = tab === id;
@@ -373,7 +373,7 @@ export function SettingsModal() {
                           onClick={() => void updateAppearance({ theme: preset.id })}
                           className={`rounded-xl border p-2 text-left transition-all space-y-2 ${
                             active
-                              ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/40 bg-[var(--card)]'
+                              ? 'border-[var(--accent)] ring-1 ring-accent/40 bg-[var(--card)]'
                               : 'border-[var(--card-border)] bg-[var(--background)] hover:border-[var(--muted-foreground)]'
                           }`}
                         >
@@ -744,7 +744,7 @@ export function SettingsModal() {
                 </div>
 
                 {showAddCustom && (
-                  <div className="rounded-xl bg-[var(--background)] border border-[var(--foreground)]/35 p-3.5 space-y-2.5">
+                  <div className="rounded-xl bg-[var(--background)] border border-foreground/35 p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-[var(--foreground)]">
                         Add Custom Local CLI / ACP
@@ -831,7 +831,7 @@ export function SettingsModal() {
                                       ? 'bg-[var(--success)]'
                                       : p.installed
                                         ? 'bg-[var(--warning)]'
-                                        : 'bg-[var(--muted-foreground)]/40'
+                                        : 'bg-muted-foreground/40'
                                   }`}
                                 />
                                 <span className="font-mono text-xs text-[var(--muted-foreground)]">
@@ -937,7 +937,7 @@ export function SettingsModal() {
                                     <button
                                       type="button"
                                       onClick={() => void handleDeleteApiKey()}
-                                      className="h-8 px-2.5 rounded-lg border border-[var(--error)]/40 text-xs text-[var(--error)]"
+                                      className="h-8 px-2.5 rounded-lg border border-error/40 text-xs text-[var(--error)]"
                                     >
                                       Clear
                                     </button>
@@ -1018,7 +1018,7 @@ export function SettingsModal() {
                                   {p.models.length > 0 ? (
                                     <>
                                       Offered models:{' '}
-                                      <span className="font-mono text-[var(--foreground)]/85">
+                                      <span className="font-mono text-foreground/85">
                                         {p.models.slice(0, 6).join(', ')}
                                         {p.models.length > 6 ? ` +${p.models.length - 6} more` : ''}
                                       </span>
@@ -1099,7 +1099,7 @@ export function SettingsModal() {
                         {config.denyRules.map((rule) => (
                           <span
                             key={rule}
-                            className="px-2 py-0.5 rounded-md bg-[var(--error)]/12 border border-[var(--error)]/30 font-mono text-xs text-[var(--error)] flex items-center gap-1.5"
+                            className="px-2 py-0.5 rounded-md bg-error/12 border border-error/30 font-mono text-xs text-[var(--error)] flex items-center gap-1.5"
                           >
                             <span>{rule}</span>
                             <button
@@ -1161,7 +1161,7 @@ export function SettingsModal() {
                           <button
                             type="button"
                             onClick={() => void revokeFolderTrust(folder)}
-                            className="px-2 py-0.5 rounded-md border border-[var(--error)]/40 text-xs text-[var(--error)] shrink-0"
+                            className="px-2 py-0.5 rounded-md border border-error/40 text-xs text-[var(--error)] shrink-0"
                           >
                             Revoke
                           </button>
@@ -1271,7 +1271,7 @@ export function SettingsModal() {
                       onChange={(checked) => void updateProjectConfig({ syncSpecFile: checked })}
                     />
 
-                    <div className="flex items-center justify-between gap-3 rounded-xl bg-[var(--background)] border border-[var(--error)]/30 px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-3 rounded-xl bg-[var(--background)] border border-error/30 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-[var(--foreground)]">
                           Reset Workspace to Clean State
@@ -1283,7 +1283,7 @@ export function SettingsModal() {
                       <button
                         type="button"
                         onClick={() => void resetWorkspaceClean()}
-                        className="h-7 px-3 rounded-lg border border-[var(--error)]/40 text-xs text-[var(--error)] hover:bg-[var(--error)]/10 shrink-0"
+                        className="h-7 px-3 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/10 shrink-0"
                       >
                         Reset Clean
                       </button>
@@ -1373,7 +1373,7 @@ export function SettingsModal() {
                         </div>
                       </div>
 
-                      <div className="px-2.5 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--success)]/35 flex items-center justify-between gap-2">
+                      <div className="px-2.5 py-2 rounded-lg bg-[var(--sidebar)] border border-success/35 flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 font-mono text-[var(--foreground)]">
                             <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] shrink-0" />
@@ -1693,7 +1693,7 @@ export function SettingsModal() {
                     {updateState.sha256 && updateState.status === 'ready' && (
                       <span
                         title={`SHA-256: ${updateState.sha256}`}
-                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--success)]/12 border border-[var(--success)]/35 text-[var(--success)]"
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-success/12 border border-success/35 text-[var(--success)]"
                       >
                         SHA-256 verified
                       </span>

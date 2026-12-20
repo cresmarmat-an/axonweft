@@ -227,7 +227,7 @@ export function EditorPanel() {
               className={`h-6 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
                 active
                   ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]/70 border border-transparent'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
               }`}
             >
               <MediaTabIcon kind={tabKind} />
@@ -254,7 +254,7 @@ export function EditorPanel() {
         })}
       </div>
 
-      <div className="h-8 px-2.5 border-b border-[var(--border)] bg-[var(--sidebar)]/70 chrome-bar flex items-center justify-between gap-2 shrink-0">
+      <div className="h-8 px-2.5 border-b border-[var(--border)] bg-sidebar/70 chrome-bar flex items-center justify-between gap-2 shrink-0">
         {renaming && activePreview && !isExternal ? (
           <div className="flex items-center gap-1 flex-1 min-w-0">
             <input
@@ -293,7 +293,7 @@ export function EditorPanel() {
           </div>
         ) : (
           <div className="flex items-center gap-1.5 min-w-0 text-xs font-mono text-[var(--muted-foreground)]">
-            <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] text-[var(--foreground)]/80 shrink-0">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] text-foreground/80 shrink-0">
               {mediaKindBadge(activeKind)}
             </span>
             {isExternal && (
@@ -433,7 +433,7 @@ export function EditorPanel() {
                 onClick={() => setConfirmDelete((c) => !c)}
                 className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
                   confirmDelete
-                    ? 'bg-[var(--error)]/15 text-[var(--error)]'
+                    ? 'bg-error/15 text-[var(--error)]'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)]'
                 }`}
               >
@@ -445,7 +445,7 @@ export function EditorPanel() {
       </div>
 
       {confirmDelete && !isExternal && (
-        <div className="px-2.5 py-2 border-b border-[var(--error)]/35 bg-[var(--error)]/10 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="px-2.5 py-2 border-b border-error/35 bg-error/10 flex items-center justify-between gap-2 text-xs shrink-0">
           <span className="truncate text-[var(--foreground)]">
             Delete file <span className="font-mono text-[var(--error)]">{selectedFilePath}</span>?
           </span>
@@ -533,7 +533,7 @@ export function EditorPanel() {
             </div>
           )}
 
-          <div className="h-6 px-2.5 border-t border-[var(--card-border)]/70 bg-[var(--sidebar)]/50 flex items-center justify-between text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
+          <div className="h-6 px-2.5 border-t border-card-border/70 bg-sidebar/50 flex items-center justify-between text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
             <span>{activeMedia?.mimeType ?? activeKind}</span>
             <span>{activeMedia ? formatFileBytes(activeMedia.byteSize) : ''}</span>
           </div>
@@ -546,7 +546,7 @@ export function EditorPanel() {
       ) : (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {activePreview.truncated && (
-            <div className="px-2.5 py-1 bg-[var(--warning)]/15 border-b border-[var(--warning)]/30 text-[11px] text-[var(--warning)] shrink-0">
+            <div className="px-2.5 py-1 bg-warning/15 border-b border-warning/30 text-[11px] text-[var(--warning)] shrink-0">
               File exceeds inline text preview limit; editing disabled to prevent truncation.
             </div>
           )}
@@ -571,7 +571,7 @@ export function EditorPanel() {
                     void handleSave();
                   }
                 }}
-                className="min-h-0 w-full h-full p-3 bg-[var(--background)] font-mono text-[var(--foreground)]/90 leading-relaxed focus:outline-none resize-none hairline-scroll overflow-auto"
+                className="min-h-0 w-full h-full p-3 bg-[var(--background)] font-mono text-foreground/90 leading-relaxed focus:outline-none resize-none hairline-scroll overflow-auto"
               />
               <div className="min-h-0 overflow-y-auto hairline-scroll bg-[var(--content)] px-5 py-4">
                 <MarkdownView content={activeDraft} />
@@ -583,7 +583,7 @@ export function EditorPanel() {
                 ref={gutterRef}
                 aria-hidden="true"
                 style={{ fontSize: 'var(--editor-font-size)' }}
-                className="w-12 py-2.5 pr-2.5 pl-1.5 border-r border-[var(--border)] bg-[var(--sidebar)]/40 text-right font-mono leading-relaxed text-[var(--muted-foreground)]/60 select-none overflow-hidden shrink-0 whitespace-pre"
+                className="w-12 py-2.5 pr-2.5 pl-1.5 border-r border-[var(--border)] bg-sidebar/40 text-right font-mono leading-relaxed text-muted-foreground/60 select-none overflow-hidden shrink-0 whitespace-pre"
               >
                 {lineNumbers}
               </div>
@@ -614,12 +614,12 @@ export function EditorPanel() {
                     });
                   }
                 }}
-                className="flex-1 min-h-0 w-full p-2.5 bg-[var(--background)] font-mono text-[var(--foreground)]/90 leading-relaxed focus:outline-none resize-none hairline-scroll whitespace-pre overflow-auto"
+                className="flex-1 min-h-0 w-full p-2.5 bg-[var(--background)] font-mono text-foreground/90 leading-relaxed focus:outline-none resize-none hairline-scroll whitespace-pre overflow-auto"
               />
             </div>
           )}
 
-          <div className="h-6 px-2.5 border-t border-[var(--card-border)]/70 bg-[var(--sidebar)]/50 flex items-center justify-between text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
+          <div className="h-6 px-2.5 border-t border-card-border/70 bg-sidebar/50 flex items-center justify-between text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
             <div className="flex items-center gap-3">
               <span>{lineCount} lines</span>
               <span>{formatFileBytes(activePreview.byteSize)}</span>

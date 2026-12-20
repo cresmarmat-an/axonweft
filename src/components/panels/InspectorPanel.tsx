@@ -70,7 +70,7 @@ export function InspectorPanel() {
         <button
           type="button"
           onClick={deleteSelectedNodes}
-          className="w-full h-8 rounded-lg border border-[var(--error)]/40 text-xs text-[var(--error)] hover:bg-[var(--error)]/10 flex items-center justify-center gap-1.5"
+          className="w-full h-8 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/10 flex items-center justify-center gap-1.5"
         >
           <Trash2 size={13} strokeWidth={1.75} />
           <span>Delete {selectedNodeIds.length} Nodes</span>
@@ -405,7 +405,7 @@ export function InspectorPanel() {
                     type="button"
                     title={`Open & preview ${fp}`}
                     onClick={() => void openMediaOrFile(fp, true)}
-                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left font-mono text-xs text-[var(--foreground)]/90 hover:text-[var(--foreground)]"
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left font-mono text-xs text-foreground/90 hover:text-[var(--foreground)]"
                   >
                     {kind === 'image' ? (
                       <ImageIcon size={11} strokeWidth={1.75} className="text-sky-400 shrink-0" />
@@ -516,7 +516,7 @@ export function InspectorPanel() {
         <button
           type="button"
           onClick={() => deleteNode(node.id)}
-          className="w-full h-8 rounded-lg border border-[var(--error)]/40 text-xs text-[var(--error)] hover:bg-[var(--error)]/10 flex items-center justify-center gap-1.5 transition-colors"
+          className="w-full h-8 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/10 flex items-center justify-center gap-1.5 transition-colors"
         >
           <Trash2 size={13} strokeWidth={1.75} />
           <span>Delete Node</span>

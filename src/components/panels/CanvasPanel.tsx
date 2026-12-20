@@ -439,7 +439,7 @@ function CanvasInner() {
                 className={`group/wftab h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[180px] ${
                   active
                     ? 'tab-elevated text-[var(--foreground)] font-medium'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/55 border border-transparent'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                 }`}
               >
                 {isRenaming ? (
@@ -610,7 +610,7 @@ function CanvasInner() {
             onClick={() => setVerifyOpen((o) => !o)}
             className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1.5 transition-colors btn-tactile ${
               verifyLoopEnabled
-                ? 'bg-[var(--card)] border-[var(--success)]/60 text-[var(--foreground)]'
+                ? 'bg-[var(--card)] border-success/60 text-[var(--foreground)]'
                 : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
             }`}
           >
@@ -712,7 +712,7 @@ function CanvasInner() {
 
         {isEmpty && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 z-10">
-            <div className="pointer-events-auto max-w-sm rounded-xl bg-[var(--sidebar)]/95 border border-[var(--card-border)] p-5 text-center space-y-3 surface-card-shadow">
+            <div className="pointer-events-auto max-w-sm rounded-xl bg-sidebar/95 border border-[var(--card-border)] p-5 text-center space-y-3 surface-card-shadow">
               <div className="text-xs font-medium text-[var(--foreground)]">Clean Canvas</div>
               <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
                 Click Add Node, double-click anywhere, or right-click to create a customizable node
@@ -756,7 +756,7 @@ function CanvasInner() {
             <button
               type="button"
               onClick={deleteSelectedNodes}
-              className="h-6 px-2 rounded-md text-[var(--error)] hover:bg-[var(--error)]/15 flex items-center gap-1"
+              className="h-6 px-2 rounded-md text-[var(--error)] hover:bg-error/15 flex items-center gap-1"
             >
               <Trash2 size={12} strokeWidth={1.75} />
               <span>Delete All</span>
@@ -773,7 +773,7 @@ function CanvasInner() {
         )}
 
         <div className="pointer-events-none absolute bottom-3.5 inset-x-0 flex justify-center z-20 px-3">
-          <div className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--sidebar)]/92 backdrop-blur-md border border-[var(--card-border)] surface-popover-shadow">
+          <div className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-xl bg-sidebar/92 backdrop-blur-md border border-[var(--card-border)] surface-popover-shadow">
             <button
               type="button"
               onClick={() => openCreateDialog()}
@@ -1332,7 +1332,7 @@ function CanvasInner() {
                 }
                 className={`h-6 px-2.5 rounded-md text-xs font-medium border transition-colors ${
                   verifyLoopEnabled
-                    ? 'bg-[var(--success)]/15 border-[var(--success)]/50 text-[var(--success)]'
+                    ? 'bg-success/15 border-success/50 text-[var(--success)]'
                     : 'bg-[var(--background)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >

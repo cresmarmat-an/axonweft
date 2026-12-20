@@ -148,7 +148,7 @@ export function PanelOrganizerPopover({
               return (
                 <div
                   key={id}
-                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-[var(--sidebar)]/60"
+                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-sidebar/60"
                 >
                   <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
                     <input

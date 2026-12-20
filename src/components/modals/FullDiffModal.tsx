@@ -46,13 +46,13 @@ export function FullDiffModal() {
             const isAdd = line.startsWith('+') && !line.startsWith('+++');
             const isDel = line.startsWith('-') && !line.startsWith('---');
             const rowBg = isAdd
-              ? 'bg-[var(--success)]/12 text-[var(--success)]'
+              ? 'bg-success/12 text-[var(--success)]'
               : isDel
-                ? 'bg-[var(--error)]/12 text-[var(--error)]'
-                : 'text-[var(--foreground)]/80';
+                ? 'bg-error/12 text-[var(--error)]'
+                : 'text-foreground/80';
             return (
               <div key={idx} className={`flex gap-3 px-2 py-0.5 rounded-sm ${rowBg}`}>
-                <span className="w-9 text-right text-[var(--muted-foreground)]/60 select-none shrink-0">
+                <span className="w-9 text-right text-muted-foreground/60 select-none shrink-0">
                   {idx + 1}
                 </span>
                 <span className="whitespace-pre">{line}</span>
@@ -67,7 +67,7 @@ export function FullDiffModal() {
               <button
                 type="button"
                 onClick={() => void resolveDiffApproval(diff.requestId!, false, messageId)}
-                className="h-8 px-3.5 rounded-lg border border-[var(--error)]/40 text-xs text-[var(--error)] hover:bg-[var(--error)]/15"
+                className="h-8 px-3.5 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/15"
               >
                 Deny Edit
               </button>

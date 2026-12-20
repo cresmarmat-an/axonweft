@@ -110,7 +110,7 @@ export function RunsPanel() {
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <form
               onSubmit={(ev) => void handleLaunchTask(ev)}
-              className="p-2 border-b border-[var(--card-border)] bg-[var(--background)]/50 flex items-center gap-1.5 shrink-0"
+              className="p-2 border-b border-[var(--card-border)] bg-background/50 flex items-center gap-1.5 shrink-0"
             >
               <input
                 type="text"
@@ -152,8 +152,8 @@ export function RunsPanel() {
                         onClick={() => setSelectedTaskId(task.id)}
                         className={`p-2 rounded-lg border cursor-pointer space-y-1 transition-colors ${
                           selected
-                            ? 'bg-[var(--card)] border-[var(--muted-foreground)]/60'
-                            : 'bg-[var(--background)] border-[var(--card-border)] hover:border-[var(--muted-foreground)]/40'
+                            ? 'bg-[var(--card)] border-muted-foreground/60'
+                            : 'bg-[var(--background)] border-[var(--card-border)] hover:border-muted-foreground/40'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
@@ -234,7 +234,7 @@ export function RunsPanel() {
                   )}
                   <div
                     ref={logRef}
-                    className="flex-1 min-h-0 overflow-auto hairline-scroll p-2.5 font-mono text-[11px] leading-relaxed text-[var(--foreground)]/85 select-text space-y-0.5"
+                    className="flex-1 min-h-0 overflow-auto hairline-scroll p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text space-y-0.5"
                   >
                     {activeLogs.length === 0 ? (
                       <div className="text-[var(--muted-foreground)]">Waiting for output...</div>
@@ -260,10 +260,10 @@ export function RunsPanel() {
               runs.map((run) => {
                 const statusTone =
                   run.status === 'OK'
-                    ? 'text-[var(--success)] bg-[var(--success)]/15 border-[var(--success)]/30'
+                    ? 'text-[var(--success)] bg-success/15 border-success/30'
                     : run.status === 'Failed'
-                      ? 'text-[var(--error)] bg-[var(--error)]/15 border-[var(--error)]/30'
-                      : 'text-[var(--warning)] bg-[var(--warning)]/15 border-[var(--warning)]/30';
+                      ? 'text-[var(--error)] bg-error/15 border-error/30'
+                      : 'text-[var(--warning)] bg-warning/15 border-warning/30';
                 return (
                   <div
                     key={run.id}

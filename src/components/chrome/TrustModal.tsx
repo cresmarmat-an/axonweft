@@ -9,7 +9,7 @@ export function TrustBanner() {
   if (!rootPath || trusted) return null;
 
   return (
-    <div className="h-8 shrink-0 px-3 bg-[var(--warning)]/12 border-b border-[var(--warning)]/30 flex items-center justify-between gap-3 text-xs">
+    <div className="h-8 shrink-0 px-3 bg-warning/12 border-b border-warning/30 flex items-center justify-between gap-3 text-xs">
       <div className="flex items-center gap-2 text-[var(--warning)] truncate">
         <ShieldAlert size={13} strokeWidth={1.75} className="shrink-0" />
         <span className="truncate">
@@ -20,7 +20,7 @@ export function TrustBanner() {
       <button
         type="button"
         onClick={() => setTrustModalOpen(true)}
-        className="px-2.5 py-0.5 rounded-md bg-[var(--warning)]/20 hover:bg-[var(--warning)]/30 text-[var(--warning)] font-medium shrink-0 transition-colors"
+        className="px-2.5 py-0.5 rounded-md bg-warning/20 hover:bg-warning/30 text-[var(--warning)] font-medium shrink-0 transition-colors"
       >
         Review Trust
       </button>

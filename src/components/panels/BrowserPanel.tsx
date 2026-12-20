@@ -258,7 +258,7 @@ export function BrowserPanel() {
       onWheel={handleWheelZoom}
       className="flex-1 min-h-0 flex flex-col bg-[var(--background)] overflow-hidden"
     >
-      <div className="h-8 px-1.5 border-b border-[var(--card-border)] bg-[var(--background)]/85 flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
+      <div className="h-8 px-1.5 border-b border-[var(--card-border)] bg-background/85 flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
         {browserTabs.map((tab) => {
           const isActive = tab.id === activeTab.id;
           return (
@@ -269,7 +269,7 @@ export function BrowserPanel() {
               className={`group h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 max-w-[176px] ${
                 isActive
                   ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)]'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/50'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/50'
               }`}
             >
               {tab.loading ? (
@@ -455,7 +455,7 @@ export function BrowserPanel() {
         </button>
       </div>
 
-      <div className="px-2.5 py-1 border-b border-[var(--card-border)]/70 bg-[var(--background)] flex items-center justify-between gap-2 shrink-0 text-[11px]">
+      <div className="px-2.5 py-1 border-b border-card-border/70 bg-[var(--background)] flex items-center justify-between gap-2 shrink-0 text-[11px]">
         <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap hairline-scroll min-w-0">
           <span className="text-[var(--muted-foreground)]">Quick:</span>
           {BOOKMARKS.map((bm) => (
@@ -463,7 +463,7 @@ export function BrowserPanel() {
               key={bm.url}
               type="button"
               onClick={() => void navigateBrowser(bm.url, false, activeTab.id)}
-              className="px-2 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-[var(--foreground)]/85 transition-colors"
+              className="px-2 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-foreground/85 transition-colors"
             >
               {bm.label}
             </button>
@@ -516,7 +516,7 @@ export function BrowserPanel() {
             {isTauriRuntime() ? (
               <div className="h-full w-full flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-[var(--muted-foreground)] select-none">
                 <Globe size={18} strokeWidth={1.5} className="opacity-50" />
-                <div className="font-mono text-[var(--foreground)]/80 truncate max-w-md">
+                <div className="font-mono text-foreground/80 truncate max-w-md">
                   {resizingSash || draggingFrameWidth
                     ? `Resizing Browser · ${measuredDims.w} x ${measuredDims.h} · ${tabZoomPct}%`
                     : overlayBlocked
@@ -569,7 +569,7 @@ export function BrowserPanel() {
 
               <div className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-card-shadow p-3 space-y-1.5">
                 <div className="text-xs font-medium text-[var(--foreground)]">Page Content</div>
-                <pre className="text-xs font-mono text-[var(--foreground)]/85 whitespace-pre-wrap leading-relaxed m-0 max-h-[340px] overflow-y-auto hairline-scroll">
+                <pre className="text-xs font-mono text-foreground/85 whitespace-pre-wrap leading-relaxed m-0 max-h-[340px] overflow-y-auto hairline-scroll">
                   {activeTab.fetchResult.textExcerpt || '(empty response body)'}
                 </pre>
               </div>

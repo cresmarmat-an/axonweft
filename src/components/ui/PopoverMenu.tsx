@@ -150,7 +150,7 @@ export function PopoverMenu({
       className="fixed z-[80] max-w-[300px] rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden"
     >
       {searchable && (
-        <div className="px-2.5 py-2 border-b border-[var(--card-border)] flex items-center gap-2 bg-[var(--sidebar)]/70">
+        <div className="px-2.5 py-2 border-b border-[var(--card-border)] flex items-center gap-2 bg-sidebar/70">
           <Search size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
           <input
             ref={inputRef}
@@ -191,7 +191,7 @@ export function PopoverMenu({
                 className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
                   item.active
                     ? 'bg-[var(--sidebar)] text-[var(--foreground)] font-medium'
-                    : 'text-[var(--foreground)]/85 hover:bg-[var(--sidebar)] hover:text-[var(--foreground)]'
+                    : 'text-foreground/85 hover:bg-[var(--sidebar)] hover:text-[var(--foreground)]'
                 }`}
               >
                 <span className="flex items-center gap-2 min-w-0">
@@ -210,7 +210,7 @@ export function PopoverMenu({
                           ? 'bg-[var(--success)]'
                           : item.statusDot === 'warn'
                             ? 'bg-[var(--warning)]'
-                            : 'bg-[var(--muted-foreground)]/50'
+                            : 'bg-muted-foreground/50'
                       }`}
                     />
                   )}

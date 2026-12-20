@@ -86,13 +86,13 @@ export function ShortcutsModal() {
               <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
                 {group.title}
               </div>
-              <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] divide-y divide-[var(--card-border)]/70">
+              <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] divide-y divide-card-border/70">
                 {group.items.map((item) => (
                   <div
                     key={item.keys}
                     className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
                   >
-                    <span className="text-[var(--foreground)]/90">{item.desc}</span>
+                    <span className="text-foreground/90">{item.desc}</span>
                     <kbd className="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] font-mono text-[11px] text-[var(--foreground)] shrink-0">
                       {item.keys}
                     </kbd>

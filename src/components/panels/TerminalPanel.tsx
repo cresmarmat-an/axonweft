@@ -264,7 +264,7 @@ export function TerminalPanel() {
                 } ${
                   isAct
                     ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--border)]'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]/70 border border-transparent'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
                 }`}
               >
                 <TermIcon size={11} strokeWidth={1.75} className="shrink-0 opacity-80" />
@@ -341,7 +341,7 @@ export function TerminalPanel() {
                 key={cmd}
                 type="button"
                 onClick={() => void tauriApi.terminalWrite(activeId, `${cmd}\r`)}
-                className="h-6 px-2 rounded-md bg-[var(--background)]/75 border border-[var(--border)] hover:border-[var(--muted-foreground)] font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
+                className="h-6 px-2 rounded-md bg-background/75 border border-[var(--border)] hover:border-[var(--muted-foreground)] font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
               >
                 {cmd}
               </button>

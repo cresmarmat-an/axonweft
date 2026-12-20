@@ -19,10 +19,10 @@ interface MarkdownViewProps {
 }
 
 const TOKEN_CLASSES: Record<CodeTokenKind, string> = {
-  plain: 'text-[var(--foreground)]/90',
+  plain: 'text-foreground/90',
   keyword: 'text-[var(--syntax-keyword)]',
   string: 'text-[var(--syntax-string)]',
-  comment: 'text-[var(--muted-foreground)]/75 italic',
+  comment: 'text-muted-foreground/75 italic',
   number: 'text-[var(--syntax-number)]',
   type: 'text-[var(--syntax-type)]',
   add: 'diff-add block px-1 -mx-1 rounded',
@@ -51,7 +51,7 @@ function renderInline(nodes: MdInline[], keyPrefix: string): React.ReactNode {
         return (
           <code
             key={key}
-            className="px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--card-border)]/80 font-mono text-[11px] text-[var(--foreground)] break-all"
+            className="px-1 py-0.5 rounded bg-[var(--background)] border border-card-border/80 font-mono text-[11px] text-[var(--foreground)] break-all"
           >
             {node.code}
           </code>
@@ -158,12 +158,12 @@ function CodeBlockCard({
 
   return (
     <div className="rounded-xl border border-[var(--card-border)] bg-[var(--surface-well)] surface-well overflow-hidden">
-      <div className="h-7 px-2.5 border-b border-[var(--card-border)]/80 bg-[var(--sidebar)]/80 flex items-center justify-between gap-2">
+      <div className="h-7 px-2.5 border-b border-card-border/80 bg-sidebar/80 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-[11px] text-[var(--foreground)]/80 truncate">
+          <span className="font-mono text-[11px] text-foreground/80 truncate">
             {lang || 'text'}
           </span>
-          <span className="font-mono text-[10px] text-[var(--muted-foreground)]/75 tabular-nums shrink-0">
+          <span className="font-mono text-[10px] text-muted-foreground/75 tabular-nums shrink-0">
             {lines.length} {lines.length === 1 ? 'line' : 'lines'}
           </span>
         </div>
@@ -242,7 +242,7 @@ function renderBlocks(
             }
           : {
               1: 'text-sm font-semibold text-[var(--foreground)] pb-1 border-b border-[var(--card-border)] pt-1',
-              2: 'text-[13px] font-semibold text-[var(--foreground)] pb-0.5 border-b border-[var(--card-border)]/70 pt-1',
+              2: 'text-[13px] font-semibold text-[var(--foreground)] pb-0.5 border-b border-card-border/70 pt-1',
               3: 'text-xs font-semibold text-[var(--foreground)] pt-1',
               4: 'text-xs font-medium text-[var(--foreground)] pt-0.5',
               5: 'text-xs font-medium text-[var(--muted-foreground)]',
@@ -277,7 +277,7 @@ function renderBlocks(
         return (
           <blockquote
             key={key}
-            className="border-l-2 border-[var(--muted-foreground)]/45 pl-3 py-0.5 text-[var(--muted-foreground)] space-y-1.5 m-0"
+            className="border-l-2 border-muted-foreground/45 pl-3 py-0.5 text-[var(--muted-foreground)] space-y-1.5 m-0"
           >
             {renderBlocks(block.blocks, key, compact, isStreaming)}
           </blockquote>
@@ -290,11 +290,11 @@ function renderBlocks(
         return (
           <div
             key={key}
-            className="rounded-lg border border-[var(--card-border)] overflow-x-auto hairline-scroll bg-[var(--background)]/75"
+            className="rounded-lg border border-[var(--card-border)] overflow-x-auto hairline-scroll bg-background/75"
           >
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[var(--card-border)] bg-[var(--sidebar)]/80">
+                <tr className="border-b border-[var(--card-border)] bg-sidebar/80">
                   {block.headers.map((cell, colIdx) => (
                     <th
                       key={`${key}-h-${colIdx}`}
@@ -306,14 +306,14 @@ function renderBlocks(
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--card-border)]/70">
+              <tbody className="divide-y divide-card-border/70">
                 {block.rows.map((row, rowIdx) => (
-                  <tr key={`${key}-r-${rowIdx}`} className="hover:bg-[var(--card)]/40">
+                  <tr key={`${key}-r-${rowIdx}`} className="hover:bg-card/40">
                     {row.map((cell, colIdx) => (
                       <td
                         key={`${key}-r-${rowIdx}-c-${colIdx}`}
                         style={{ textAlign: block.alignments[colIdx] ?? 'left' }}
-                        className="px-2.5 py-1.5 text-[var(--foreground)]/90 align-top"
+                        className="px-2.5 py-1.5 text-foreground/90 align-top"
                       >
                         {renderInline(cell, `${key}-r-${rowIdx}-c-${colIdx}`)}
                       </td>
@@ -412,7 +412,7 @@ export const MarkdownView = memo(function MarkdownView({
 
   return (
     <div
-      className={`text-xs text-[var(--foreground)]/90 ${
+      className={`text-xs text-foreground/90 ${
         compact ? 'space-y-1.5' : 'space-y-2.5'
       } ${className}`}
     >
