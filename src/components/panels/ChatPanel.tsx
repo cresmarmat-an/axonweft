@@ -31,6 +31,8 @@ import {
   List,
   Loader2,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Network,
   Pencil,
@@ -53,6 +55,7 @@ import {
   getConnectedProviders,
   resolveActiveModelSelection,
 } from '../../lib/providers';
+import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -66,7 +69,7 @@ import type {
   TurnInterruption,
   TurnSegment,
 } from '../../types/domain';
-import { MarkdownView } from '../ui/MarkdownView';
+import { MarkdownView, normalizeTaskTitleKey } from '../ui/MarkdownView';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { ProviderIcon } from '../ui/ProviderIcon';
 import { AxonweftStudioGlyph } from '../ui/StudioArtwork';
@@ -178,10 +181,27 @@ function ToolStepIcon({ label }: { label: string }) {
 }
 
 function ToolStepRow({ step }: { step: ActivityStep }) {
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedOut, setCopiedOut] = useState(false);
 
-  const preview = step.inputPreview || step.target || null;
+  const isExecute = classifyTool(step.label) === 'execute';
+  const rawPreview = step.inputPreview || step.target || null;
+  const cleanFullCommand = rawPreview
+    ? isExecute
+      ? rawPreview.replace(/^(?:command|CommandLine|command_line|cmd|script)=/, '')
+      : rawPreview
+    : null;
+  const singleLinePreview = cleanFullCommand
+    ? cleanFullCommand.replace(/\s+/g, ' ').trim()
+    : null;
+  const isExpandableInput = Boolean(
+    cleanFullCommand &&
+      (cleanFullCommand.includes('\n') ||
+        (singleLinePreview?.length ?? 0) > 68 ||
+        isExecute)
+  );
   const lineCount =
     step.lineCount ??
     (step.text && step.text.trim() ? Math.max(1, step.text.split('\n').length) : null);
@@ -203,18 +223,72 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
           />
         )}
         <ToolStepIcon label={step.label} />
-        <span className="font-mono font-medium text-[var(--foreground)] shrink-0">
-          {step.label}
-        </span>
-        {preview && (
-          <span
-            title={preview}
-            className="font-mono text-[11px] text-[var(--muted-foreground)] truncate"
+        {isExpandableInput ? (
+          <button
+            type="button"
+            title={cmdOpen ? 'Hide full command' : 'Click to view full command'}
+            onClick={() => setCmdOpen((o) => !o)}
+            className="flex-1 min-w-0 flex items-center gap-1.5 text-left group/cmd hover:text-[var(--foreground)] transition-colors"
           >
-            [{preview}]
-          </span>
+            <span className="font-mono font-medium text-[var(--foreground)] shrink-0">
+              {step.label}
+            </span>
+            {singleLinePreview && (
+              <span className="font-mono text-[11px] text-[var(--muted-foreground)] group-hover/cmd:text-foreground/85 truncate min-w-0">
+                [{singleLinePreview}]
+              </span>
+            )}
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[var(--muted-foreground)] group-hover/cmd:text-[var(--foreground)] shrink-0">
+              {cmdOpen ? (
+                <ChevronDown size={11} strokeWidth={1.75} />
+              ) : (
+                <ChevronRight size={11} strokeWidth={1.75} />
+              )}
+            </span>
+          </button>
+        ) : (
+          <>
+            <span className="font-mono font-medium text-[var(--foreground)] shrink-0">
+              {step.label}
+            </span>
+            {singleLinePreview && (
+              <span
+                title={cleanFullCommand ?? undefined}
+                className="font-mono text-[11px] text-[var(--muted-foreground)] truncate"
+              >
+                [{singleLinePreview}]
+              </span>
+            )}
+          </>
         )}
       </div>
+
+      {isExpandableInput && cmdOpen && cleanFullCommand && (
+        <div className="pl-4">
+          <div className="relative rounded-lg border border-[var(--card-border)] bg-[var(--surface-well)] surface-well p-2">
+            <button
+              type="button"
+              title="Copy full command"
+              onClick={() => {
+                void navigator.clipboard.writeText(cleanFullCommand);
+                setCopiedCmd(true);
+                window.setTimeout(() => setCopiedCmd(false), 1200);
+              }}
+              className="absolute top-1.5 right-1.5 h-5 px-1.5 rounded bg-[var(--card)] border border-[var(--card-border)] text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1"
+            >
+              {copiedCmd ? (
+                <Check size={10} strokeWidth={2} className="text-[var(--success)]" />
+              ) : (
+                <Copy size={10} strokeWidth={1.75} />
+              )}
+              <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+            </button>
+            <pre className="m-0 pr-16 max-h-56 overflow-auto hairline-scroll font-mono text-[11px] text-[var(--foreground)] whitespace-pre-wrap break-all leading-relaxed select-text">
+              {cleanFullCommand}
+            </pre>
+          </div>
+        </div>
+      )}
 
       {step.text && step.text.trim().length > 0 && (
         <div className="pl-4 space-y-1">
@@ -254,7 +328,7 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
                   <Copy size={10} strokeWidth={1.75} />
                 )}
               </button>
-              <pre className="m-0 pr-8 max-h-44 overflow-auto hairline-scroll font-mono text-[11px] text-foreground/85 whitespace-pre-wrap leading-relaxed">
+              <pre className="m-0 pr-8 max-h-56 overflow-auto hairline-scroll font-mono text-[11px] text-foreground/85 whitespace-pre-wrap break-words leading-relaxed select-text">
                 {step.text}
               </pre>
             </div>
@@ -497,12 +571,21 @@ function SegmentedTurnView({
   startedAtMs,
   statusLabel,
   provider,
+  completedTaskKeys,
+  onToggleTask,
 }: {
   segments: TurnSegment[];
   isLive?: boolean;
   startedAtMs?: number;
   statusLabel?: string;
   provider?: string;
+  completedTaskKeys?: ReadonlySet<string>;
+  onToggleTask?: (
+    segmentId: string,
+    itemOrdinal: number,
+    plainText: string,
+    nextChecked: boolean
+  ) => void;
 }) {
   const [liveElapsedMs, setLiveElapsedMs] = useState(0);
 
@@ -576,6 +659,12 @@ function SegmentedTurnView({
             key={seg.id}
             content={seg.text}
             isStreaming={isLive && isLast}
+            completedTaskKeys={completedTaskKeys}
+            onToggleTask={
+              onToggleTask && !isLive
+                ? (ord, text, next) => onToggleTask(seg.id, ord, text, next)
+                : undefined
+            }
           />
         );
       })}
@@ -618,7 +707,9 @@ function TurnContinuationCard({
   onUndo: () => void;
 }) {
   const isQuota = interruption.kind === 'quota';
+  const isPowerLoss = interruption.kind === 'power_loss';
   const isCanceled = interruption.kind === 'canceled';
+  const isFlow = Boolean(interruption.isFlowRun);
   const resetText = formatLimitReset(interruption.resetsAt || fallbackResetsAt, true);
   const switchedSelection = Boolean(
     activeModel &&
@@ -627,15 +718,19 @@ function TurnContinuationCard({
 
   const toneContainer = isQuota
     ? 'border-warning/40 bg-warning/10'
-    : isCanceled
-      ? 'border-[var(--card-border)] bg-background/85'
-      : 'border-error/40 bg-error/10';
+    : isPowerLoss
+      ? 'border-accent/40 bg-accent/10'
+      : isCanceled
+        ? 'border-[var(--card-border)] bg-background/85'
+        : 'border-error/40 bg-error/10';
 
   const titleTone = isQuota
     ? 'text-[var(--warning)]'
-    : isCanceled
+    : isPowerLoss
       ? 'text-[var(--foreground)]'
-      : 'text-[var(--error)]';
+      : isCanceled
+        ? 'text-[var(--foreground)]'
+        : 'text-[var(--error)]';
 
   return (
     <div className={`rounded-xl border surface-card-shadow p-3 space-y-2 ${toneContainer}`}>
@@ -648,10 +743,12 @@ function TurnContinuationCard({
           )}
           <span className="truncate">
             {isQuota
-              ? `Quota limit reached on ${interruption.provider} / ${interruption.model}`
-              : isCanceled
-                ? `Turn paused on ${interruption.provider} / ${interruption.model}`
-                : `Turn interrupted on ${interruption.provider} / ${interruption.model}`}
+              ? `${isFlow ? 'Workflow paused: quota' : 'Quota limit'} reached on ${interruption.provider} / ${interruption.model}`
+              : isPowerLoss
+                ? `Interrupted by power loss or app exit (${interruption.provider} / ${interruption.model})`
+                : isCanceled
+                  ? `${isFlow ? 'Workflow' : 'Turn'} paused on ${interruption.provider} / ${interruption.model}`
+                  : `${isFlow ? 'Workflow' : 'Turn'} interrupted on ${interruption.provider} / ${interruption.model}`}
           </span>
         </div>
         {isQuota && resetText && (
@@ -668,11 +765,13 @@ function TurnContinuationCard({
         </div>
       )}
 
-      {isQuota && isLastMessage && (
+      {(isQuota || isPowerLoss) && isLastMessage && (
         <div className="text-[11px] text-foreground/85 leading-relaxed">
           {switchedSelection
-            ? `Ready to continue seamlessly with ${activeProviderName} / ${activeModel}. Completed tool results and partial output are preserved.`
-            : 'Progress and provider session state are preserved. Continue here after reset, or switch CLI/model now to keep going seamlessly.'}
+            ? `Ready to continue seamlessly with ${activeProviderName} / ${activeModel}. Completed stages, tool results, and shared memory are preserved.`
+            : isPowerLoss
+              ? 'Workspace progress and shared memory are preserved. Click Continue to pick up seamlessly where it stopped, or switch CLI/model.'
+              : 'Progress and provider session state are preserved. Continue here after reset, or switch CLI/model now to keep going seamlessly.'}
         </div>
       )}
 
@@ -687,7 +786,9 @@ function TurnContinuationCard({
             <span>
               {switchedSelection
                 ? `Continue with ${activeProviderName} / ${activeModel}`
-                : 'Continue from here'}
+                : isFlow
+                  ? 'Continue Workflow'
+                  : 'Continue from here'}
             </span>
           </button>
           <button
@@ -1034,7 +1135,13 @@ export function ChatPanel() {
   const clearSessionTags = useWorkspaceStore((s) => s.clearSessionTags);
   const launchSubagentDirect = useWorkspaceStore((s) => s.launchSubagentDirect);
   const addMemoryTask = useWorkspaceStore((s) => s.addMemoryTask);
-  const cycleMemoryTaskStatus = useWorkspaceStore((s) => s.cycleMemoryTaskStatus);
+  const toggleMemoryTaskDone = useWorkspaceStore((s) => s.toggleMemoryTaskDone);
+  const markAllMemoryTasksDone = useWorkspaceStore((s) => s.markAllMemoryTasksDone);
+  const clearCompletedMemoryTasks = useWorkspaceStore((s) => s.clearCompletedMemoryTasks);
+  const deleteMemoryTask = useWorkspaceStore((s) => s.deleteMemoryTask);
+  const toggleChatMessageChecklistItem = useWorkspaceStore(
+    (s) => s.toggleChatMessageChecklistItem
+  );
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const clearChatSession = useWorkspaceStore((s) => s.clearChatSession);
   const compactChatSession = useWorkspaceStore((s) => s.compactChatSession);
@@ -1071,6 +1178,12 @@ export function ChatPanel() {
   const [plusPos, setPlusPos] = useState<{ bottom: number; left: number }>({ bottom: 108, left: 16 });
   const [suggestionIdx, setSuggestionIdx] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceStarting, setVoiceStarting] = useState(false);
+  const [voiceInterim, setVoiceInterim] = useState('');
+  const [voiceEngineHint, setVoiceEngineHint] = useState<string | null>(null);
+  const voiceInterimRef = useRef('');
+  const webSpeechRef = useRef<{ stop: () => void } | null>(null);
 
   const modelRef = useRef<HTMLButtonElement>(null);
   const effortRef = useRef<HTMLButtonElement>(null);
@@ -1383,6 +1496,200 @@ export function ChatPanel() {
   };
 
   useEffect(() => {
+    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (!inTauri) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void tauriApi.onVoiceEvent((ev) => {
+      if (!active) return;
+      if (ev.status === 'listening') {
+        setVoiceStarting(false);
+        setVoiceActive(true);
+        setVoiceEngineHint(ev.detail ?? null);
+        setComposerMode('write');
+        composerRef.current?.focus();
+      } else if (ev.status === 'interim') {
+        const chunk = (ev.text ?? '').trim();
+        voiceInterimRef.current = chunk;
+        setVoiceInterim(chunk);
+      } else if (ev.status === 'final') {
+        const phrase = (ev.text ?? '').trim();
+        voiceInterimRef.current = '';
+        setVoiceInterim('');
+        if (phrase) {
+          setComposerMode('write');
+          setInput((prev) => {
+            if (!prev) return phrase;
+            return /\s$/.test(prev) ? `${prev}${phrase}` : `${prev} ${phrase}`;
+          });
+        }
+      } else if (ev.status === 'stopped') {
+        setVoiceStarting(false);
+        setVoiceActive(false);
+        voiceInterimRef.current = '';
+        setVoiceInterim('');
+        setVoiceEngineHint(null);
+      } else if (ev.status === 'error') {
+        setVoiceStarting(false);
+        setVoiceActive(false);
+        voiceInterimRef.current = '';
+        setVoiceInterim('');
+        setVoiceEngineHint(null);
+        useWorkspaceStore
+          .getState()
+          .showToast(ev.detail || 'Voice dictation failed to start.', 'error');
+      }
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+      void tauriApi.voiceStopDictation().catch(() => {});
+    };
+  }, []);
+
+  const stopVoiceDictation = useCallback(async () => {
+    const pendingInterim = voiceInterimRef.current.trim();
+    if (pendingInterim) {
+      voiceInterimRef.current = '';
+      setVoiceInterim('');
+      setInput((prev) => {
+        if (!prev) return pendingInterim;
+        return /\s$/.test(prev) ? `${prev}${pendingInterim}` : `${prev} ${pendingInterim}`;
+      });
+    }
+    if (webSpeechRef.current) {
+      try {
+        webSpeechRef.current.stop();
+      } catch {
+        /* ignore stop errors */
+      }
+      webSpeechRef.current = null;
+    }
+    setVoiceStarting(false);
+    setVoiceActive(false);
+    setVoiceEngineHint(null);
+    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (inTauri) {
+      try {
+        await tauriApi.voiceStopDictation();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const toggleVoiceDictation = useCallback(async () => {
+    if (voiceActive || voiceStarting) {
+      await stopVoiceDictation();
+      return;
+    }
+    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    setComposerMode('write');
+    if (inTauri) {
+      setVoiceStarting(true);
+      try {
+        await tauriApi.voiceStartDictation(navigator.language || null);
+      } catch (err) {
+        setVoiceStarting(false);
+        setVoiceActive(false);
+        useWorkspaceStore.getState().showToast(formatIpcError(err), 'error');
+      }
+      return;
+    }
+
+    type BrowserSpeechCtor = new () => {
+      continuous: boolean;
+      interimResults: boolean;
+      lang: string;
+      onstart: (() => void) | null;
+      onend: (() => void) | null;
+      onerror: ((ev: { error?: string }) => void) | null;
+      onresult: ((ev: {
+        resultIndex: number;
+        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+      }) => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: BrowserSpeechCtor;
+      webkitSpeechRecognition?: BrowserSpeechCtor;
+    };
+    const SpeechCtor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      useWorkspaceStore
+        .getState()
+        .showToast('Speech recognition is unavailable in this browser.', 'error');
+      return;
+    }
+    try {
+      const recog = new SpeechCtor();
+      recog.continuous = true;
+      recog.interimResults = true;
+      recog.lang = navigator.language || 'en-US';
+      recog.onstart = () => {
+        setVoiceStarting(false);
+        setVoiceActive(true);
+      };
+      recog.onresult = (ev) => {
+        let interimBuf = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const txt = res[0]?.transcript?.trim() ?? '';
+          if (!txt) continue;
+          if (res.isFinal) {
+            setInput((prev) => {
+              if (!prev) return txt;
+              return /\s$/.test(prev) ? `${prev}${txt}` : `${prev} ${txt}`;
+            });
+          } else {
+            interimBuf = interimBuf ? `${interimBuf} ${txt}` : txt;
+          }
+        }
+        voiceInterimRef.current = interimBuf;
+        setVoiceInterim(interimBuf);
+      };
+      recog.onerror = (ev) => {
+        setVoiceStarting(false);
+        setVoiceActive(false);
+        voiceInterimRef.current = '';
+        setVoiceInterim('');
+        useWorkspaceStore
+          .getState()
+          .showToast(`Voice input error: ${ev.error || 'microphone unavailable'}`, 'error');
+      };
+      recog.onend = () => {
+        setVoiceStarting(false);
+        setVoiceActive(false);
+        voiceInterimRef.current = '';
+        setVoiceInterim('');
+        webSpeechRef.current = null;
+      };
+      webSpeechRef.current = recog;
+      setVoiceStarting(true);
+      recog.start();
+    } catch (err) {
+      setVoiceStarting(false);
+      setVoiceActive(false);
+      useWorkspaceStore.getState().showToast(formatIpcError(err), 'error');
+    }
+  }, [voiceActive, voiceStarting, stopVoiceDictation]);
+
+  useEffect(() => {
+    const onGlobalKey = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'm') {
+        ev.preventDefault();
+        void toggleVoiceDictation();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [toggleVoiceDictation]);
+
+  useEffect(() => {
     return () => {
       if (programmaticRafRef.current !== null) {
         window.cancelAnimationFrame(programmaticRafRef.current);
@@ -1559,7 +1866,20 @@ export function ChatPanel() {
 
   const handleSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
-    const trimmed = input.trim();
+    const pendingVoice = voiceInterimRef.current.trim();
+    const combinedInput = pendingVoice
+      ? input
+        ? /\s$/.test(input)
+          ? `${input}${pendingVoice}`
+          : `${input} ${pendingVoice}`
+        : pendingVoice
+      : input;
+    if (voiceActive || voiceStarting) {
+      voiceInterimRef.current = '';
+      setVoiceInterim('');
+      void stopVoiceDictation();
+    }
+    const trimmed = combinedInput.trim();
     if ((!trimmed && pendingAttachments.length === 0) || isRunning) return;
     const agentMatch = trimmed.match(
       /^\/agent\s+([^\s:]+)(?::([^\s]+))?(?:\s+--role\s+(explore|plan|code|review))?\s+([\s\S]+)$/i
@@ -1581,7 +1901,7 @@ export function ChatPanel() {
       runSlashCommand(exactSlash.cmd);
       return;
     }
-    const prompt = input;
+    const prompt = combinedInput;
     setInput('');
     setComposerMode('write');
     stickToBottomRef.current = true;
@@ -1712,6 +2032,16 @@ export function ChatPanel() {
   const showAgentsList = showSearchResults || plusMenuView === 'agents';
   const memoryTasks = projectMemory?.tasks ?? [];
   const openMemoryTasks = memoryTasks.filter((t) => t.status !== 'done').length;
+  const completedTaskKeys = useMemo(
+    () =>
+      new Set(
+        memoryTasks
+          .filter((t) => t.status === 'done')
+          .map((t) => normalizeTaskTitleKey(t.title))
+          .filter(Boolean)
+      ),
+    [memoryTasks]
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
@@ -1988,11 +2318,25 @@ export function ChatPanel() {
                     <div className="group relative space-y-2.5 px-0.5">
                       {msg.segments && msg.segments.length > 0 ? (
                         <>
-                          <SegmentedTurnView segments={msg.segments} />
+                          <SegmentedTurnView
+                            segments={msg.segments}
+                            completedTaskKeys={completedTaskKeys}
+                            onToggleTask={(segId, ord, text, next) =>
+                              void toggleChatMessageChecklistItem(msg.id, text, ord, next, segId)
+                            }
+                          />
                           {!msg.segments.some(
                             (s) => s.kind === 'text' && s.text.trim().length > 0
                           ) &&
-                            msg.text.trim().length > 0 && <MarkdownView content={msg.text} />}
+                            msg.text.trim().length > 0 && (
+                              <MarkdownView
+                                content={msg.text}
+                                completedTaskKeys={completedTaskKeys}
+                                onToggleTask={(ord, text, next) =>
+                                  void toggleChatMessageChecklistItem(msg.id, text, ord, next)
+                                }
+                              />
+                            )}
                         </>
                       ) : (
                         <>
@@ -2006,7 +2350,15 @@ export function ChatPanel() {
                             />
                           )}
 
-                          {msg.text.trim().length > 0 && <MarkdownView content={msg.text} />}
+                          {msg.text.trim().length > 0 && (
+                            <MarkdownView
+                              content={msg.text}
+                              completedTaskKeys={completedTaskKeys}
+                              onToggleTask={(ord, text, next) =>
+                                void toggleChatMessageChecklistItem(msg.id, text, ord, next)
+                              }
+                            />
+                          )}
                         </>
                       )}
 
@@ -2402,40 +2754,75 @@ export function ChatPanel() {
                     Project Tasks ({memoryTasks.length - openMemoryTasks}/{memoryTasks.length} done)
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openPanel('memory')}
-                  className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
-                >
-                  Memory
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {openMemoryTasks > 0 && (
+                    <button
+                      type="button"
+                      title="Mark all tasks done"
+                      onClick={() => void markAllMemoryTasksDone()}
+                      className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--success)] transition-colors"
+                    >
+                      Check all
+                    </button>
+                  )}
+                  {memoryTasks.length > openMemoryTasks && (
+                    <button
+                      type="button"
+                      title="Remove completed tasks"
+                      onClick={() => void clearCompletedMemoryTasks()}
+                      className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                    >
+                      Clear done
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openPanel('memory')}
+                    className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                  >
+                    Memory
+                  </button>
+                </div>
               </div>
               {tasksExpanded && (
                 <div className="px-2.5 pb-2 pt-1 border-t border-[var(--border)] space-y-1 max-h-36 overflow-y-auto hairline-scroll">
                   {memoryTasks.map((t) => (
-                    <button
+                    <div
                       key={t.id}
-                      type="button"
-                      onClick={() => void cycleMemoryTaskStatus(t.id)}
-                      className="w-full flex items-center gap-1.5 text-left py-0.5 hover:text-[var(--foreground)] transition-colors"
+                      className="group/task flex items-center justify-between gap-1.5"
                     >
-                      {t.status === 'done' ? (
-                        <CheckCircle2 size={11} className="text-[var(--success)] shrink-0" />
-                      ) : t.status === 'in_progress' ? (
-                        <Clock size={11} className="text-[var(--warning)] shrink-0" />
-                      ) : (
-                        <Circle size={11} className="text-[var(--muted-foreground)] shrink-0" />
-                      )}
-                      <span
-                        className={`text-[11px] truncate ${
-                          t.status === 'done'
-                            ? 'line-through text-[var(--muted-foreground)]'
-                            : 'text-[var(--foreground)]'
-                        }`}
+                      <button
+                        type="button"
+                        title={t.status === 'done' ? 'Click to uncheck' : 'Click to mark done'}
+                        onClick={() => void toggleMemoryTaskDone(t.id)}
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left py-0.5 hover:text-[var(--foreground)] transition-colors"
                       >
-                        {t.title}
-                      </span>
-                    </button>
+                        {t.status === 'done' ? (
+                          <CheckCircle2 size={11} className="text-[var(--success)] shrink-0" />
+                        ) : t.status === 'in_progress' ? (
+                          <Clock size={11} className="text-[var(--warning)] shrink-0" />
+                        ) : (
+                          <Circle size={11} className="text-[var(--muted-foreground)] shrink-0" />
+                        )}
+                        <span
+                          className={`text-[11px] truncate ${
+                            t.status === 'done'
+                              ? 'line-through text-[var(--muted-foreground)]'
+                              : 'text-[var(--foreground)]'
+                          }`}
+                        >
+                          {t.title}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove task"
+                        onClick={() => void deleteMemoryTask(t.id)}
+                        className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] opacity-0 group-hover/task:opacity-100 hover:text-[var(--error)] transition-opacity shrink-0"
+                      >
+                        <X size={10} strokeWidth={1.75} />
+                      </button>
+                    </div>
                   ))}
                   <div className="flex items-center gap-1 pt-1">
                     <input
@@ -2542,6 +2929,28 @@ export function ChatPanel() {
             </div>
 
             <div className="mx-2.5 my-1 px-2.5 py-2 rounded-xl bg-background/85 border border-[var(--border)] surface-well">
+              {(voiceActive || voiceStarting) && (
+                <div className="mb-1.5 px-2 py-1 rounded-lg bg-error/10 border border-error/30 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-[var(--error)] animate-pulse shrink-0" />
+                    <span className="font-medium text-[var(--error)] shrink-0">
+                      {voiceStarting ? 'Starting mic...' : 'Listening'}
+                    </span>
+                    <span className="text-[var(--muted-foreground)] truncate">
+                      {voiceInterim
+                        ? `"${voiceInterim}"`
+                        : voiceEngineHint || 'Speak now (Ctrl+Shift+M to stop)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void stopVoiceDictation()}
+                    className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                  >
+                    Stop
+                  </button>
+                </div>
+              )}
               {composerMode === 'preview' ? (
                 <div className="min-h-[48px] max-h-44 overflow-y-auto hairline-scroll text-xs">
                   {input.trim() ? (
@@ -2584,6 +2993,11 @@ export function ChatPanel() {
                     if (ev.key === 'Tab' && (ev.shiftKey || input.length === 0)) {
                       ev.preventDefault();
                       cycleApprovalMode();
+                      return;
+                    }
+                    if (ev.key === 'Escape' && (voiceActive || voiceStarting)) {
+                      ev.preventDefault();
+                      void stopVoiceDictation();
                       return;
                     }
                     const activeListLen =
@@ -2688,25 +3102,49 @@ export function ChatPanel() {
                 </button>
               </div>
 
-              {isRunning ? (
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  title="Stop Active Turn"
-                  onClick={() => void stopRun()}
-                  className="h-7 w-7 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 btn-tactile"
+                  title={
+                    voiceActive || voiceStarting
+                      ? 'Stop voice input (Ctrl+Shift+M)'
+                      : 'Voice input (Ctrl+Shift+M)'
+                  }
+                  onClick={() => void toggleVoiceDictation()}
+                  className={`h-7 w-7 rounded-lg border flex items-center justify-center transition-colors shrink-0 btn-tactile ${
+                    voiceActive || voiceStarting
+                      ? 'bg-error/15 border-error/50 text-[var(--error)]'
+                      : 'bg-[var(--background)] border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
                 >
-                  <Square size={11} strokeWidth={2} />
+                  {voiceStarting ? (
+                    <Loader2 size={13} strokeWidth={2} className="animate-spin" />
+                  ) : voiceActive ? (
+                    <MicOff size={13} strokeWidth={2} />
+                  ) : (
+                    <Mic size={13} strokeWidth={1.75} />
+                  )}
                 </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!input.trim() && pendingAttachments.length === 0}
-                  title="Send (Enter)"
-                  className="h-7 w-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center justify-center transition-all shrink-0 disabled:opacity-35 btn-tactile btn-primary-depth"
-                >
-                  <ArrowUp size={14} strokeWidth={2} />
-                </button>
-              )}
+                {isRunning ? (
+                  <button
+                    type="button"
+                    title="Stop Active Turn"
+                    onClick={() => void stopRun()}
+                    className="h-7 w-7 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 btn-tactile"
+                  >
+                    <Square size={11} strokeWidth={2} />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!input.trim() && !voiceInterim.trim() && pendingAttachments.length === 0}
+                    title="Send (Enter)"
+                    className="h-7 w-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center justify-center transition-all shrink-0 disabled:opacity-35 btn-tactile btn-primary-depth"
+                  >
+                    <ArrowUp size={14} strokeWidth={2} />
+                  </button>
+                )}
+              </div>
             </div>
           </form>
         </div>

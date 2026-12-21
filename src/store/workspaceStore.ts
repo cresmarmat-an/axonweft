@@ -42,6 +42,7 @@ import type {
   ExecutionMode,
   FileEntry,
   FilePreview,
+  FlowContinuationState,
   FlowGraph,
   GitWorkspaceStatus,
   GlobalConfig,
@@ -161,6 +162,7 @@ interface WorkspaceStore {
   runningChatSessionId: string | null;
   pendingAttachments: ChatAttachment[];
   runs: RunRecord[];
+  flowContinuation: FlowContinuationState | null;
   snapshots: SnapshotMeta[];
   files: FileEntry[];
   fileFilter: string;
@@ -247,11 +249,21 @@ interface WorkspaceStore {
 
   setProjectMemory: (memory: ProjectMemory) => void;
   refreshProjectMemory: () => Promise<void>;
-  saveProjectMemory: (memory: ProjectMemory) => Promise<void>;
+  saveProjectMemory: (memory: ProjectMemory, silent?: boolean) => Promise<void>;
   addMemoryTask: (title: string) => Promise<void>;
+  toggleMemoryTaskDone: (taskId: string) => Promise<void>;
   cycleMemoryTaskStatus: (taskId: string) => Promise<void>;
+  markAllMemoryTasksDone: () => Promise<void>;
+  clearCompletedMemoryTasks: () => Promise<void>;
   deleteMemoryTask: (taskId: string) => Promise<void>;
   addMemoryDecision: (summary: string, rationale?: string) => Promise<void>;
+  toggleChatMessageChecklistItem: (
+    messageId: string,
+    itemText: string,
+    itemOrdinal: number,
+    nextChecked: boolean,
+    segmentId?: string
+  ) => Promise<void>;
 
   updateProjectConfig: (patch: Partial<ProjectConfig>) => Promise<void>;
   updateGlobalConfig: (patch: Partial<GlobalConfig>) => Promise<void>;
@@ -358,7 +370,14 @@ interface WorkspaceStore {
   exportChatMarkdown: () => Promise<void>;
   exportFlowJson: () => Promise<void>;
   importFlowJson: () => Promise<void>;
-  runFlow: (planOnly: boolean, retryFromNodeId?: string | null) => Promise<void>;
+  runFlow: (
+    planOnly: boolean,
+    retryFromNodeId?: string | null,
+    resumeContinuation?: boolean
+  ) => Promise<void>;
+  resumeFlowContinuation: () => Promise<void>;
+  dismissFlowContinuation: () => Promise<void>;
+  setFlowContinuation: (continuation: FlowContinuationState | null) => void;
   stopRun: () => Promise<void>;
   resolveDiffApproval: (requestId: string, approved: boolean, messageId?: string) => Promise<void>;
   applyFlowPatch: (messageId: string, accept: boolean) => Promise<void>;
@@ -664,16 +683,23 @@ function normalizeNodeFiles(node: { file?: string | null; files?: string[] }): s
 }
 
 function formatToolInputPreview(input: unknown, target?: string | null): string | null {
-  const clip = (raw: string) => {
-    const collapsed = raw.replace(/\s+/g, ' ').trim();
-    return collapsed.length <= 84 ? collapsed : `${collapsed.slice(0, 81)}...`;
+  const normalizeFull = (raw: string) => {
+    const normalized = raw.replace(/\r\n/g, '\n').trim();
+    return normalized.length <= 4000 ? normalized : `${normalized.slice(0, 3997)}...`;
   };
+  if (typeof input === 'string' && input.trim()) {
+    return normalizeFull(input);
+  }
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     const rec = input as Record<string, unknown>;
     const preferred = [
       'command',
+      'CommandLine',
+      'command_line',
       'cmd',
+      'script',
       'path',
+      'Path',
       'file_path',
       'filePath',
       'pattern',
@@ -686,17 +712,73 @@ function formatToolInputPreview(input: unknown, target?: string | null): string 
     for (const key of preferred) {
       const val = rec[key];
       if (typeof val === 'string' && val.trim()) {
-        return `${key}=${clip(val)}`;
+        let full = normalizeFull(val);
+        if ((key === 'command' || key === 'cmd') && Array.isArray(rec.args)) {
+          const joined = rec.args.filter((a): a is string => typeof a === 'string').join(' ');
+          if (joined) full = normalizeFull(`${full} ${joined}`);
+        }
+        return `${key}=${full}`;
       }
+    }
+    if (Array.isArray(rec.args)) {
+      const joined = rec.args.filter((a): a is string => typeof a === 'string').join(' ');
+      if (joined) return `args=${normalizeFull(joined)}`;
     }
     for (const [k, v] of Object.entries(rec)) {
       if (typeof v === 'string' && v.trim()) {
-        return `${k}=${clip(v)}`;
+        return `${k}=${normalizeFull(v)}`;
       }
     }
   }
-  if (target && target.trim()) return clip(target);
+  if (target && target.trim()) return normalizeFull(target);
   return null;
+}
+
+function upsertToolStepInState(
+  steps: ActivityStep[],
+  segments: TurnSegment[],
+  incoming: ActivityStep
+): { steps: ActivityStep[]; segments: TurnSegment[] } {
+  const cid = incoming.callId;
+  if (cid) {
+    let existingIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].callId === cid) {
+        existingIdx = i;
+        break;
+      }
+    }
+    if (existingIdx >= 0) {
+      const prev = steps[existingIdx];
+      const nextLabel = prev.label === 'Tool' && incoming.label !== 'Tool' ? incoming.label : prev.label;
+      const nextTarget = incoming.target && incoming.target.trim() ? incoming.target : prev.target;
+      const nextPreview =
+        incoming.inputPreview &&
+        (!prev.inputPreview || incoming.inputPreview.length >= prev.inputPreview.length)
+          ? incoming.inputPreview
+          : prev.inputPreview;
+      const merged: ActivityStep = {
+        ...prev,
+        label: nextLabel,
+        target: nextTarget,
+        inputPreview: nextPreview,
+      };
+      const nextSteps = steps.map((s, idx) => (idx === existingIdx ? merged : s));
+      const nextSegments = segments.map((seg) =>
+        seg.kind === 'tools'
+          ? {
+              ...seg,
+              steps: seg.steps.map((st) => (st.callId === cid ? { ...st, ...merged } : st)),
+            }
+          : seg
+      );
+      return { steps: nextSteps, segments: nextSegments };
+    }
+  }
+  return {
+    steps: [...steps, incoming],
+    segments: appendToolSegment(segments, incoming),
+  };
 }
 
 function createStarterTemplateGraph(): FlowGraph {
@@ -793,7 +875,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.1.2',
+  appVersion: '0.1.3',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -827,6 +909,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   runningChatSessionId: null,
   pendingAttachments: [],
   runs: [],
+  flowContinuation: null,
   snapshots: [],
   files: [],
   fileFilter: '',
@@ -876,7 +959,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.2') : Promise.resolve('0.1.2'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.3') : Promise.resolve('0.1.3'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -1272,6 +1355,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         modelUsage: initialUsage,
         pendingAttachments: [],
         runs: loaded.runs,
+        flowContinuation: loaded.flowContinuation ?? null,
         snapshots: loaded.snapshots,
         files: loaded.files,
         fileFilter: '',
@@ -1559,13 +1643,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  saveProjectMemory: async (memory) => {
+  saveProjectMemory: async (memory, silent = false) => {
     const root = get().rootPath;
     if (!root) return;
     try {
       const saved = await tauriApi.updateProjectMemory(root, memory);
       set({ projectMemory: saved });
-      get().showToast('Saved shared project memory', 'success');
+      if (!silent) {
+        get().showToast('Saved shared project memory', 'success');
+      }
     } catch (err) {
       get().showToast(formatIpcError(err), 'error');
     }
@@ -1589,7 +1675,22 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         },
       ],
     };
-    await get().saveProjectMemory(next);
+    await get().saveProjectMemory(next, true);
+  },
+
+  toggleMemoryTaskDone: async (taskId) => {
+    const cur = get().projectMemory;
+    if (!cur) return;
+    const now = new Date().toISOString();
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: cur.tasks.map((t) =>
+        t.id === taskId
+          ? { ...t, status: t.status === 'done' ? 'pending' : 'done', updatedAt: now }
+          : t
+      ),
+    };
+    await get().saveProjectMemory(next, true);
   },
 
   cycleMemoryTaskStatus: async (taskId) => {
@@ -1604,7 +1705,30 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         t.id === taskId ? { ...t, status: nextStatus(t.status), updatedAt: now } : t
       ),
     };
-    await get().saveProjectMemory(next);
+    await get().saveProjectMemory(next, true);
+  },
+
+  markAllMemoryTasksDone: async () => {
+    const cur = get().projectMemory;
+    if (!cur || cur.tasks.every((t) => t.status === 'done')) return;
+    const now = new Date().toISOString();
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: cur.tasks.map((t) =>
+        t.status === 'done' ? t : { ...t, status: 'done', updatedAt: now }
+      ),
+    };
+    await get().saveProjectMemory(next, true);
+  },
+
+  clearCompletedMemoryTasks: async () => {
+    const cur = get().projectMemory;
+    if (!cur || !cur.tasks.some((t) => t.status === 'done')) return;
+    const next: ProjectMemory = {
+      ...cur,
+      tasks: cur.tasks.filter((t) => t.status !== 'done'),
+    };
+    await get().saveProjectMemory(next, true);
   },
 
   deleteMemoryTask: async (taskId) => {
@@ -1614,7 +1738,102 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       ...cur,
       tasks: cur.tasks.filter((t) => t.id !== taskId),
     };
-    await get().saveProjectMemory(next);
+    await get().saveProjectMemory(next, true);
+  },
+
+  toggleChatMessageChecklistItem: async (messageId, itemText, itemOrdinal, nextChecked, segmentId) => {
+    const toggleMarkdownOrdinal = (src: string, targetOrd: number, checked: boolean): string => {
+      const lines = src.split('\n');
+      let inFence = false;
+      let seen = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trimStart();
+        if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        const m = lines[i].match(/^(\s*[-*+]\s+\[)([ xX~-])(\]\s+.*)$/);
+        if (m) {
+          if (seen === targetOrd) {
+            lines[i] = `${m[1]}${checked ? 'x' : ' '}${m[3]}`;
+            break;
+          }
+          seen += 1;
+        }
+      }
+      return lines.join('\n');
+    };
+
+    const normalizeKey = (raw: string): string => {
+      let s = raw.replace(/[`*_]/g, '').trim();
+      while (true) {
+        const before = s;
+        s = s.replace(/^\[[^\]]{1,16}\][\s:.-]*/, '');
+        s = s.replace(/^step\s+\d+[\s:.-]+/i, '');
+        s = s.replace(/^\d{1,3}[.):]\s+/, '');
+        s = s.replace(/^n\d+[a-z0-9_-]*\s*[:-]\s*/i, '');
+        if (s === before) break;
+      }
+      return s.replace(/\s+/g, ' ').toLowerCase();
+    };
+
+    const state = get();
+    const nextSessions = state.chatSessions.map((sess) => {
+      if (sess.id !== state.activeChatSessionId) return sess;
+      const nextMsgs = sess.messages.map((msg) => {
+        if (msg.id !== messageId) return msg;
+        if (segmentId && msg.segments && msg.segments.length > 0) {
+          const nextSegs = msg.segments.map((seg) =>
+            seg.kind === 'text' && seg.id === segmentId
+              ? { ...seg, text: toggleMarkdownOrdinal(seg.text, itemOrdinal, nextChecked) }
+              : seg
+          );
+          const rebuiltText = nextSegs
+            .filter((seg): seg is Extract<TurnSegment, { kind: 'text' }> => seg.kind === 'text')
+            .map((seg) => seg.text)
+            .join('\n\n');
+          return {
+            ...msg,
+            segments: nextSegs,
+            text: rebuiltText || msg.text,
+          };
+        }
+        return {
+          ...msg,
+          text: toggleMarkdownOrdinal(msg.text, itemOrdinal, nextChecked),
+        };
+      });
+      return { ...sess, messages: nextMsgs, updatedAt: new Date().toISOString() };
+    });
+    const active = nextSessions.find((s) => s.id === state.activeChatSessionId);
+    set({ chatSessions: nextSessions, chat: active?.messages ?? state.chat });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+
+    const curMem = get().projectMemory;
+    const itemNorm = normalizeKey(itemText);
+    if (curMem && itemNorm) {
+      const targetStatus: MemoryTaskStatus = nextChecked ? 'done' : 'pending';
+      let matched = false;
+      const now = new Date().toISOString();
+      const updatedTasks = curMem.tasks.map((t) => {
+        const tn = normalizeKey(t.title);
+        const isMatch =
+          tn === itemNorm ||
+          (Math.min(tn.length, itemNorm.length) >= 12 &&
+            (tn.includes(itemNorm) || itemNorm.includes(tn)));
+        if (isMatch && t.status !== targetStatus) {
+          matched = true;
+          return { ...t, status: targetStatus, updatedAt: now };
+        }
+        return t;
+      });
+      if (matched) {
+        await get().saveProjectMemory({ ...curMem, tasks: updatedTasks }, true);
+      }
+    }
   },
 
   addMemoryDecision: async (summary, rationale = '') => {
@@ -3633,13 +3852,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const targetMsg = assistantMessageId
       ? state.chat.find((m) => m.id === assistantMessageId)
       : [...state.chat].reverse().find((m) => m.role === 'assistant');
+    if (targetMsg?.interrupted?.isFlowRun && state.flowContinuation) {
+      await get().resumeFlowContinuation();
+      return;
+    }
     if (targetMsg?.interrupted) {
       const resolved = resolveActiveModelSelection(state.providers, state.config);
       const switchedCli =
         resolved.connected && resolved.providerId !== targetMsg.interrupted.provider;
+      const reasonLabel =
+        targetMsg.interrupted.kind === 'power_loss'
+          ? 'an unexpected power outage or exit'
+          : targetMsg.interrupted.kind;
       const resumePrompt = switchedCli
-        ? `Continue seamlessly from where ${targetMsg.interrupted.provider} (${targetMsg.interrupted.model}) paused due to ${targetMsg.interrupted.kind}. Inspect current workspace state if needed, do not repeat already-completed edits, and finish the remaining work.`
-        : 'Continue from where you stopped without repeating completed steps.';
+        ? `Continue seamlessly from where ${targetMsg.interrupted.provider} (${targetMsg.interrupted.model}) paused due to ${reasonLabel}. Inspect current workspace state if needed, do not repeat already-completed edits, and finish the remaining work.`
+        : targetMsg.interrupted.kind === 'power_loss'
+          ? 'The previous turn was interrupted by a sudden power outage or unexpected exit. Inspect the current workspace files and shared project memory, skip already-completed edits, and finish the remaining work cleanly.'
+          : 'Continue from where you stopped without repeating completed steps.';
       await get().sendChat(resumePrompt);
       return;
     }
@@ -3978,10 +4207,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  runFlow: async (planOnly, retryFromNodeId = null) => {
+  runFlow: async (planOnly, retryFromNodeId = null, resumeContinuation = false) => {
     const state = get();
     if (!state.rootPath || !state.graph) return;
-    if (!planOnly && !get().requireTrust(() => void get().runFlow(planOnly, retryFromNodeId))) {
+    if (
+      !planOnly &&
+      !get().requireTrust(() => void get().runFlow(planOnly, retryFromNodeId, resumeContinuation))
+    ) {
       return;
     }
     if (getConnectedProviders(state.providers).length === 0) {
@@ -3993,12 +4225,22 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       return;
     }
 
+    const activeWf = state.workflows.find((w) => w.id === state.activeWorkflowId);
+
     set({
       isRunning: true,
-      runProgressLabel: planOnly ? 'Planning flow...' : 'Starting run...',
+      runProgressLabel: planOnly
+        ? 'Planning flow...'
+        : resumeContinuation
+          ? 'Resuming unfinished flow...'
+          : 'Starting run...',
       streamingTurn: {
         provider: state.config?.defaultProvider ?? 'claude',
-        statusLabel: planOnly ? 'Auditing flow specification...' : 'Executing flow...',
+        statusLabel: planOnly
+          ? 'Auditing flow specification...'
+          : resumeContinuation
+            ? 'Continuing unfinished workflow from last verified stage...'
+            : 'Executing flow...',
         thinkingText: '',
         text: '',
         steps: [],
@@ -4014,6 +4256,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         graph: state.graph,
         planOnly,
         retryFromNodeId,
+        workflowId: activeWf?.id ?? state.activeWorkflowId ?? null,
+        workflowName: activeWf?.name ?? state.folderName ?? null,
+        resumeContinuation,
       });
       const snapshots = await tauriApi.listSnapshots(state.rootPath);
       set((s) => ({
@@ -4045,6 +4290,34 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       get().showToast(formatIpcError(err), 'error');
     }
   },
+
+  resumeFlowContinuation: async () => {
+    const state = get();
+    const cont = state.flowContinuation;
+    if (!cont || state.isRunning) return;
+    if (
+      cont.workflowId &&
+      cont.workflowId !== state.activeWorkflowId &&
+      state.workflows.some((w) => w.id === cont.workflowId)
+    ) {
+      get().switchWorkflow(cont.workflowId);
+    }
+    await get().runFlow(false, null, true);
+  },
+
+  dismissFlowContinuation: async () => {
+    const root = get().rootPath;
+    set({ flowContinuation: null });
+    if (root && isTauriRuntime()) {
+      try {
+        await tauriApi.dismissFlowContinuation(root);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+  },
+
+  setFlowContinuation: (flowContinuation) => set({ flowContinuation }),
 
   stopRun: async () => {
     try {
@@ -4338,20 +4611,21 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           lineCount: null,
           status: 'running',
         };
+        const merged = upsertToolStepInState(current.steps, current.segments, newStep);
         return {
           streamingTurn: {
             ...current,
             provider: event.provider,
             statusLabel: `${event.provider} · Running ${event.tool}...`,
-            steps: [...current.steps, newStep],
-            segments: appendToolSegment(current.segments, newStep),
+            steps: merged.steps,
+            segments: merged.segments,
           },
         };
       }
       if (event.type === 'toolResult') {
         const trimmed = event.output.trim();
         const statusVal = event.isError ? 'error' : 'ok';
-        const textVal = trimmed ? event.output.slice(0, 1200) : null;
+        const textVal = trimmed ? event.output.slice(0, 4000) : null;
         const lineCount = trimmed ? Math.max(1, event.output.split('\n').length) : null;
         const nextSteps = [...current.steps];
         let matchedIdx = -1;
@@ -4405,6 +4679,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           },
         };
       }
+      if (event.type === 'planUpdate') {
+        const doneCount = event.entries.filter((e) => e.status === 'done').length;
+        const activeEntry = event.entries.find((e) => e.status === 'in_progress');
+        const label = activeEntry
+          ? `${event.provider} · ${activeEntry.title} (${doneCount}/${event.entries.length})`
+          : `${event.provider} · Tasks ${doneCount}/${event.entries.length} done`;
+        return {
+          streamingTurn: {
+            ...current,
+            provider: event.provider,
+            statusLabel: label,
+          },
+        };
+      }
       if (event.type === 'approvalRequest') {
         return {
           streamingTurn: {
@@ -4424,17 +4712,26 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   handleNodeStateEvent: (nodeId, runState, progressLabel) => {
-    set((state) => ({
-      runProgressLabel: progressLabel ?? state.runProgressLabel,
-      graph: state.graph
+    set((state) => {
+      const nextGraph = state.graph
         ? {
             ...state.graph,
             nodes: state.graph.nodes.map((node) =>
               node.id === nodeId ? { ...node, runState } : node
             ),
           }
-        : null,
-    }));
+        : null;
+      const nextWorkflows = nextGraph
+        ? state.workflows.map((wf) =>
+            wf.id === state.activeWorkflowId ? { ...wf, graph: nextGraph } : wf
+          )
+        : state.workflows;
+      return {
+        runProgressLabel: progressLabel ?? state.runProgressLabel,
+        graph: nextGraph,
+        workflows: nextWorkflows,
+      };
+    });
   },
 
   handleRunComplete: (record) => {
@@ -4448,19 +4745,33 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   handleChatMessage: (message) => {
+    let sessionsToPersist: ChatSession[] | null = null;
+    let rootToPersist: string | null = null;
     set((state) => {
       const targetId = state.runningChatSessionId ?? state.activeChatSessionId;
+      let changed = false;
       const nextSessions = state.chatSessions.map((sess) => {
         if (sess.id !== targetId) return sess;
         if (sess.messages.some((m) => m.id === message.id)) return sess;
-        return { ...sess, messages: [...sess.messages, message] };
+        changed = true;
+        return {
+          ...sess,
+          messages: [...sess.messages, message],
+          updatedAt: new Date().toISOString(),
+        };
       });
+      if (!changed) return {};
+      sessionsToPersist = nextSessions;
+      rootToPersist = state.rootPath;
       const active = nextSessions.find((s) => s.id === state.activeChatSessionId);
       return {
         chatSessions: nextSessions,
         chat: active?.messages ?? state.chat,
       };
     });
+    if (rootToPersist && sessionsToPersist) {
+      void tauriApi.persistChatSessions(rootToPersist, sessionsToPersist);
+    }
   },
 
   openSettings: (tab = 'providers') => set({ settingsOpen: true, settingsTab: tab }),

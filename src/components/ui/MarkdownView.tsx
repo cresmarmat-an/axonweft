@@ -3,6 +3,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { Check, CheckSquare, Copy, GitBranch, Loader2, Play, Square } from 'lucide-react';
 import {
   parseMarkdown,
+  stripLeakedInternalPrompt,
   tokenizeCodeLine,
   type CodeTokenKind,
   type MdBlock,
@@ -16,6 +17,42 @@ interface MarkdownViewProps {
   compact?: boolean;
   isStreaming?: boolean;
   className?: string;
+  completedTaskKeys?: ReadonlySet<string>;
+  onToggleTask?: (itemOrdinal: number, plainText: string, nextChecked: boolean) => void;
+}
+
+export function normalizeTaskTitleKey(raw: string): string {
+  let s = raw.replace(/[`*_]/g, '').trim();
+  while (true) {
+    const before = s;
+    s = s.replace(/^\[[^\]]{1,16}\][\s:.-]*/, '');
+    s = s.replace(/^step\s+\d+[\s:.-]+/i, '');
+    s = s.replace(/^\d{1,3}[.):]\s+/, '');
+    s = s.replace(/^n\d+[a-z0-9_-]*\s*[:-]\s*/i, '');
+    if (s === before) break;
+  }
+  return s.replace(/\s+/g, ' ').toLowerCase();
+}
+
+function extractInlineText(nodes: MdInline[]): string {
+  let out = '';
+  for (const node of nodes) {
+    switch (node.type) {
+      case 'text':
+        out += node.text;
+        break;
+      case 'code':
+        out += node.code;
+        break;
+      case 'strong':
+      case 'em':
+      case 'strike':
+      case 'link':
+        out += extractInlineText(node.children);
+        break;
+    }
+  }
+  return out.trim();
 }
 
 const TOKEN_CLASSES: Record<CodeTokenKind, string> = {
@@ -225,7 +262,12 @@ function renderBlocks(
   blocks: MdBlock[],
   keyPrefix: string,
   compact: boolean,
-  isStreaming?: boolean,
+  isStreaming: boolean | undefined,
+  taskCtx: {
+    ordinal: number;
+    completedTaskKeys?: ReadonlySet<string>;
+    onToggleTask?: (itemOrdinal: number, plainText: string, nextChecked: boolean) => void;
+  },
 ): React.ReactNode {
   return blocks.map((block, idx) => {
     const key = `${keyPrefix}-b-${idx}`;
@@ -279,7 +321,7 @@ function renderBlocks(
             key={key}
             className="border-l-2 border-muted-foreground/45 pl-3 py-0.5 text-[var(--muted-foreground)] space-y-1.5 m-0"
           >
-            {renderBlocks(block.blocks, key, compact, isStreaming)}
+            {renderBlocks(block.blocks, key, compact, isStreaming, taskCtx)}
           </blockquote>
         );
 
@@ -338,6 +380,14 @@ function renderBlocks(
             {block.items.map((item, itemIdx) => {
               const itemKey = `${key}-i-${itemIdx}`;
               const isTask = typeof item.checked === 'boolean';
+              const itemOrdinal = isTask ? taskCtx.ordinal++ : -1;
+              const itemPlain = isTask ? extractInlineText(item.content) : '';
+              const itemKeyNorm = isTask ? normalizeTaskTitleKey(itemPlain) : '';
+              const effectiveChecked = Boolean(
+                isTask &&
+                  (item.checked ||
+                    (itemKeyNorm && taskCtx.completedTaskKeys?.has(itemKeyNorm)))
+              );
               return (
                 <li
                   key={itemKey}
@@ -351,7 +401,30 @@ function renderBlocks(
                 >
                   {isTask ? (
                     <>
-                      {item.checked ? (
+                      {taskCtx.onToggleTask && !isStreaming ? (
+                        <button
+                          type="button"
+                          title={effectiveChecked ? 'Mark unchecked' : 'Mark checked'}
+                          onClick={() =>
+                            taskCtx.onToggleTask?.(itemOrdinal, itemPlain, !effectiveChecked)
+                          }
+                          className="mt-0.5 shrink-0 hover:opacity-80 transition-opacity"
+                        >
+                          {effectiveChecked ? (
+                            <CheckSquare
+                              size={12}
+                              strokeWidth={1.75}
+                              className="text-[var(--success)]"
+                            />
+                          ) : (
+                            <Square
+                              size={12}
+                              strokeWidth={1.75}
+                              className="text-[var(--muted-foreground)]"
+                            />
+                          )}
+                        </button>
+                      ) : effectiveChecked ? (
                         <CheckSquare
                           size={12}
                           strokeWidth={1.75}
@@ -365,12 +438,12 @@ function renderBlocks(
                         />
                       )}
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className={item.checked ? 'text-[var(--muted-foreground)] line-through' : ''}>
+                        <div className={effectiveChecked ? 'text-[var(--muted-foreground)] line-through' : ''}>
                           {renderInline(item.content, itemKey)}
                         </div>
                         {item.children.length > 0 && (
                           <div className="space-y-1.5 pt-0.5">
-                            {renderBlocks(item.children, itemKey, compact, isStreaming)}
+                            {renderBlocks(item.children, itemKey, compact, isStreaming, taskCtx)}
                           </div>
                         )}
                       </div>
@@ -380,7 +453,7 @@ function renderBlocks(
                       <div>{renderInline(item.content, itemKey)}</div>
                       {item.children.length > 0 && (
                         <div className="space-y-1.5 pt-0.5">
-                          {renderBlocks(item.children, itemKey, compact, isStreaming)}
+                          {renderBlocks(item.children, itemKey, compact, isStreaming, taskCtx)}
                         </div>
                       )}
                     </div>
@@ -403,8 +476,13 @@ export const MarkdownView = memo(function MarkdownView({
   compact = false,
   isStreaming = false,
   className = '',
+  completedTaskKeys,
+  onToggleTask,
 }: MarkdownViewProps) {
-  const blocks = useMemo(() => parseMarkdown(content), [content]);
+  const blocks = useMemo(
+    () => parseMarkdown(stripLeakedInternalPrompt(content)),
+    [content]
+  );
 
   if (blocks.length === 0) {
     return null;
@@ -416,7 +494,11 @@ export const MarkdownView = memo(function MarkdownView({
         compact ? 'space-y-1.5' : 'space-y-2.5'
       } ${className}`}
     >
-      {renderBlocks(blocks, 'md', compact, isStreaming)}
+      {renderBlocks(blocks, 'md', compact, isStreaming, {
+        ordinal: 0,
+        completedTaskKeys,
+        onToggleTask,
+      })}
     </div>
   );
 });

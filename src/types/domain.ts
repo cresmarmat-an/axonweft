@@ -286,12 +286,42 @@ export type TurnSegment =
   | { kind: 'text'; id: string; text: string };
 
 export interface TurnInterruption {
-  kind: 'quota' | 'error' | 'canceled' | string;
+  kind: 'quota' | 'power_loss' | 'error' | 'canceled' | string;
   provider: string;
   model: string;
   detail: string;
   resetsAt?: string | null;
   hadPartialOutput?: boolean;
+  isFlowRun?: boolean;
+}
+
+export interface FlowContinuationState {
+  runId: string;
+  workflowId: string;
+  workflowName: string;
+  specHash: string;
+  executionMode: ExecutionMode;
+  planOnly: boolean;
+  status: 'running' | 'paused' | string;
+  reasonKind: 'quota' | 'power_loss' | 'error' | 'canceled' | string;
+  detail: string;
+  provider: string;
+  model: string;
+  resetsAt?: string | null;
+  totalNodes: number;
+  completedNodeIds: string[];
+  interruptedNodeId?: string | null;
+  handoffSummaries: string[];
+  verifyAttempt: number;
+  checkpointId?: string | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceDictationEvent {
+  status: 'listening' | 'interim' | 'final' | 'stopped' | 'error' | string;
+  text?: string | null;
+  detail?: string | null;
 }
 
 export interface DiffPayload {
@@ -486,12 +516,18 @@ export interface WorkspaceLoadResult {
   runs: RunRecord[];
   snapshots: SnapshotMeta[];
   files: FileEntry[];
+  flowContinuation?: FlowContinuationState | null;
 }
 
 export interface NodeStateEvent {
   nodeId: string;
   state: NodeRunState;
   progressLabel?: string | null;
+}
+
+export interface PlanTaskEntry {
+  title: string;
+  status: MemoryTaskStatus | string;
 }
 
 export type AgentEvent =
@@ -534,6 +570,7 @@ export type AgentEvent =
     }
   | { type: 'flowPatchProposed'; provider: string; patch: FlowPatch }
   | { type: 'subagentUpdate'; provider: string; agent: SubagentRunSummary }
+  | { type: 'planUpdate'; provider: string; entries: PlanTaskEntry[] }
   | {
       type: 'turnComplete';
       provider: string;

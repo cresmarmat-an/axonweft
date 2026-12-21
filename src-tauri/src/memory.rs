@@ -6,7 +6,8 @@ use crate::error::AxonResult;
 use crate::security::canonicalize_root;
 use crate::storage::{atomic_write_bytes, axonweft_dir, ensure_axonweft_dir};
 use crate::types::{
-    MemoryDecision, MemoryTaskItem, MemoryTurnDigest, ProjectMemory, CURRENT_SCHEMA_VERSION,
+    MemoryDecision, MemoryTaskItem, MemoryTurnDigest, PlanTaskEntry, ProjectMemory,
+    CURRENT_SCHEMA_VERSION,
 };
 
 const MEMORY_DIR: &str = "memory";
@@ -118,6 +119,94 @@ pub fn record_turn_in_memory(root: &Path, mut digest: MemoryTurnDigest) -> AxonR
     save_project_memory(root, &mem)
 }
 
+pub fn normalize_task_key(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '`' | '*' | '_'))
+        .collect();
+    let mut s = stripped.trim();
+
+    loop {
+        let before = s;
+        if let Some(rest) = s.strip_prefix('[') {
+            if let Some(close) = rest.find(']') {
+                let tag = rest[..close].trim();
+                if !tag.is_empty() && tag.len() <= 16 {
+                    s = rest[close + 1..].trim_start_matches([':', '-', ' ', '.']);
+                }
+            }
+        }
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("step ") {
+            let after_step = s[5..].trim_start();
+            let digit_len = after_step.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digit_len > 0 {
+                let tail = after_step[digit_len..].trim_start();
+                if let Some(cleaned) = tail.strip_prefix(':').or_else(|| tail.strip_prefix('-')).or_else(|| tail.strip_prefix('.')) {
+                    s = cleaned.trim_start();
+                }
+            }
+        }
+        let digit_len = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digit_len > 0 && digit_len <= 3 {
+            let tail = &s[digit_len..];
+            if tail.starts_with(". ") || tail.starts_with(") ") || tail.starts_with(": ") {
+                s = tail[2..].trim_start();
+            }
+        }
+        if s.len() >= 3 {
+            let bytes = s.as_bytes();
+            if (bytes[0] == b'n' || bytes[0] == b'N') && bytes[1].is_ascii_digit() {
+                let pref_len = 1 + s[1..]
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                    .count();
+                let tail = s[pref_len..].trim_start();
+                if let Some(cleaned) = tail.strip_prefix(':').or_else(|| tail.strip_prefix('-')) {
+                    if !cleaned.trim().is_empty() {
+                        s = cleaned.trim_start();
+                    }
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn normalize_task_status(raw: &str, bool_done: Option<bool>) -> String {
+    if bool_done == Some(true) {
+        return "done".to_string();
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "done" | "completed" | "complete" | "checked" | "verified" | "finished" | "x" => "done",
+        "in_progress" | "in-progress" | "active" | "running" | "working" | "started" | "~" | "-" => {
+            "in_progress"
+        }
+        _ => "pending",
+    }
+    .to_string()
+}
+
+fn task_titles_match(a: &str, b: &str) -> bool {
+    let na = normalize_task_key(a);
+    let nb = normalize_task_key(b);
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+    let shorter = na.len().min(nb.len());
+    shorter >= 12 && (na.contains(&nb) || nb.contains(&na))
+}
+
 /*
     Apply a structured mutation from the axonweft_memory_update MCP tool so any
     connected agent CLI can keep project overview, conventions, shared tasks,
@@ -144,6 +233,7 @@ pub fn apply_mcp_memory_mutation(
     if let Some(arr) = args.get("conventions").and_then(|v| v.as_array()) {
         let replace = args
             .get("replaceConventions")
+            .or_else(|| args.get("replace_conventions"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if replace {
@@ -165,33 +255,64 @@ pub fn apply_mcp_memory_mutation(
         }
     }
 
+    if args
+        .get("clearCompletedTasks")
+        .or_else(|| args.get("clear_completed_tasks"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        mem.tasks.retain(|t| t.status != "done");
+    }
+
+    if let Some(rm_ids) = args
+        .get("removeTaskIds")
+        .or_else(|| args.get("remove_task_ids"))
+        .and_then(|v| v.as_array())
+    {
+        let ids: Vec<String> = rm_ids
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+            .collect();
+        if !ids.is_empty() {
+            mem.tasks
+                .retain(|t| !ids.iter().any(|id| t.id.eq_ignore_ascii_case(id)));
+        }
+    }
+
     if let Some(tasks_val) = args.get("tasks").and_then(|v| v.as_array()) {
+        let replace_tasks = args
+            .get("replaceTasks")
+            .or_else(|| args.get("replace_tasks"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if replace_tasks {
+            mem.tasks.clear();
+        }
         for item in tasks_val {
-            let Some(title) = item
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let raw_status = item
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("pending")
-                .trim()
-                .to_ascii_lowercase();
-            let status = match raw_status.as_str() {
-                "done" | "completed" => "done",
-                "in_progress" | "in-progress" | "active" => "in_progress",
-                _ => "pending",
-            }
-            .to_string();
             let id_opt = item
                 .get("id")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let title_opt = item
+                .get("title")
+                .or_else(|| item.get("content"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if title_opt.is_none() && id_opt.is_none() {
+                continue;
+            }
+            let bool_done = item
+                .get("done")
+                .or_else(|| item.get("completed"))
+                .or_else(|| item.get("checked"))
+                .and_then(|v| v.as_bool());
+            let raw_status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending");
+            let status = normalize_task_status(raw_status, bool_done);
             let owner = item
                 .get("ownerModel")
                 .or_else(|| item.get("owner_model"))
@@ -201,16 +322,22 @@ pub fn apply_mcp_memory_mutation(
                 .map(String::from)
                 .or_else(|| author_model.clone());
 
+            let title_key = title_opt.map(normalize_task_key);
             if let Some(existing) = mem.tasks.iter_mut().find(|t| {
-                id_opt.is_some_and(|id| t.id == id) || t.title.eq_ignore_ascii_case(title)
+                id_opt.is_some_and(|id| t.id.eq_ignore_ascii_case(id))
+                    || title_key
+                        .as_deref()
+                        .is_some_and(|k| !k.is_empty() && normalize_task_key(&t.title) == k)
             }) {
-                existing.title = title.to_string();
+                if let Some(t) = title_opt {
+                    existing.title = t.to_string();
+                }
                 existing.status = status;
                 if owner.is_some() {
                     existing.owner_model = owner;
                 }
                 existing.updated_at = now.clone();
-            } else {
+            } else if let Some(title) = title_opt {
                 mem.tasks.push(MemoryTaskItem {
                     id: id_opt
                         .map(String::from)
@@ -266,6 +393,274 @@ pub fn apply_mcp_memory_mutation(
 }
 
 /*
+    Synchronize live ACP plan entries emitted by an agent into shared project
+    memory tasks so progress updates and checkmarks appear automatically in real time.
+*/
+pub fn sync_plan_entries_to_memory(
+    root: &Path,
+    entries: &[PlanTaskEntry],
+    owner_model: Option<&str>,
+) -> AxonResult<Option<ProjectMemory>> {
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut mem = load_or_init_project_memory(root)?;
+    let now = Utc::now().to_rfc3339();
+    let owner = owner_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let mut changed = false;
+
+    for entry in entries {
+        let title = entry.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        let next_status = normalize_task_status(&entry.status, None);
+        if let Some(existing) = mem.tasks.iter_mut().find(|t| task_titles_match(&t.title, title)) {
+            if existing.status != next_status {
+                existing.status = next_status;
+                existing.updated_at = now.clone();
+                if owner.is_some() {
+                    existing.owner_model = owner.clone();
+                }
+                changed = true;
+            }
+        } else {
+            mem.tasks.push(MemoryTaskItem {
+                id: format!("task-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                title: title.to_string(),
+                status: next_status,
+                owner_model: owner.clone(),
+                updated_at: now.clone(),
+            });
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+    save_project_memory(root, &mem).map(Some)
+}
+
+/*
+    Synchronize Canvas workflow node execution status ("in_progress" or "done")
+    back into matching Project Tasks in shared memory.
+*/
+pub fn sync_flow_node_task_status(
+    root: &Path,
+    node_id: &str,
+    node_title: &str,
+    target_status: &str,
+    owner_model: Option<&str>,
+) -> AxonResult<Option<ProjectMemory>> {
+    let mut mem = load_or_init_project_memory(root)?;
+    if mem.tasks.is_empty() {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    let normalized_status = normalize_task_status(target_status, None);
+    let node_id_lower = node_id.trim().to_ascii_lowercase();
+    let node_id_prefix = if node_id_lower.is_empty() {
+        String::new()
+    } else {
+        format!("{node_id_lower}-")
+    };
+    let owner = owner_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let mut changed = false;
+
+    for task in &mut mem.tasks {
+        let tid_lower = task.id.trim().to_ascii_lowercase();
+        let id_matches = !node_id_lower.is_empty()
+            && (tid_lower == node_id_lower
+                || (!node_id_prefix.is_empty() && tid_lower.starts_with(&node_id_prefix)));
+        let title_matches = task_titles_match(&task.title, node_title);
+        if (id_matches || title_matches) && task.status != normalized_status {
+            if task.status == "done" && normalized_status == "in_progress" {
+                continue;
+            }
+            task.status = normalized_status.clone();
+            task.updated_at = now.clone();
+            if owner.is_some() {
+                task.owner_model = owner.clone();
+            }
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+    save_project_memory(root, &mem).map(Some)
+}
+
+fn extract_markdown_checklist_entries(response_text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for raw_line in response_text.lines() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let after_bullet = if let Some(rest) = trimmed.strip_prefix("- ") {
+            rest
+        } else if let Some(rest) = trimmed.strip_prefix("* ") {
+            rest
+        } else if let Some(rest) = trimmed.strip_prefix("+ ") {
+            rest
+        } else {
+            continue;
+        };
+        let rest = after_bullet.trim_start();
+        let (status, label) = if let Some(lbl) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+            ("done", lbl)
+        } else if let Some(lbl) = rest.strip_prefix("[~] ").or_else(|| rest.strip_prefix("[-] ")) {
+            ("in_progress", lbl)
+        } else if let Some(lbl) = rest.strip_prefix("[ ] ") {
+            ("pending", lbl)
+        } else {
+            continue;
+        };
+        let clean_label = label.trim();
+        if !clean_label.is_empty() {
+            out.push((clean_label.to_string(), status.to_string()));
+        }
+    }
+    out
+}
+
+fn task_mentions_touched_file(task_title: &str, touched_files: &[String]) -> bool {
+    let lower_title = task_title.to_ascii_lowercase();
+    for rel in touched_files {
+        let norm = rel.replace('\\', "/").to_ascii_lowercase();
+        if lower_title.contains(&norm) {
+            return true;
+        }
+        if let Some(file_name) = Path::new(&norm).file_name().and_then(|n| n.to_str()) {
+            if file_name.len() >= 5 && lower_title.contains(file_name) {
+                return true;
+            }
+        }
+        if let Some(stem) = Path::new(&norm).file_stem().and_then(|n| n.to_str()) {
+            if stem.len() >= 5
+                && !matches!(stem, "index" | "main" | "types" | "utils" | "config" | "tests")
+                && lower_title.contains(stem)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/*
+    Reconcile shared Project Tasks after a chat or subagent turn completes:
+    syncs markdown checklist states from the response, checks off scoped-node
+    or touched-file tasks, and completes in-progress tasks when file work finishes.
+*/
+pub fn reconcile_tasks_after_turn(
+    root: &Path,
+    response_text: &str,
+    touched_files: &[String],
+    scoped_node: Option<(&str, &str)>,
+    turn_succeeded: bool,
+    owner_model: Option<&str>,
+) -> AxonResult<Option<ProjectMemory>> {
+    let mut mem = load_or_init_project_memory(root)?;
+    if mem.tasks.is_empty() {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    let owner = owner_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let mut changed = false;
+
+    let md_items = extract_markdown_checklist_entries(response_text);
+    let mut explicitly_kept_open: Vec<String> = Vec::new();
+    for (label, status) in &md_items {
+        if status != "done" {
+            explicitly_kept_open.push(label.clone());
+        }
+        for task in &mut mem.tasks {
+            if task_titles_match(&task.title, label) && task.status != *status {
+                task.status = status.clone();
+                task.updated_at = now.clone();
+                if owner.is_some() {
+                    task.owner_model = owner.clone();
+                }
+                changed = true;
+            }
+        }
+    }
+
+    if turn_succeeded {
+        if let Some((node_id, node_title)) = scoped_node {
+            if !touched_files.is_empty() {
+                let nid_lower = node_id.trim().to_ascii_lowercase();
+                let nid_prefix = format!("{nid_lower}-");
+                for task in &mut mem.tasks {
+                    if task.status == "done" {
+                        continue;
+                    }
+                    let tid_lower = task.id.trim().to_ascii_lowercase();
+                    let matches = (!nid_lower.is_empty()
+                        && (tid_lower == nid_lower || tid_lower.starts_with(&nid_prefix)))
+                        || task_titles_match(&task.title, node_title);
+                    if matches {
+                        task.status = "done".to_string();
+                        task.updated_at = now.clone();
+                        if owner.is_some() {
+                            task.owner_model = owner.clone();
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if !touched_files.is_empty() {
+            for task in &mut mem.tasks {
+                if task.status == "done" {
+                    continue;
+                }
+                let kept_open = explicitly_kept_open
+                    .iter()
+                    .any(|lbl| task_titles_match(&task.title, lbl));
+                if kept_open {
+                    continue;
+                }
+                if task.status == "in_progress"
+                    || task_mentions_touched_file(&task.title, touched_files)
+                {
+                    task.status = "done".to_string();
+                    task.updated_at = now.clone();
+                    if owner.is_some() {
+                        task.owner_model = owner.clone();
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+    save_project_memory(root, &mem).map(Some)
+}
+
+/*
     Build a concise structured prompt briefing from shared project memory so
     every CLI, model, subagent, and session has full awareness of the project's
     goals, rules, task progress, decisions, and recent cross-model turns.
@@ -300,6 +695,7 @@ pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
 
     if !memory.tasks.is_empty() {
         out.push_str("\n### Shared Project Tasks\n");
+        let has_open = memory.tasks.iter().any(|t| t.status != "done");
         for task in memory.tasks.iter().take(20) {
             let mark = match task.status.as_str() {
                 "done" => "[x]",
@@ -311,7 +707,10 @@ pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
                 .as_deref()
                 .map(|m| format!(" ({m})"))
                 .unwrap_or_default();
-            out.push_str(&format!("- {mark} {}{owner}\n", task.title));
+            out.push_str(&format!("- {mark} [id={}] {}{owner}\n", task.id, task.title));
+        }
+        if has_open {
+            out.push_str("Note: Call `axonweft_memory_update` to mark tasks `in_progress` when starting and `done` immediately upon completion.\n");
         }
     }
 
@@ -484,5 +883,58 @@ mod tests {
         assert!(block.contains("Desktop AI workflow studio"));
         assert!(block.contains("Implement multi-canvas storage"));
         assert!(block.contains("gpt-6.3-astra"));
+    }
+
+    #[test]
+    fn reconciles_tasks_from_markdown_flow_nodes_and_replace_tasks() {
+        let dir = tempdir().expect("tempdir");
+        let seeded = apply_mcp_memory_mutation(
+            dir.path(),
+            &serde_json::json!({
+                "tasks": [
+                    { "id": "n1-ingest", "title": "Historical 6/58 Ingestion", "status": "pending" },
+                    { "id": "n2-dpp", "title": "Build dpp_tier_optimizer module", "status": "pending" },
+                    { "id": "n3-tests", "title": "Verify walk-forward tests", "status": "in_progress" }
+                ]
+            }),
+        )
+        .expect("seed tasks");
+        assert_eq!(seeded.tasks.len(), 3);
+
+        let after_node = sync_flow_node_task_status(
+            dir.path(),
+            "n1",
+            "Historical 6/58 Ingestion",
+            "done",
+            Some("claude"),
+        )
+        .expect("node sync")
+        .expect("changed");
+        assert_eq!(after_node.tasks[0].status, "done");
+
+        let after_turn = reconcile_tasks_after_turn(
+            dir.path(),
+            "Completed:\n- [x] Verify walk-forward tests\n",
+            &["src/tiers/dpp_tier_optimizer.mjs".to_string()],
+            None,
+            true,
+            Some("antigravity"),
+        )
+        .expect("reconcile")
+        .expect("changed");
+        assert!(after_turn.tasks.iter().all(|t| t.status == "done"));
+
+        let replaced = apply_mcp_memory_mutation(
+            dir.path(),
+            &serde_json::json!({
+                "replaceTasks": true,
+                "tasks": [
+                    { "id": "v2-1", "title": "New Phase Task", "done": true }
+                ]
+            }),
+        )
+        .expect("replace");
+        assert_eq!(replaced.tasks.len(), 1);
+        assert_eq!(replaced.tasks[0].status, "done");
     }
 }

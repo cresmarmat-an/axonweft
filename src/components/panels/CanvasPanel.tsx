@@ -13,8 +13,10 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   AlertCircle,
+  AlertTriangle,
   Box,
   CheckCircle2,
+  Clock,
   Compass,
   Copy,
   Eraser,
@@ -39,11 +41,12 @@ import {
   MAX_NODE_PORTS,
   portSemanticColor,
 } from '../../lib/nodePorts';
+import { getConnectedProviders, resolveActiveModelSelection } from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { NodePort } from '../../types/domain';
-import { PopoverMenu } from '../ui/PopoverMenu';
-import { nodeAccentColor } from '../ui/ProviderIcon';
+import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
+import { nodeAccentColor, ProviderIcon } from '../ui/ProviderIcon';
 import { LogicNodeCard, type LogicFlowNode, type LogicNodeData } from './LogicNodeCard';
 
 const NODE_TYPES = { logic: LogicNodeCard };
@@ -75,6 +78,8 @@ function CanvasInner() {
   const activeWorkflowId = useWorkspaceStore((s) => s.activeWorkflowId);
   const spec = useWorkspaceStore((s) => s.spec);
   const config = useWorkspaceStore((s) => s.config);
+  const providers = useWorkspaceStore((s) => s.providers);
+  const flowContinuation = useWorkspaceStore((s) => s.flowContinuation);
   const selectedNodeIds = useWorkspaceStore((s) => s.selectedNodeIds);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const runProgressLabel = useWorkspaceStore((s) => s.runProgressLabel);
@@ -106,6 +111,10 @@ function CanvasInner() {
   const tidyGraph = useWorkspaceStore((s) => s.tidyGraph);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const runFlow = useWorkspaceStore((s) => s.runFlow);
+  const resumeFlowContinuation = useWorkspaceStore((s) => s.resumeFlowContinuation);
+  const dismissFlowContinuation = useWorkspaceStore((s) => s.dismissFlowContinuation);
+  const setActiveModel = useWorkspaceStore((s) => s.setActiveModel);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
   const stopRun = useWorkspaceStore((s) => s.stopRun);
   const updateProjectConfig = useWorkspaceStore((s) => s.updateProjectConfig);
   const exportFlowJson = useWorkspaceStore((s) => s.exportFlowJson);
@@ -119,6 +128,7 @@ function CanvasInner() {
   const [spacePanning, setSpacePanning] = useState(false);
   const [lintOpen, setLintOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [switchModelOpen, setSwitchModelOpen] = useState(false);
   const [verifyCmdDraft, setVerifyCmdDraft] = useState('');
   const [verifyPos, setVerifyPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -137,8 +147,42 @@ function CanvasInner() {
 
   const lintBtnRef = useRef<HTMLButtonElement>(null);
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
+  const switchModelBtnRef = useRef<HTMLButtonElement>(null);
   const verifyPopRef = useRef<HTMLDivElement>(null);
   const createTitleRef = useRef<HTMLInputElement>(null);
+
+  const connectedProviders = useMemo(() => getConnectedProviders(providers), [providers]);
+  const activeSelection = useMemo(
+    () => resolveActiveModelSelection(providers, config),
+    [providers, config]
+  );
+  const switchModelSections = useMemo<PopoverSection[]>(() => {
+    if (connectedProviders.length === 0) {
+      return [
+        {
+          title: 'Connected CLIs',
+          items: [
+            {
+              id: 'open-providers',
+              label: 'Connect a CLI in Settings -> Providers',
+              onSelect: () => openSettings('providers'),
+            },
+          ],
+        },
+      ];
+    }
+    return connectedProviders.map((p) => ({
+      title: `${p.name} (${p.models.length})`,
+      items: p.models.map((m) => ({
+        id: `${p.id}:${m}`,
+        label: m,
+        icon: <ProviderIcon providerId={p.id} size={12} />,
+        statusDot: 'ready' as const,
+        active: activeSelection.providerId === p.id && activeSelection.model === m,
+        onSelect: () => void setActiveModel(p.id, m),
+      })),
+    }));
+  }, [connectedProviders, activeSelection, setActiveModel, openSettings]);
 
   const openCreateDialog = useCallback((pos?: { x: number; y: number }) => {
     setContextMenu(null);
@@ -649,6 +693,106 @@ function CanvasInner() {
         </div>
       </div>
 
+      {flowContinuation && !isRunning && flowContinuation.status !== 'running' && (() => {
+        const isQuota = flowContinuation.reasonKind === 'quota';
+        const isPowerLoss = flowContinuation.reasonKind === 'power_loss';
+        const isCanceled = flowContinuation.reasonKind === 'canceled';
+        const pausedNodeTitle = flowContinuation.interruptedNodeId
+          ? workflows
+              .find((w) => w.id === flowContinuation.workflowId)
+              ?.graph.nodes.find((n) => n.id === flowContinuation.interruptedNodeId)?.title ??
+            graph?.nodes.find((n) => n.id === flowContinuation.interruptedNodeId)?.title ??
+            null
+          : null;
+        const switchedSelection = Boolean(
+          activeSelection.connected &&
+            activeSelection.model &&
+            (activeSelection.providerId !== flowContinuation.provider ||
+              activeSelection.model !== flowContinuation.model)
+        );
+        const bannerTone = isQuota
+          ? 'bg-warning/10 border-warning/35'
+          : isPowerLoss
+            ? 'bg-accent/10 border-accent/35'
+            : isCanceled
+              ? 'bg-[var(--card)] border-[var(--card-border)]'
+              : 'bg-error/10 border-error/35';
+        const titleTone = isQuota
+          ? 'text-[var(--warning)]'
+          : isPowerLoss
+            ? 'text-[var(--foreground)]'
+            : isCanceled
+              ? 'text-[var(--foreground)]'
+              : 'text-[var(--error)]';
+        const reasonHeading = isQuota
+          ? `Quota limit paused "${flowContinuation.workflowName}"`
+          : isPowerLoss
+            ? `Unfinished workflow "${flowContinuation.workflowName}" recovered after exit / power loss`
+            : isCanceled
+              ? `Paused workflow "${flowContinuation.workflowName}"`
+              : `Workflow "${flowContinuation.workflowName}" interrupted`;
+        return (
+          <div className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs ${bannerTone}`}>
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              {isCanceled ? (
+                <Clock size={14} strokeWidth={1.75} className="text-[var(--muted-foreground)] mt-0.5 shrink-0" />
+              ) : (
+                <AlertTriangle size={14} strokeWidth={1.75} className={`mt-0.5 shrink-0 ${titleTone}`} />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`font-medium ${titleTone}`}>{reasonHeading}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-background/80 border border-[var(--card-border)] font-mono text-[10px] text-[var(--foreground)] tabular-nums">
+                    {flowContinuation.completedNodeIds.length}/{flowContinuation.totalNodes} stages verified
+                  </span>
+                  {pausedNodeTitle && (
+                    <span className="font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-[200px]">
+                      Next: {pausedNodeTitle}
+                    </span>
+                  )}
+                </div>
+                {flowContinuation.detail && (
+                  <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                    {flowContinuation.detail}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void resumeFlowContinuation()}
+                className="h-6 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 text-xs font-medium inline-flex items-center gap-1.5 transition-opacity btn-tactile btn-primary-depth"
+              >
+                <Play size={10} strokeWidth={2} />
+                <span>
+                  {switchedSelection
+                    ? `Continue with ${activeSelection.provider?.shortName ?? activeSelection.providerId} / ${activeSelection.model}`
+                    : 'Continue Workflow'}
+                </span>
+              </button>
+              <button
+                ref={switchModelBtnRef}
+                type="button"
+                onClick={() => setSwitchModelOpen((o) => !o)}
+                className="h-6 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] inline-flex items-center gap-1 transition-colors btn-tactile"
+              >
+                <ProviderIcon providerId={activeSelection.providerId || flowContinuation.provider} size={11} />
+                <span>Switch CLI / Model</span>
+              </button>
+              <button
+                type="button"
+                title="Dismiss unfinished workflow banner"
+                onClick={() => void dismissFlowContinuation()}
+                className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] transition-colors"
+              >
+                <X size={12} strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       <div
         className={`relative flex-1 min-h-0 ${spacePanning ? 'cursor-grab' : ''}`}
         onDoubleClick={(ev) => {
@@ -848,6 +992,16 @@ function CanvasInner() {
           </div>
         </div>
       </div>
+
+      <PopoverMenu
+        open={switchModelOpen}
+        anchorRef={switchModelBtnRef}
+        onClose={() => setSwitchModelOpen(false)}
+        searchable
+        searchPlaceholder="Switch CLI / model to continue..."
+        minWidth={264}
+        sections={switchModelSections}
+      />
 
       <PopoverMenu
         open={lintOpen}

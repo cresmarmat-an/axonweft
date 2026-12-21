@@ -793,6 +793,68 @@ pub struct TurnInterruption {
     pub resets_at: Option<String>,
     #[serde(default)]
     pub had_partial_output: bool,
+    #[serde(default)]
+    pub is_flow_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowContinuationState {
+    pub run_id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub spec_hash: String,
+    pub execution_mode: ExecutionMode,
+    #[serde(default)]
+    pub plan_only: bool,
+    pub status: String,
+    pub reason_kind: String,
+    pub detail: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub resets_at: Option<String>,
+    pub total_nodes: usize,
+    #[serde(default)]
+    pub completed_node_ids: Vec<String>,
+    #[serde(default)]
+    pub interrupted_node_id: Option<String>,
+    #[serde(default)]
+    pub handoff_summaries: Vec<String>,
+    #[serde(default)]
+    pub verify_attempt: usize,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InFlightChatTurn {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub user_prompt: String,
+    #[serde(default)]
+    pub partial_text: String,
+    #[serde(default)]
+    pub thinking_text: String,
+    #[serde(default)]
+    pub activity_steps: Vec<ActivityStep>,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDictationEvent {
+    pub status: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1060,6 +1122,8 @@ pub struct WorkspaceLoadResult {
     pub runs: Vec<RunRecord>,
     pub snapshots: Vec<SnapshotMeta>,
     pub files: Vec<FileEntry>,
+    #[serde(default)]
+    pub flow_continuation: Option<FlowContinuationState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1067,6 +1131,13 @@ pub struct WorkspaceLoadResult {
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTaskEntry {
+    pub title: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1139,6 +1210,10 @@ pub enum AgentEvent {
     SubagentUpdate {
         provider: String,
         agent: SubagentRunSummary,
+    },
+    PlanUpdate {
+        provider: String,
+        entries: Vec<PlanTaskEntry>,
     },
     TurnComplete {
         provider: String,

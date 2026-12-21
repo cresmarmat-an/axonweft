@@ -11,6 +11,7 @@ import type {
   CompiledSpec,
   FileEntry,
   FilePreview,
+  FlowContinuationState,
   FlowGraph,
   FlowNode,
   GitWorkspaceStatus,
@@ -32,6 +33,7 @@ import type {
   TurnRevertResult,
   UpdateCheckResult,
   UpdateProgressEvent,
+  VoiceDictationEvent,
   WorkflowCanvas,
   WorkspaceLoadResult,
 } from '../types/domain';
@@ -413,13 +415,27 @@ export const tauriApi = {
     graph: FlowGraph;
     planOnly: boolean;
     retryFromNodeId?: string | null;
+    workflowId?: string | null;
+    workflowName?: string | null;
+    resumeContinuation?: boolean;
   }) =>
     invoke<RunRecord>('execute_flow_run', {
       folderPath: params.folderPath,
       graph: params.graph,
       planOnly: params.planOnly,
       retryFromNodeId: params.retryFromNodeId ?? null,
+      workflowId: params.workflowId ?? null,
+      workflowName: params.workflowName ?? null,
+      resumeContinuation: params.resumeContinuation ?? false,
     }),
+
+  dismissFlowContinuation: (folderPath: string) =>
+    invoke<void>('dismiss_flow_continuation', { folderPath }),
+
+  voiceStartDictation: (language?: string | null) =>
+    invoke<void>('voice_start_dictation', { language: language ?? null }),
+
+  voiceStopDictation: () => invoke<boolean>('voice_stop_dictation'),
 
   stopActiveRun: () => invoke<boolean>('stop_active_run'),
 
@@ -473,6 +489,16 @@ export const tauriApi = {
 
   onMemoryUpdated: (handler: (memory: ProjectMemory) => void): Promise<UnlistenFn> =>
     listen<ProjectMemory>('workspace://memory-updated', (ev) => handler(ev.payload)),
+
+  onFlowContinuation: (
+    handler: (continuation: FlowContinuationState | null) => void
+  ): Promise<UnlistenFn> =>
+    listen<FlowContinuationState | null>('workspace://flow-continuation', (ev) =>
+      handler(ev.payload)
+    ),
+
+  onVoiceEvent: (handler: (event: VoiceDictationEvent) => void): Promise<UnlistenFn> =>
+    listen<VoiceDictationEvent>('voice://event', (ev) => handler(ev.payload)),
 
   onTerminalData: (
     handler: (payload: { id: string; data: string }) => void

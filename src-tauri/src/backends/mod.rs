@@ -31,6 +31,7 @@ pub struct BackendRequest {
     pub workspace_root: PathBuf,
     pub provider_id: String,
     pub model: String,
+    pub system_prompt: Option<String>,
     pub prompt: String,
     pub attachments: Vec<ChatAttachment>,
     pub effort: ReasoningEffort,

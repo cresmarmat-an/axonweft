@@ -17,6 +17,7 @@ pub mod terminal;
 pub mod types;
 pub mod updater;
 pub mod usage;
+pub mod voice;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -62,9 +63,10 @@ use crate::skills::{
     list_skills as skills_list_skills,
 };
 use crate::storage::{
-    atomic_write_bytes, create_snapshot, create_turn_checkpoint as storage_create_turn_checkpoint,
-    detect_git_branch, list_snapshots, load_chat_messages, load_chat_sessions, load_global_config,
-    load_graph, load_project_config, load_run_records, load_workflows, record_recent_folder,
+    atomic_write_bytes, clear_flow_continuation, create_snapshot,
+    create_turn_checkpoint as storage_create_turn_checkpoint, detect_git_branch, list_snapshots,
+    load_chat_messages, load_chat_sessions, load_global_config, load_graph, load_project_config,
+    load_run_records, load_workflows, reconcile_interrupted_state_on_open, record_recent_folder,
     reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
     restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
     save_chat_sessions, save_global_config, save_graph, save_project_config, save_workflows,
@@ -73,16 +75,17 @@ use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
 use crate::types::{
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
-    FileEntry, FilePreview, FlowGraph, FlowNode, GitWorkspaceStatus, GlobalConfig, McpProbeResult,
-    McpServerConfig, MediaFilePayload, ProjectConfig, ProjectMemory, ProviderDetection,
-    ProviderQuotaUsage, RunRecord, SearchMatch, SkillInfo, SnapshotMeta, StagedUpdateInfo,
-    SubagentRunSummary, SubagentSpec, TurnRevertResult, UpdateCheckResult, WorkflowCanvas,
-    WorkspaceLoadResult,
+    FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode, GitWorkspaceStatus,
+    GlobalConfig, McpProbeResult, McpServerConfig, MediaFilePayload, ProjectConfig, ProjectMemory,
+    ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch, SkillInfo, SnapshotMeta,
+    StagedUpdateInfo, SubagentRunSummary, SubagentSpec, TurnRevertResult, UpdateCheckResult,
+    WorkflowCanvas, WorkspaceLoadResult,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
 };
 use crate::usage::fetch_provider_quota_usage;
+use crate::voice::VoiceDictationManager;
 
 pub struct AppState {
     pub trust_store: TrustStore,
@@ -90,6 +93,7 @@ pub struct AppState {
     pub terminal: TerminalManager,
     pub tasks: BackgroundTaskManager,
     pub engine: ExecutionEngine,
+    pub voice: VoiceDictationManager,
     pub bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
     pub diagnostics: Arc<DiagnosticsLogger>,
 }
@@ -139,15 +143,23 @@ fn open_workspace(
         }
     }
 
-    let (workflows, active_workflow_id) = load_workflows(&root)?;
+    let (mut workflows, active_workflow_id) = load_workflows(&root)?;
+    let memory = load_or_init_project_memory(&root)?;
+    let config = load_project_config(&root)?;
+    let mut chat_sessions = load_chat_sessions(&root)?;
+    let flow_continuation = reconcile_interrupted_state_on_open(
+        &root,
+        state.engine.is_workspace_locked(&root),
+        &mut workflows,
+        &active_workflow_id,
+        &mut chat_sessions,
+        &config,
+    );
     let graph = workflows
         .iter()
         .find(|w| w.id == active_workflow_id)
         .map(|w| w.graph.clone())
         .unwrap_or_else(|| load_graph(&root).unwrap_or_default());
-    let memory = load_or_init_project_memory(&root)?;
-    let config = load_project_config(&root)?;
-    let chat_sessions = load_chat_sessions(&root)?;
     let chat = chat_sessions
         .first()
         .map(|s| s.messages.clone())
@@ -190,6 +202,7 @@ fn open_workspace(
         runs,
         snapshots,
         files,
+        flow_continuation,
     })
 }
 
@@ -839,6 +852,7 @@ async fn spawn_subagent_turn(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn execute_flow_run(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -846,6 +860,9 @@ async fn execute_flow_run(
     graph: FlowGraph,
     plan_only: bool,
     retry_from_node_id: Option<String>,
+    workflow_id: Option<String>,
+    workflow_name: Option<String>,
+    resume_continuation: Option<bool>,
 ) -> AxonResult<RunRecord> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     if !plan_only {
@@ -853,8 +870,42 @@ async fn execute_flow_run(
     }
     state
         .engine
-        .run_flow(app, root, graph, plan_only, retry_from_node_id)
+        .run_flow(
+            app,
+            root,
+            graph,
+            plan_only,
+            retry_from_node_id,
+            workflow_id,
+            workflow_name,
+            resume_continuation.unwrap_or(false),
+        )
         .await
+}
+
+#[tauri::command]
+fn dismiss_flow_continuation(app: AppHandle, folder_path: String) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    clear_flow_continuation(&root)?;
+    let _ = app.emit(
+        "workspace://flow-continuation",
+        Option::<FlowContinuationState>::None,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn voice_start_dictation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    language: Option<String>,
+) -> AxonResult<()> {
+    state.voice.start(app, language)
+}
+
+#[tauri::command]
+fn voice_stop_dictation(app: AppHandle, state: State<'_, AppState>) -> bool {
+    state.voice.stop(Some(&app))
 }
 
 #[tauri::command]
@@ -955,12 +1006,14 @@ pub fn run() {
     let tasks = BackgroundTaskManager::default();
     let terminal = TerminalManager::default();
     let engine = ExecutionEngine::new(diagnostics.clone(), tasks.clone());
+    let voice = VoiceDictationManager::default();
     let app_state = AppState {
         trust_store,
         watcher: WorkspaceWatcher::default(),
         terminal,
         tasks,
         engine,
+        voice,
         bridge: Arc::new(Mutex::new(None)),
         diagnostics,
     };
@@ -1052,6 +1105,9 @@ pub fn run() {
             send_chat_turn,
             spawn_subagent_turn,
             execute_flow_run,
+            dismiss_flow_continuation,
+            voice_start_dictation,
+            voice_stop_dictation,
             stop_active_run,
             respond_approval,
             terminal_spawn,
@@ -1072,6 +1128,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             close_all_browser_webviews(app_handle);
             let state = app_handle.state::<AppState>();
+            state.voice.stop(None);
             state.engine.stop_active();
             state.tasks.stop_all();
             state.terminal.kill_all();

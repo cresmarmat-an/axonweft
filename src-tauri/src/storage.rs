@@ -12,8 +12,9 @@ use crate::error::{AxonError, AxonResult};
 use crate::process::run_probe_command;
 use crate::security::{app_config_dir, canonicalize_inside_root, canonicalize_root};
 use crate::types::{
-    ChatMessage, ChatSession, CompiledSpec, FlowGraph, GlobalConfig, ProjectConfig, RunRecord,
-    SnapshotMeta, TurnRevertResult, WorkflowCanvas, CURRENT_SCHEMA_VERSION,
+    ChatMessage, ChatSession, CompiledSpec, FlowContinuationState, FlowGraph, GlobalConfig,
+    InFlightChatTurn, NodeRunState, ProjectConfig, RunRecord, SnapshotMeta, TurnInterruption,
+    TurnRevertResult, WorkflowCanvas, CURRENT_SCHEMA_VERSION,
 };
 
 const AXONWEFT_DIR: &str = ".axonweft";
@@ -25,6 +26,8 @@ const CHAT_FILE: &str = "chat.jsonl";
 const SESSIONS_FILE: &str = "sessions.json";
 const SPEC_FILE: &str = "spec.md";
 const RUNS_FILE: &str = "runs.jsonl";
+const FLOW_CONTINUATION_FILE: &str = "flow_continuation.json";
+const CHAT_INFLIGHT_FILE: &str = "chat_turn_inflight.json";
 const LOCK_FILE: &str = ".lock";
 const SNAPSHOTS_DIR: &str = "snapshots";
 const TURN_CHECKPOINTS_DIR: &str = "turn_checkpoints";
@@ -539,7 +542,220 @@ pub fn reset_workspace_clean(root: &Path) -> AxonResult<FlowGraph> {
     let mut config = load_project_config(root)?;
     config.session_ids.clear();
     save_project_config(root, &config)?;
+    let _ = clear_flow_continuation(root);
+    let _ = clear_inflight_chat_turn(root);
     Ok(empty)
+}
+
+pub fn save_flow_continuation(root: &Path, state: &FlowContinuationState) -> AxonResult<()> {
+    let dir = ensure_axonweft_dir(root)?;
+    let bytes = serde_json::to_vec_pretty(state)?;
+    atomic_write_bytes(&dir.join(FLOW_CONTINUATION_FILE), &bytes)
+}
+
+pub fn load_flow_continuation(root: &Path) -> AxonResult<Option<FlowContinuationState>> {
+    let dir = axonweft_dir(&canonicalize_root(root)?);
+    let path = dir.join(FLOW_CONTINUATION_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path)?;
+    match serde_json::from_str::<FlowContinuationState>(&raw) {
+        Ok(state) => Ok(Some(state)),
+        Err(_) => {
+            quarantine_corrupt_file(&dir, FLOW_CONTINUATION_FILE, &raw);
+            let _ = fs::remove_file(&path);
+            Ok(None)
+        }
+    }
+}
+
+pub fn clear_flow_continuation(root: &Path) -> AxonResult<()> {
+    let path = axonweft_dir(&canonicalize_root(root)?).join(FLOW_CONTINUATION_FILE);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
+pub fn save_inflight_chat_turn(root: &Path, state: &InFlightChatTurn) -> AxonResult<()> {
+    let dir = ensure_axonweft_dir(root)?;
+    let bytes = serde_json::to_vec_pretty(state)?;
+    atomic_write_bytes(&dir.join(CHAT_INFLIGHT_FILE), &bytes)
+}
+
+pub fn load_inflight_chat_turn(root: &Path) -> AxonResult<Option<InFlightChatTurn>> {
+    let dir = axonweft_dir(&canonicalize_root(root)?);
+    let path = dir.join(CHAT_INFLIGHT_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path)?;
+    match serde_json::from_str::<InFlightChatTurn>(&raw) {
+        Ok(state) => Ok(Some(state)),
+        Err(_) => {
+            let _ = fs::remove_file(&path);
+            Ok(None)
+        }
+    }
+}
+
+pub fn clear_inflight_chat_turn(root: &Path) -> AxonResult<()> {
+    let path = axonweft_dir(&canonicalize_root(root)?).join(CHAT_INFLIGHT_FILE);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
+/*
+    Detect unfinished workflows or in-flight chat turns left behind after a
+    sudden power outage or unexpected exit, transition them into resumable
+    continuation states, and restore completed node indicators on the Canvas.
+*/
+pub fn reconcile_interrupted_state_on_open(
+    root: &Path,
+    is_running_in_process: bool,
+    workflows: &mut [WorkflowCanvas],
+    active_workflow_id: &str,
+    chat_sessions: &mut [ChatSession],
+    config: &ProjectConfig,
+) -> Option<FlowContinuationState> {
+    let mut flow_cont = load_flow_continuation(root).ok().flatten();
+    if let Some(ref mut fc) = flow_cont {
+        if fc.status == "running" && !is_running_in_process {
+            fc.status = "paused".to_string();
+            fc.reason_kind = "power_loss".to_string();
+            fc.detail = "Workflow execution was interrupted by sudden power loss or unexpected exit. Completed stages and handoff context are preserved.".to_string();
+            fc.updated_at = Utc::now().to_rfc3339();
+            let _ = save_flow_continuation(root, fc);
+        }
+
+        let target_wf_idx = workflows
+            .iter()
+            .position(|w| w.id == fc.workflow_id)
+            .or_else(|| workflows.iter().position(|w| w.id == active_workflow_id))
+            .or_else(|| (!workflows.is_empty()).then_some(0));
+
+        if let Some(idx) = target_wf_idx {
+            let done_set: HashSet<&str> = fc.completed_node_ids.iter().map(String::as_str).collect();
+            for node in &mut workflows[idx].graph.nodes {
+                if done_set.contains(node.id.as_str()) {
+                    node.run_state = NodeRunState::Verified;
+                } else if fc.interrupted_node_id.as_deref() == Some(node.id.as_str()) {
+                    node.run_state = if fc.reason_kind == "canceled" {
+                        NodeRunState::Canceled
+                    } else {
+                        NodeRunState::Failed
+                    };
+                }
+            }
+        }
+    }
+
+    if !is_running_in_process {
+        let inflight = load_inflight_chat_turn(root).ok().flatten();
+        let mut sessions_modified = false;
+
+        for sess in chat_sessions.iter_mut() {
+            let needs_recovery = sess
+                .messages
+                .last()
+                .is_some_and(|m| m.role == "user" && !m.text.trim().is_empty());
+            if !needs_recovery {
+                continue;
+            }
+            let matching_inflight = inflight.as_ref().filter(|inf| {
+                inf.session_id
+                    .as_deref()
+                    .map(|sid| sid == sess.id)
+                    .unwrap_or_else(|| {
+                        sess.messages
+                            .last()
+                            .is_some_and(|m| m.text.trim() == inf.user_prompt.trim())
+                    })
+            });
+
+            let provider = matching_inflight
+                .map(|i| i.provider.clone())
+                .or_else(|| sess.last_provider.clone())
+                .unwrap_or_else(|| config.default_provider.clone());
+            let model = matching_inflight
+                .map(|i| i.model.clone())
+                .or_else(|| sess.last_model.clone())
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if config.default_model.trim().is_empty() {
+                        "default".to_string()
+                    } else {
+                        config.default_model.clone()
+                    }
+                });
+            let partial_text = matching_inflight
+                .map(|i| i.partial_text.clone())
+                .unwrap_or_default();
+            let thinking_text = matching_inflight
+                .map(|i| i.thinking_text.clone())
+                .filter(|t| !t.trim().is_empty());
+            let steps = matching_inflight
+                .map(|i| {
+                    i.activity_steps
+                        .iter()
+                        .map(|s| {
+                            let mut cloned = s.clone();
+                            if cloned.status == "running" {
+                                cloned.status = "canceled".to_string();
+                            }
+                            cloned
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let had_partial = !partial_text.trim().is_empty() || !steps.is_empty();
+            let recovered = ChatMessage {
+                id: format!("recovered-{}", Uuid::new_v4()),
+                timestamp: Utc::now().to_rfc3339(),
+                role: "assistant".to_string(),
+                text: partial_text,
+                meta: Some(format!("{provider} / {model} · Interrupted")),
+                scope_node_title: sess.messages.last().and_then(|m| m.scope_node_title.clone()),
+                attachments: Vec::new(),
+                thinking_text,
+                activity_summary: if steps.is_empty() {
+                    None
+                } else {
+                    Some(format!("{} tool calls before interruption", steps.len()))
+                },
+                activity_steps: steps,
+                segments: Vec::new(),
+                checkpoint_id: None,
+                interrupted: Some(TurnInterruption {
+                    kind: "power_loss".to_string(),
+                    provider,
+                    model,
+                    detail: "Turn was interrupted before completion (power loss or unexpected exit). Click Continue to resume seamlessly from the current workspace state, or switch CLI / Model.".to_string(),
+                    resets_at: None,
+                    had_partial_output: had_partial,
+                    is_flow_run: false,
+                }),
+                duration_ms: None,
+                diff: None,
+                flow_patch: None,
+            };
+            sess.messages.push(recovered);
+            sess.updated_at = Utc::now().to_rfc3339();
+            sessions_modified = true;
+        }
+
+        if sessions_modified {
+            let _ = save_chat_sessions(root, chat_sessions);
+        }
+        if inflight.is_some() {
+            let _ = clear_inflight_chat_turn(root);
+        }
+    }
+
+    flow_cont
 }
 
 pub fn load_run_records(root: &Path) -> AxonResult<Vec<RunRecord>> {
@@ -1070,6 +1286,16 @@ impl Drop for RunLockGuard<'_> {
 }
 
 impl RunLockManager {
+    pub fn is_locked(&self, root: &Path) -> bool {
+        let Ok(canonical) = canonicalize_root(root) else {
+            return false;
+        };
+        self.active_roots
+            .lock()
+            .map(|guard| guard.contains(&canonical))
+            .unwrap_or(false)
+    }
+
     pub fn acquire<'a>(&'a self, root: &Path) -> AxonResult<RunLockGuard<'a>> {
         let canonical = canonicalize_root(root)?;
         let dir = ensure_axonweft_dir(&canonical)?;
@@ -1352,5 +1578,114 @@ mod tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded_active, "wf-deploy");
         assert_eq!(reloaded[1].name, "Deploy Pipeline");
+    }
+
+    #[test]
+    fn recovers_flow_and_chat_continuation_after_power_loss() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+
+        let graph = FlowGraph::starter_template();
+        save_graph(root, &graph).expect("save graph");
+        let (mut workflows, active_id) = load_workflows(root).expect("load workflows");
+
+        let running_cont = FlowContinuationState {
+            run_id: "flow-1".to_string(),
+            workflow_id: active_id.clone(),
+            workflow_name: "Main Workflow".to_string(),
+            spec_hash: "sha256:abc".to_string(),
+            execution_mode: crate::types::ExecutionMode::Dag,
+            plan_only: false,
+            status: "running".to_string(),
+            reason_kind: "running".to_string(),
+            detail: "Running stage 2".to_string(),
+            provider: "claude".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+            resets_at: None,
+            total_nodes: graph.nodes.len(),
+            completed_node_ids: vec!["node-trigger-1".to_string()],
+            interrupted_node_id: Some("node-guard-1".to_string()),
+            handoff_summaries: vec!["[Entry Request] Validated payload".to_string()],
+            verify_attempt: 1,
+            checkpoint_id: None,
+            started_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        save_flow_continuation(root, &running_cont).expect("save flow cont");
+
+        let user_msg = ChatMessage {
+            id: "u1".to_string(),
+            timestamp: Utc::now().to_rfc3339(),
+            role: "user".to_string(),
+            text: "Build the checkout API".to_string(),
+            meta: None,
+            scope_node_title: None,
+            attachments: Vec::new(),
+            thinking_text: None,
+            activity_summary: None,
+            activity_steps: Vec::new(),
+            segments: Vec::new(),
+            checkpoint_id: None,
+            interrupted: None,
+            duration_ms: None,
+            diff: None,
+            flow_patch: None,
+        };
+        let mut sessions = vec![default_chat_session(
+            vec![user_msg],
+            std::collections::HashMap::new(),
+        )];
+        save_chat_sessions(root, &sessions).expect("save sessions");
+
+        let inflight = InFlightChatTurn {
+            session_id: Some(sessions[0].id.clone()),
+            provider: "antigravity".to_string(),
+            model: "gemini-4-neon-high".to_string(),
+            user_prompt: "Build the checkout API".to_string(),
+            partial_text: "Created src/checkout.ts".to_string(),
+            thinking_text: String::new(),
+            activity_steps: Vec::new(),
+            started_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        save_inflight_chat_turn(root, &inflight).expect("save inflight");
+
+        let cfg = ProjectConfig::default();
+        let recovered = reconcile_interrupted_state_on_open(
+            root,
+            false,
+            &mut workflows,
+            &active_id,
+            &mut sessions,
+            &cfg,
+        )
+        .expect("flow continuation should be recovered");
+
+        assert_eq!(recovered.status, "paused");
+        assert_eq!(recovered.reason_kind, "power_loss");
+        let n1 = workflows[0]
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == "node-trigger-1")
+            .unwrap();
+        let n2 = workflows[0]
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == "node-guard-1")
+            .unwrap();
+        assert_eq!(n1.run_state, NodeRunState::Verified);
+        assert_eq!(n2.run_state, NodeRunState::Failed);
+
+        assert_eq!(sessions[0].messages.len(), 2);
+        let recovered_msg = &sessions[0].messages[1];
+        assert_eq!(recovered_msg.role, "assistant");
+        assert_eq!(recovered_msg.text, "Created src/checkout.ts");
+        assert_eq!(
+            recovered_msg.interrupted.as_ref().map(|i| i.kind.as_str()),
+            Some("power_loss")
+        );
+        assert!(load_inflight_chat_turn(root).unwrap().is_none());
     }
 }

@@ -196,7 +196,7 @@ export function PopoverMenu({
               >
                 <span className="flex items-center gap-2 min-w-0">
                   {item.icon && (
-                    <span className="text-[var(--muted-foreground)] shrink-0 flex items-center">
+                    <span className="shrink-0 flex items-center text-[var(--foreground)]">
                       {item.icon}
                     </span>
                   )}

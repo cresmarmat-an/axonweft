@@ -50,6 +50,65 @@ export function isSafeHref(raw: string): boolean {
 }
 
 /*
+    Remove any leaked internal Axonweft harness context, `<axonweft_context>`
+    envelopes, or echoed legacy host CLI skill catalogs so assistant messages
+    never display internal system prompts in the chat feed.
+*/
+export function stripLeakedInternalPrompt(raw: string): string {
+  if (!raw) return '';
+  let out = raw;
+
+  while (true) {
+    const startIdx = out.indexOf('<axonweft_context>');
+    if (startIdx < 0) break;
+    const endIdx = out.indexOf('</axonweft_context>', startIdx);
+    if (endIdx < 0) {
+      out = out.slice(0, startIdx);
+      break;
+    }
+    const afterTag = endIdx + '</axonweft_context>'.length;
+    out = `${out.slice(0, startIdx)}${out.slice(afterTag)}`;
+  }
+
+  const trimmedStart = out.trimStart();
+  const lowerStart = trimmedStart.toLowerCase();
+  if (
+    lowerStart.startsWith('you are operating inside axonweft') ||
+    lowerStart.startsWith('you are operating in axonweft')
+  ) {
+    const reqMarker = 'User Request:\n';
+    const markerIdx = trimmedStart.indexOf(reqMarker);
+    if (markerIdx >= 0) {
+      out = trimmedStart.slice(markerIdx + reqMarker.length);
+    } else {
+      out = '';
+    }
+  }
+
+  const skillsHeader =
+    'Available Host CLI Skills (read the SKILL.md path when relevant to the task):';
+  while (true) {
+    const headerIdx = out.indexOf(skillsHeader);
+    if (headerIdx < 0) break;
+    const before = out.slice(0, headerIdx).trimEnd();
+    const afterLines = out.slice(headerIdx + skillsHeader.length).split(/\r?\n/);
+    let skipCount = 0;
+    for (let i = 0; i < afterLines.length; i++) {
+      const line = afterLines[i].trim();
+      if (line === '' || line.startsWith('- ')) {
+        skipCount = i + 1;
+      } else {
+        break;
+      }
+    }
+    const rest = afterLines.slice(skipCount).join('\n').trimStart();
+    out = before && rest ? `${before}\n\n${rest}` : before || rest;
+  }
+
+  return out.replace(/^\s+/, '');
+}
+
+/*
     Parse inline Markdown spans without HTML interpolation. Inline code runs
     first so symbols inside backticks are preserved verbatim.
 */

@@ -36,7 +36,7 @@ irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/instal
 To install a specific version or run the interactive setup wizard:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.1.2 -Interactive
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.1.3 -Interactive
 ```
 
 To uninstall via PowerShell:

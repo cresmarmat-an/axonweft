@@ -807,6 +807,7 @@ process.stdin.on('end', () => process.exit(0));
             workspace_root: dir.path().to_path_buf(),
             provider_id: "claude".to_string(),
             model: "claude-haiku-5-5".to_string(),
+            system_prompt: None,
             prompt: "say hi".to_string(),
             attachments: Vec::new(),
             effort: crate::types::ReasoningEffort::Low,

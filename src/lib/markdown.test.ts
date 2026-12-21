@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isSafeHref, parseInline, parseMarkdown, tokenizeCodeLine } from './markdown';
+import {
+  isSafeHref,
+  parseInline,
+  parseMarkdown,
+  stripLeakedInternalPrompt,
+  tokenizeCodeLine,
+} from './markdown';
 
 describe('markdown parser', () => {
   it('parses headings, lists, task items, blockquotes, and GFM tables', () => {
@@ -72,5 +78,26 @@ describe('markdown parser', () => {
     expect(tsTokens.some((t) => t.kind === 'keyword' && t.text === 'const')).toBe(true);
     expect(tsTokens.some((t) => t.kind === 'number' && t.text === '42')).toBe(true);
     expect(tsTokens.some((t) => t.kind === 'comment')).toBe(true);
+  });
+
+  it('strips leaked internal Axonweft context envelopes and host skill dumps', () => {
+    const wrapped =
+      '<axonweft_context>\nYou are operating inside Axonweft...\n</axonweft_context>\n\nImplemented the fix cleanly.';
+    expect(stripLeakedInternalPrompt(wrapped)).toBe('Implemented the fix cleanly.');
+
+    const streamingUnclosed =
+      '<axonweft_context>\nYou are operating inside Axonweft, a multi-CLI coding studio...';
+    expect(stripLeakedInternalPrompt(streamingUnclosed)).toBe('');
+
+    const legacyLeak = [
+      'You are operating inside Axonweft, a multi-CLI coding studio and visual workflow harness.',
+      '',
+      'Available Host CLI Skills (read the SKILL.md path when relevant to the task):',
+      '- agy-customizations [antigravity]: Internal docs (C:\\skills\\SKILL.md)',
+      '',
+      'User Request:',
+      'All checks now pass.',
+    ].join('\n');
+    expect(stripLeakedInternalPrompt(legacyLeak)).toBe('All checks now pass.');
   });
 });

@@ -795,13 +795,16 @@ pub fn mcp_tool_definitions() -> serde_json::Value {
         },
         {
             "name": "axonweft_memory_update",
-            "description": "Update shared Project Memory so all models, CLIs, and chat sessions stay synchronized on project goals, rules, task progress, and technical decisions.",
+            "description": "Update shared Project Memory so all models, CLIs, and chat sessions stay synchronized on project goals, rules, task progress, and technical decisions. Always mark completed tasks status='done' before finishing a turn, and pass replaceTasks=true when replacing an outdated plan.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "overview": { "type": "string", "description": "Updated project overview." },
                     "conventions": { "type": "array", "items": { "type": "string" }, "description": "Conventions or coding rules to merge." },
                     "replaceConventions": { "type": "boolean", "description": "When true, replaces existing conventions instead of merging." },
+                    "replaceTasks": { "type": "boolean", "description": "When true, replaces existing tasks with the provided tasks list to clear obsolete plan items." },
+                    "removeTaskIds": { "type": "array", "items": { "type": "string" }, "description": "Task IDs to remove from the shared checklist." },
+                    "clearCompletedTasks": { "type": "boolean", "description": "When true, removes already completed tasks before applying updates." },
                     "tasks": {
                         "type": "array",
                         "items": {
@@ -810,6 +813,7 @@ pub fn mcp_tool_definitions() -> serde_json::Value {
                                 "id": { "type": "string" },
                                 "title": { "type": "string" },
                                 "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                                "done": { "type": "boolean", "description": "Shortcut boolean; true sets status to done." },
                                 "ownerModel": { "type": "string" }
                             },
                             "required": ["title"]

@@ -119,27 +119,63 @@ pub async fn run(
             break;
         };
 
-        let chunk = match custom.protocol {
-            CustomCliProtocol::Ndjson | CustomCliProtocol::Acp => {
+        let chunk_opt = match custom.protocol {
+            CustomCliProtocol::Acp => {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-                    val.get("text")
-                        .or_else(|| val.get("delta"))
-                        .or_else(|| val.pointer("/params/update/content/text"))
+                    let update_kind = val
+                        .pointer("/params/update/sessionUpdate")
                         .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("{raw}\n"))
+                        .unwrap_or("");
+                    if matches!(
+                        update_kind,
+                        "user_message_chunk"
+                            | "available_commands_update"
+                            | "current_mode_update"
+                            | "agent_thought_chunk"
+                    ) {
+                        None
+                    } else if update_kind == "agent_message_chunk" {
+                        val.pointer("/params/update/content/text")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    } else if val.get("jsonrpc").is_some() {
+                        None
+                    } else {
+                        val.get("text")
+                            .or_else(|| val.get("delta"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    }
                 } else {
-                    format!("{raw}\n")
+                    Some(format!("{raw}\n"))
                 }
             }
-            CustomCliProtocol::Plain => format!("{raw}\n"),
+            CustomCliProtocol::Ndjson => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                    let role = val.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                    if role == "user" || role == "system" {
+                        None
+                    } else {
+                        val.get("text")
+                            .or_else(|| val.get("delta"))
+                            .or_else(|| val.pointer("/params/update/content/text"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    }
+                } else {
+                    Some(format!("{raw}\n"))
+                }
+            }
+            CustomCliProtocol::Plain => Some(format!("{raw}\n")),
         };
 
-        accumulated.push_str(&chunk);
-        let _ = events_tx.send(AgentEvent::TextDelta {
-            provider: custom.id.clone(),
-            text: chunk,
-        });
+        if let Some(chunk) = chunk_opt {
+            accumulated.push_str(&chunk);
+            let _ = events_tx.send(AgentEvent::TextDelta {
+                provider: custom.id.clone(),
+                text: chunk,
+            });
+        }
     }
 
     let status = child.wait().await?;

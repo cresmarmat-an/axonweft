@@ -436,10 +436,9 @@ pub fn delete_skill(root: Option<&Path>, skill_id: &str) -> AxonResult<()> {
 }
 
 /*
-    Build a progressive-disclosure skills block:
-    1) Pinned / active skills inject their instructions directly (bounded to 8k chars).
-    2) Unpinned external CLI skills (Claude/Codex/Gemini/Antigravity) are listed as
-       a compact catalog with file paths so any model can read SKILL.md on demand.
+    Build the active skills prompt block using ONLY enabled project/global skills
+    and explicitly pinned or session-tagged CLI skills (bounded to 8k chars).
+    Unpinned host CLI skill catalogs are never dumped into prompts.
 */
 pub fn build_active_skills_prompt(
     root: &Path,
@@ -449,40 +448,26 @@ pub fn build_active_skills_prompt(
     let Ok(skills) = list_skills(Some(root), disabled_ids, pinned_ids) else {
         return String::new();
     };
-    if skills.is_empty() {
+    format_active_skills_block(&skills)
+}
+
+fn format_active_skills_block(skills: &[SkillInfo]) -> String {
+    let active: Vec<&SkillInfo> = skills.iter().filter(|s| s.enabled).collect();
+    if active.is_empty() {
         return String::new();
     }
 
-    let mut out = String::new();
-    let active: Vec<&SkillInfo> = skills.iter().filter(|s| s.enabled).collect();
-    let catalog: Vec<&SkillInfo> = skills.iter().filter(|s| !s.enabled && !s.removable).collect();
-
-    if !active.is_empty() {
-        out.push_str("\nActive Pinned Skills:\n");
-        let mut budget = 8000usize;
-        for skill in active {
-            let snippet: String = skill.body.chars().take(budget.min(2000)).collect();
-            budget = budget.saturating_sub(snippet.len());
-            out.push_str(&format!(
-                "\n### Skill: {} ({})\n{}\n{}\n",
-                skill.name, skill.scope, skill.description, snippet
-            ));
-            if budget < 200 {
-                break;
-            }
-        }
-    }
-
-    if !catalog.is_empty() {
-        out.push_str(
-            "\nAvailable Host CLI Skills (read the SKILL.md path when relevant to the task):\n",
-        );
-        for skill in catalog.iter().take(40) {
-            let short_desc: String = skill.description.chars().take(110).collect();
-            out.push_str(&format!(
-                "- {} [{}]: {} ({})\n",
-                skill.name, skill.scope, short_desc, skill.path
-            ));
+    let mut out = String::from("\nActive Pinned Skills:\n");
+    let mut budget = 8000usize;
+    for skill in active {
+        let snippet: String = skill.body.chars().take(budget.min(2000)).collect();
+        budget = budget.saturating_sub(snippet.len());
+        out.push_str(&format!(
+            "\n### Skill: {} ({})\n{}\n{}\n",
+            skill.name, skill.scope, skill.description, snippet
+        ));
+        if budget < 200 {
+            break;
         }
     }
 
@@ -548,5 +533,36 @@ mod tests {
         delete_skill(Some(dir.path()), "project:clean-ui").expect("delete skill");
         let after = list_skills(Some(dir.path()), &[], &[]).expect("list after delete");
         assert!(!after.iter().any(|s| s.id == "project:clean-ui"));
+    }
+
+    #[test]
+    fn omits_unpinned_external_cli_skills_from_prompt_block() {
+        let skills = vec![
+            SkillInfo {
+                id: "antigravity:secret-internal".to_string(),
+                name: "Secret Internal CLI Skill".to_string(),
+                description: "Should never leak when unpinned".to_string(),
+                scope: "antigravity".to_string(),
+                path: "C:\\host\\skills\\secret\\SKILL.md".to_string(),
+                enabled: false,
+                removable: false,
+                body: "Hidden instructions".to_string(),
+            },
+            SkillInfo {
+                id: "claude:pinned-guide".to_string(),
+                name: "Pinned Guide".to_string(),
+                description: "Explicitly tagged by user".to_string(),
+                scope: "claude".to_string(),
+                path: "C:\\host\\skills\\pinned\\SKILL.md".to_string(),
+                enabled: true,
+                removable: false,
+                body: "Follow project style.".to_string(),
+            },
+        ];
+        let prompt = format_active_skills_block(&skills);
+        assert!(prompt.contains("Pinned Guide"));
+        assert!(prompt.contains("Follow project style."));
+        assert!(!prompt.contains("Secret Internal CLI Skill"));
+        assert!(!prompt.contains("Available Host CLI Skills"));
     }
 }

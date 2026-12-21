@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::backends::{ApprovalBroker, BackendRequest};
 use crate::error::{AxonError, AxonResult};
 use crate::process::{configure_tokio_command, resolve_executable, JobProcessHandle};
-use crate::types::{AgentEvent, ApprovalMode, TokenUsage};
+use crate::types::{AgentEvent, ApprovalMode, PlanTaskEntry, TokenUsage};
 
 /*
     Execute a turn against the official Antigravity CLI (`agy`).
@@ -309,8 +309,10 @@ async fn run_acp(
         }
 
         if msg.get("method").and_then(|v| v.as_str()) == Some("session/update") {
-            if let Some(update) = msg.pointer("/params/update") {
-                handle_acp_session_update(update, &events_tx, &mut accumulated);
+            if prompt_sent {
+                if let Some(update) = msg.pointer("/params/update") {
+                    handle_acp_session_update(update, &events_tx, &mut accumulated);
+                }
             }
             continue;
         }
@@ -437,6 +439,7 @@ fn handle_acp_session_update(
                 .to_string();
             let tool = update
                 .get("name")
+                .or_else(|| update.get("kind"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("Tool")
                 .to_string();
@@ -446,7 +449,9 @@ fn handle_acp_session_update(
                 .map(|s| s.to_string());
             let input = update
                 .get("rawInput")
+                .or_else(|| update.get("input"))
                 .or_else(|| update.get("args"))
+                .or_else(|| update.get("arguments"))
                 .cloned()
                 .unwrap_or(serde_json::Value::Null);
             let _ = events_tx.send(AgentEvent::ToolCall {
@@ -458,24 +463,91 @@ fn handle_acp_session_update(
             });
         }
         "tool_call_update" => {
-            let status = update.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if status == "completed" || status == "failed" {
-                let call_id = update
-                    .get("toolCallId")
+            let call_id = update
+                .get("toolCallId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("call")
+                .to_string();
+            let raw_input_opt = update
+                .get("rawInput")
+                .or_else(|| update.get("input"))
+                .or_else(|| update.get("args"))
+                .filter(|v| !v.is_null() && v.as_object().map(|m| !m.is_empty()).unwrap_or(true))
+                .cloned();
+            if let Some(updated_input) = raw_input_opt {
+                let tool = update
+                    .get("name")
+                    .or_else(|| update.get("kind"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("call")
+                    .unwrap_or("Tool")
                     .to_string();
+                let target = update
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let _ = events_tx.send(AgentEvent::ToolCall {
+                    provider: "antigravity".to_string(),
+                    call_id: call_id.clone(),
+                    tool,
+                    target,
+                    input: updated_input,
+                });
+            }
+            let status = update.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(
+                status,
+                "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
+            ) {
                 let output = update
                     .pointer("/rawOutput/output")
+                    .or_else(|| update.pointer("/rawOutput/stdout"))
+                    .or_else(|| update.get("rawOutput"))
+                    .or_else(|| update.pointer("/content/0/content/text"))
                     .and_then(|v| v.as_str())
-                    .map(|s| s.chars().take(600).collect())
+                    .map(|s| s.chars().take(4000).collect())
                     .unwrap_or_else(|| status.to_string());
                 let _ = events_tx.send(AgentEvent::ToolResult {
                     provider: "antigravity".to_string(),
                     call_id,
                     output,
-                    is_error: status == "failed",
+                    is_error: matches!(status, "failed" | "error" | "cancelled" | "canceled"),
                 });
+            }
+        }
+        "plan" => {
+            if let Some(arr) = update.get("entries").and_then(|v| v.as_array()) {
+                let entries: Vec<PlanTaskEntry> = arr
+                    .iter()
+                    .filter_map(|item| {
+                        let title = item
+                            .get("content")
+                            .or_else(|| item.get("title"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())?;
+                        let raw_status = item
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("pending")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let status = match raw_status.as_str() {
+                            "completed" | "done" | "complete" => "done",
+                            "in_progress" | "in-progress" | "active" => "in_progress",
+                            _ => "pending",
+                        };
+                        Some(PlanTaskEntry {
+                            title: title.to_string(),
+                            status: status.to_string(),
+                        })
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    let _ = events_tx.send(AgentEvent::PlanUpdate {
+                        provider: "antigravity".to_string(),
+                        entries,
+                    });
+                }
             }
         }
         "usage_update" => {
@@ -500,15 +572,8 @@ fn handle_acp_session_update(
                 });
             }
         }
-        _ => {
-            if let Some(text) = update.pointer("/content/text").and_then(|v| v.as_str()) {
-                accumulated.push_str(text);
-                let _ = events_tx.send(AgentEvent::TextDelta {
-                    provider: "antigravity".to_string(),
-                    text: text.to_string(),
-                });
-            }
-        }
+        "user_message_chunk" | "available_commands_update" | "current_mode_update" => {}
+        _ => {}
     }
 }
 
@@ -725,5 +790,41 @@ mod tests {
         assert_eq!(acc, "Done.");
         assert!(matches!(rx.try_recv(), Ok(AgentEvent::ReasoningDelta { .. })));
         assert!(matches!(rx.try_recv(), Ok(AgentEvent::TextDelta { .. })));
+    }
+
+    #[test]
+    fn ignores_user_chunks_and_emits_plan_updates() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut acc = String::new();
+        handle_acp_session_update(
+            &serde_json::json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "You are operating inside Axonweft..." }
+            }),
+            &tx,
+            &mut acc,
+        );
+        assert!(acc.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        handle_acp_session_update(
+            &serde_json::json!({
+                "sessionUpdate": "plan",
+                "entries": [
+                    { "content": "Inspect codebase", "status": "completed" },
+                    { "content": "Run unit tests", "status": "in_progress" }
+                ]
+            }),
+            &tx,
+            &mut acc,
+        );
+        match rx.try_recv() {
+            Ok(AgentEvent::PlanUpdate { entries, .. }) => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].status, "done");
+                assert_eq!(entries[1].status, "in_progress");
+            }
+            other => panic!("Expected PlanUpdate, got {other:?}"),
+        }
     }
 }

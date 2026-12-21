@@ -21,7 +21,10 @@ export function MemoryPanel() {
   const saveProjectMemory = useWorkspaceStore((s) => s.saveProjectMemory);
   const refreshProjectMemory = useWorkspaceStore((s) => s.refreshProjectMemory);
   const addMemoryTask = useWorkspaceStore((s) => s.addMemoryTask);
+  const toggleMemoryTaskDone = useWorkspaceStore((s) => s.toggleMemoryTaskDone);
   const cycleMemoryTaskStatus = useWorkspaceStore((s) => s.cycleMemoryTaskStatus);
+  const markAllMemoryTasksDone = useWorkspaceStore((s) => s.markAllMemoryTasksDone);
+  const clearCompletedMemoryTasks = useWorkspaceStore((s) => s.clearCompletedMemoryTasks);
   const deleteMemoryTask = useWorkspaceStore((s) => s.deleteMemoryTask);
   const addMemoryDecision = useWorkspaceStore((s) => s.addMemoryDecision);
   const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
@@ -189,6 +192,26 @@ export function MemoryPanel() {
             <span className="text-xs font-medium text-[var(--foreground)]">
               Shared Project Tasks ({completedTasks}/{memory.tasks.length})
             </span>
+            <div className="flex items-center gap-2">
+              {completedTasks < memory.tasks.length && (
+                <button
+                  type="button"
+                  onClick={() => void markAllMemoryTasksDone()}
+                  className="text-[11px] font-mono text-[var(--muted-foreground)] hover:text-[var(--success)] transition-colors"
+                >
+                  Check all
+                </button>
+              )}
+              {completedTasks > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void clearCompletedMemoryTasks()}
+                  className="text-[11px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                >
+                  Clear done
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -223,8 +246,8 @@ export function MemoryPanel() {
                 >
                   <button
                     type="button"
-                    title="Click to cycle status (pending -> in progress -> done)"
-                    onClick={() => void cycleMemoryTaskStatus(t.id)}
+                    title={t.status === 'done' ? 'Click to uncheck' : 'Click to mark done'}
+                    onClick={() => void toggleMemoryTaskDone(t.id)}
                     className="flex items-center gap-2 min-w-0 flex-1 text-left"
                   >
                     {t.status === 'done' ? (
@@ -245,6 +268,14 @@ export function MemoryPanel() {
                     </span>
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      title="Cycle status (pending / in progress / done)"
+                      onClick={() => void cycleMemoryTaskStatus(t.id)}
+                      className="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] hover:border-[var(--muted-foreground)] font-mono text-[10px] text-[var(--muted-foreground)] transition-colors"
+                    >
+                      {t.status === 'in_progress' ? 'active' : t.status}
+                    </button>
                     {t.ownerModel && (
                       <span className="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] font-mono text-[10px] text-[var(--muted-foreground)] max-w-[120px] truncate">
                         {t.ownerModel}

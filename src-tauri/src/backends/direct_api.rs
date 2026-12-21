@@ -91,13 +91,16 @@ async fn stream_anthropic(
     }
     content.push(serde_json::json!({ "type": "text", "text": req.prompt }));
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": req.model,
         "max_tokens": 4096,
         "temperature": 0.0,
         "stream": true,
         "messages": [{ "role": "user", "content": content }]
     });
+    if let Some(sys) = req.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["system"] = serde_json::Value::String(sys.to_string());
+    }
 
     let resp = client
         .post(url)
@@ -175,11 +178,17 @@ async fn stream_openai(
     }
     content.push(serde_json::json!({ "type": "text", "text": req.prompt }));
 
+    let mut messages = Vec::new();
+    if let Some(sys) = req.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        messages.push(serde_json::json!({ "role": "system", "content": sys }));
+    }
+    messages.push(serde_json::json!({ "role": "user", "content": content }));
+
     let body = serde_json::json!({
         "model": req.model,
         "temperature": 0.0,
         "stream": true,
-        "messages": [{ "role": "user", "content": content }]
+        "messages": messages
     });
 
     let resp = client
@@ -260,10 +269,15 @@ async fn call_gemini(
     }
     parts.push(serde_json::json!({ "text": req.prompt }));
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "contents": [{ "parts": parts }],
         "generationConfig": { "temperature": 0.0 }
     });
+    if let Some(sys) = req.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["systemInstruction"] = serde_json::json!({
+            "parts": [{ "text": sys }]
+        });
+    }
 
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(AxonError::Canceled),

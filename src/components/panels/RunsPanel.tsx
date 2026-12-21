@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
+  Check,
+  Clock,
+  Copy,
   History,
   Loader2,
   Play,
@@ -9,6 +13,7 @@ import {
   RotateCcw,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
@@ -20,11 +25,14 @@ const TASK_PRESETS = [
 
 export function RunsPanel() {
   const runs = useWorkspaceStore((s) => s.runs);
+  const flowContinuation = useWorkspaceStore((s) => s.flowContinuation);
   const snapshots = useWorkspaceStore((s) => s.snapshots);
   const tasks = useWorkspaceStore((s) => s.tasks);
   const taskLogs = useWorkspaceStore((s) => s.taskLogs);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const runFlow = useWorkspaceStore((s) => s.runFlow);
+  const resumeFlowContinuation = useWorkspaceStore((s) => s.resumeFlowContinuation);
+  const dismissFlowContinuation = useWorkspaceStore((s) => s.dismissFlowContinuation);
   const createManualSnapshot = useWorkspaceStore((s) => s.createManualSnapshot);
   const restoreSnapshot = useWorkspaceStore((s) => s.restoreSnapshot);
   const startBackgroundTask = useWorkspaceStore((s) => s.startBackgroundTask);
@@ -35,6 +43,8 @@ export function RunsPanel() {
   const [labelDraft, setLabelDraft] = useState('');
   const [cmdDraft, setCmdDraft] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [copiedTaskCmd, setCopiedTaskCmd] = useState(false);
+  const [expandedRunTraces, setExpandedRunTraces] = useState<Record<string, boolean>>({});
   const logRef = useRef<HTMLDivElement>(null);
 
   const activeTask =
@@ -212,7 +222,10 @@ export function RunsPanel() {
                             </button>
                           </div>
                         </div>
-                        <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
+                        <div
+                          title={task.command}
+                          className="font-mono text-[11px] text-[var(--muted-foreground)] truncate"
+                        >
                           {task.command}
                         </div>
                       </div>
@@ -222,14 +235,34 @@ export function RunsPanel() {
 
                 <div className="flex flex-col min-w-0 min-h-0 bg-[var(--background)]">
                   {activeTask && (
-                    <div className="px-2.5 py-1 border-b border-[var(--card-border)] flex items-center justify-between text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
-                      <span className="truncate">{activeTask.command}</span>
-                      <span className="shrink-0">
-                        {activeTask.status}
-                        {activeTask.exitCode !== null && activeTask.exitCode !== undefined
-                          ? ` (${activeTask.exitCode})`
-                          : ''}
+                    <div className="px-2.5 py-1.5 border-b border-[var(--card-border)] flex items-start justify-between gap-2 text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
+                      <span className="whitespace-pre-wrap break-all select-text text-foreground/90 leading-snug">
+                        {activeTask.command}
                       </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          title="Copy full command"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(activeTask.command);
+                            setCopiedTaskCmd(true);
+                            window.setTimeout(() => setCopiedTaskCmd(false), 1200);
+                          }}
+                          className="h-5 px-1.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1"
+                        >
+                          {copiedTaskCmd ? (
+                            <Check size={10} strokeWidth={2} className="text-[var(--success)]" />
+                          ) : (
+                            <Copy size={10} strokeWidth={1.75} />
+                          )}
+                        </button>
+                        <span>
+                          {activeTask.status}
+                          {activeTask.exitCode !== null && activeTask.exitCode !== undefined
+                            ? ` (${activeTask.exitCode})`
+                            : ''}
+                        </span>
+                      </div>
                     </div>
                   )}
                   <div
@@ -252,6 +285,46 @@ export function RunsPanel() {
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-2.5 space-y-2">
+            {flowContinuation && !isRunning && flowContinuation.status !== 'running' && (
+              <div className="p-2.5 rounded-lg bg-warning/10 border border-warning/35 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--warning)] min-w-0">
+                    {flowContinuation.reasonKind === 'canceled' ? (
+                      <Clock size={12} strokeWidth={1.75} className="shrink-0" />
+                    ) : (
+                      <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0" />
+                    )}
+                    <span className="truncate">
+                      Unfinished Workflow: {flowContinuation.workflowName} (
+                      {flowContinuation.completedNodeIds.length}/{flowContinuation.totalNodes} stages)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    title="Dismiss unfinished workflow state"
+                    onClick={() => void dismissFlowContinuation()}
+                    className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <X size={11} strokeWidth={1.75} />
+                  </button>
+                </div>
+                {flowContinuation.detail && (
+                  <div className="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+                    {flowContinuation.detail}
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void resumeFlowContinuation()}
+                    className="h-6 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium inline-flex items-center gap-1 hover:opacity-95"
+                  >
+                    <Play size={10} strokeWidth={2} />
+                    <span>Continue Workflow</span>
+                  </button>
+                </div>
+              </div>
+            )}
             {runs.length === 0 ? (
               <div className="p-3 text-xs text-[var(--muted-foreground)]">
                 No runs recorded yet. Click Plan or Run from the Canvas header.
@@ -290,14 +363,33 @@ export function RunsPanel() {
 
                     {run.toolTraces.length > 0 && (
                       <div className="flex items-center gap-1 flex-wrap">
-                        {run.toolTraces.slice(0, 6).map((trace, i) => (
+                        {(expandedRunTraces[run.id]
+                          ? run.toolTraces
+                          : run.toolTraces.slice(0, 6)
+                        ).map((trace, i) => (
                           <span
                             key={i}
-                            className="px-1.5 py-0.5 rounded bg-[var(--card)] font-mono text-xs text-[var(--muted-foreground)]"
+                            className="px-1.5 py-0.5 rounded bg-[var(--card)] font-mono text-[11px] text-[var(--muted-foreground)] break-all select-text"
                           >
                             {trace}
                           </span>
                         ))}
+                        {run.toolTraces.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRunTraces((prev) => ({
+                                ...prev,
+                                [run.id]: !prev[run.id],
+                              }))
+                            }
+                            className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] font-mono text-[10px] text-[var(--foreground)] hover:border-[var(--muted-foreground)]"
+                          >
+                            {expandedRunTraces[run.id]
+                              ? 'Show less'
+                              : `+${run.toolTraces.length - 6} more`}
+                          </button>
+                        )}
                       </div>
                     )}
 

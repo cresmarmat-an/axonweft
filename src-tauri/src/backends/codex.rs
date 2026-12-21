@@ -367,7 +367,7 @@ pub fn parse_codex_jsonl(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .chars()
-                    .take(1200)
+                    .take(4000)
                     .collect();
                 let exit_code = val
                     .pointer("/item/exit_code")

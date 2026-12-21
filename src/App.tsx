@@ -45,6 +45,7 @@ export function App() {
   const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
   const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
   const setProjectMemory = useWorkspaceStore((s) => s.setProjectMemory);
+  const setFlowContinuation = useWorkspaceStore((s) => s.setFlowContinuation);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
@@ -114,6 +115,11 @@ export function App() {
         setProjectMemory(mem);
       })
     );
+    bind(
+      tauriApi.onFlowContinuation((cont) => {
+        setFlowContinuation(cont);
+      })
+    );
     bind(tauriApi.onUpdateProgress(handleUpdateProgress));
 
     return () => {
@@ -136,6 +142,7 @@ export function App() {
     openPanel,
     refreshFiles,
     setProjectMemory,
+    setFlowContinuation,
     handleUpdateProgress,
   ]);
 
