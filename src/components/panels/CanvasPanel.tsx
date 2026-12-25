@@ -29,6 +29,7 @@ import {
   Plus,
   Redo2,
   Repeat,
+  SlidersHorizontal,
   Square,
   Trash2,
   Undo2,
@@ -47,7 +48,9 @@ import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { NodePort } from '../../types/domain';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { nodeAccentColor, ProviderIcon } from '../ui/ProviderIcon';
+import { InspectorPanel } from './InspectorPanel';
 import { LogicNodeCard, type LogicFlowNode, type LogicNodeData } from './LogicNodeCard';
+import { SpecPanel } from './SpecPanel';
 
 const NODE_TYPES = { logic: LogicNodeCard };
 
@@ -121,6 +124,8 @@ function CanvasInner() {
   const importFlowJson = useWorkspaceStore((s) => s.importFlowJson);
 
   const openPanel = useLayoutStore((s) => s.openPanel);
+  const canvasDrawerTab = useLayoutStore((s) => s.canvasDrawerTab);
+  const setCanvasDrawerTab = useLayoutStore((s) => s.setCanvasDrawerTab);
 
   const { zoomIn, zoomOut, fitView, screenToFlowPosition, getZoom } = useReactFlow();
 
@@ -638,6 +643,36 @@ function CanvasInner() {
 
           <button
             type="button"
+            title="Toggle Node Inspector Drawer"
+            onClick={() =>
+              setCanvasDrawerTab(canvasDrawerTab === 'inspector' ? null : 'inspector')
+            }
+            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1 transition-colors btn-tactile ${
+              canvasDrawerTab === 'inspector'
+                ? 'bg-[var(--card)] border-accent/55 text-[var(--accent)] font-medium'
+                : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
+            }`}
+          >
+            <SlidersHorizontal size={11} strokeWidth={1.75} />
+            <span className="hidden xl:inline">Inspect</span>
+          </button>
+
+          <button
+            type="button"
+            title="Toggle Compiled Spec Drawer"
+            onClick={() => setCanvasDrawerTab(canvasDrawerTab === 'spec' ? null : 'spec')}
+            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1 transition-colors btn-tactile ${
+              canvasDrawerTab === 'spec'
+                ? 'bg-[var(--card)] border-accent/55 text-[var(--accent)] font-medium'
+                : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
+            }`}
+          >
+            <FileCode2 size={11} strokeWidth={1.75} />
+            <span className="hidden xl:inline">Spec</span>
+          </button>
+
+          <button
+            type="button"
             disabled={isRunning || isEmpty}
             title="Audit Flow (Read-only Plan)"
             onClick={() => void runFlow(true)}
@@ -793,8 +828,9 @@ function CanvasInner() {
         );
       })()}
 
-      <div
-        className={`relative flex-1 min-h-0 ${spacePanning ? 'cursor-grab' : ''}`}
+      <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
+        <div
+          className={`relative flex-1 min-w-0 min-h-0 ${spacePanning ? 'cursor-grab' : ''}`}
         onDoubleClick={(ev) => {
           const target = ev.target as HTMLElement;
           if (target.closest('.react-flow__node')) return;
@@ -991,6 +1027,51 @@ function CanvasInner() {
             </button>
           </div>
         </div>
+        </div>
+
+        {canvasDrawerTab && (
+          <aside className="w-[320px] max-w-[44%] shrink-0 border-l border-[var(--border)] bg-[var(--sidebar)] flex flex-col overflow-hidden">
+            <div className="h-8 px-2 border-b border-[var(--border)] bg-background/40 flex items-center justify-between gap-1 shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCanvasDrawerTab('inspector')}
+                  className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                    canvasDrawerTab === 'inspector'
+                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <SlidersHorizontal size={11} strokeWidth={1.75} />
+                  <span>Inspector</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCanvasDrawerTab('spec')}
+                  className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                    canvasDrawerTab === 'spec'
+                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <FileCode2 size={11} strokeWidth={1.75} />
+                  <span>Compiled Spec</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                title="Close drawer"
+                onClick={() => setCanvasDrawerTab(null)}
+                className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+              >
+                <X size={12} strokeWidth={1.75} />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {canvasDrawerTab === 'inspector' ? <InspectorPanel /> : <SpecPanel />}
+            </div>
+          </aside>
+        )}
       </div>
 
       <PopoverMenu

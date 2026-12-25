@@ -22,7 +22,7 @@ $apiUrl = if ($Version -eq 'latest') {
 }
 
 $headers = @{
-    'User-Agent' = 'Axonweft-Installer/0.1.3'
+    'User-Agent' = 'Axonweft-Installer/0.1.4'
     'Accept'     = 'application/vnd.github+json'
 }
 

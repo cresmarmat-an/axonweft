@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookmarkPlus, RotateCcw, X } from 'lucide-react';
 import {
+  CORE_PANEL_ORDER,
   PANEL_LABELS,
-  PANEL_ORDER,
   useLayoutStore,
   type PresetKey,
 } from '../../store/layoutStore';
@@ -17,11 +17,11 @@ interface PanelOrganizerPopoverProps {
 }
 
 const PRESETS: { key: Exclude<PresetKey, 'custom'>; label: string }[] = [
-  { key: 'default', label: 'Default' },
-  { key: 'splitStudio', label: 'Studio Split' },
-  { key: 'architect', label: 'Architect' },
-  { key: 'build', label: 'Build & Verify' },
-  { key: 'focus', label: 'Focus Canvas' },
+  { key: 'default', label: 'Coding Studio' },
+  { key: 'build', label: 'Full IDE' },
+  { key: 'architect', label: 'Workflows' },
+  { key: 'splitStudio', label: 'Web Preview' },
+  { key: 'focus', label: 'Agent Focus' },
 ];
 
 const ZONES: { id: ZoneId; short: string }[] = [
@@ -143,7 +143,7 @@ export function PanelOrganizerPopover({
             Panels & Dock Zones
           </div>
           <div className="space-y-1">
-            {PANEL_ORDER.map((id) => {
+            {CORE_PANEL_ORDER.map((id) => {
               const p = panels[id];
               return (
                 <div

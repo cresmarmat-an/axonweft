@@ -55,6 +55,7 @@ export function TitleBar() {
   const providerReady = Boolean(activeProvider?.installed && activeProvider?.authenticated);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     let active = true;
     const win = getCurrentWindow();
     void win.isMaximized().then((m) => {
@@ -70,9 +71,21 @@ export function TitleBar() {
     };
   }, []);
 
-  const handleMinimize = () => void getCurrentWindow().minimize();
-  const handleToggleMax = () => void getCurrentWindow().toggleMaximize();
-  const handleClose = () => void getCurrentWindow().close();
+  const handleMinimize = () => {
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void getCurrentWindow().minimize();
+    }
+  };
+  const handleToggleMax = () => {
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void getCurrentWindow().toggleMaximize();
+    }
+  };
+  const handleClose = () => {
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void getCurrentWindow().close();
+    }
+  };
 
   const startSessionRename = (sessionId: string, currentTitle: string) => {
     cancelRenameRef.current = false;
@@ -159,11 +172,19 @@ export function TitleBar() {
 
         <button
           type="button"
-          title="Search & Commands (Ctrl+K)"
-          onClick={() => setPaletteOpen(true)}
-          className={btnBase}
+          title={
+            rootPath
+              ? 'Quick Open Files (Ctrl+P) or Commands (Ctrl+K)'
+              : 'Search & Commands (Ctrl+K)'
+          }
+          onClick={() => setPaletteOpen(true, rootPath ? 'files' : 'commands')}
+          className="h-7 px-2 rounded-md bg-background/70 border border-[var(--border)] hover:border-accent/50 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1.5 transition-colors shrink-0"
         >
-          <Search size={13} strokeWidth={1.75} />
+          <Search size={12} strokeWidth={1.75} className="shrink-0" />
+          <span className="hidden md:inline">{rootPath ? 'Search files...' : 'Commands'}</span>
+          <kbd className="hidden lg:inline px-1 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] font-mono text-[10px] leading-none">
+            {rootPath ? 'Ctrl+P' : 'Ctrl+K'}
+          </kbd>
         </button>
 
         {rootPath && (
@@ -196,7 +217,7 @@ export function TitleBar() {
                   title={`${sess.title} (double-click to rename)`}
                   className={`group/ctab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[175px] ${
                     active
-                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
+                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40 tab-elevated'
                       : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                   }`}
                 >

@@ -2628,6 +2628,10 @@ pub fn is_quota_or_rate_limit_error(msg: &str) -> bool {
         "hit your weekly limit",
         "hit your 5-hour limit",
         "out of credits",
+        "requires usage credits",
+        "manage usage credits",
+        "cc_cli_limit_message",
+        "credit balance",
         "insufficient_quota",
         "overloaded_error",
     ]
@@ -3577,6 +3581,9 @@ mod tests {
     fn detects_quota_errors_and_segments_interleaved_turn_progress() {
         assert!(is_quota_or_rate_limit_error("You have hit your weekly limit. Resets at 23:00."));
         assert!(is_quota_or_rate_limit_error("HTTP 429 Too Many Requests"));
+        assert!(is_quota_or_rate_limit_error(
+            "Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+        ));
         assert!(!is_quota_or_rate_limit_error("SyntaxError: unexpected token"));
 
         let mut segs: Vec<TurnSegment> = Vec::new();

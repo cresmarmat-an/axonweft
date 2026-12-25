@@ -200,6 +200,7 @@ interface WorkspaceStore {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   paletteOpen: boolean;
+  paletteMode: 'commands' | 'files';
   trustModalOpen: boolean;
   shortcutsOpen: boolean;
   overlayBlockCount: number;
@@ -219,6 +220,7 @@ interface WorkspaceStore {
   refreshQuotaUsage: () => Promise<void>;
   openFolderPicker: () => Promise<void>;
   openWorkspaceFolder: (folderPath: string) => Promise<void>;
+  removeRecentFolder: (folderPath: string) => Promise<void>;
   trustCurrentFolder: () => Promise<void>;
   revokeFolderTrust: (folderPath: string) => Promise<void>;
   requireTrust: (action: () => void) => boolean;
@@ -362,6 +364,7 @@ interface WorkspaceStore {
 
   sendChat: (prompt: string) => Promise<void>;
   continueInterruptedChat: (assistantMessageId?: string) => Promise<void>;
+  requestComposerDraft: (text: string, opts?: { append?: boolean }) => void;
   consumeComposerDraftRequest: (nonce: number) => void;
   editAndResendMessage: (messageId: string, newText: string) => Promise<void>;
   revertToBeforeMessage: (messageId: string) => Promise<void>;
@@ -391,7 +394,7 @@ interface WorkspaceStore {
 
   openSettings: (tab?: SettingsTab) => void;
   closeSettings: () => void;
-  setPaletteOpen: (open: boolean) => void;
+  setPaletteOpen: (open: boolean, mode?: 'commands' | 'files') => void;
   setTrustModalOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   pushOverlayBlock: () => void;
@@ -875,7 +878,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.1.3',
+  appVersion: '0.1.4',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -947,6 +950,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   settingsOpen: false,
   settingsTab: 'providers',
   paletteOpen: false,
+  paletteMode: 'commands',
   trustModalOpen: false,
   shortcutsOpen: false,
   overlayBlockCount: 0,
@@ -955,23 +959,35 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   toasts: [],
 
   initializeApp: async () => {
+    if (!isTauriRuntime()) {
+      const appearance = applyAppearanceToDom(get().appearance);
+      set({ appearance, initialized: true });
+      return;
+    }
     try {
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.3') : Promise.resolve('0.1.3'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.4') : Promise.resolve('0.1.4'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
       }
       const appearance = applyAppearanceToDom(globalConfig.appearance);
+      const needsThemePersist =
+        globalConfig.appearance?.theme !== appearance.theme ||
+        (globalConfig.appearance?.themeVersion ?? 0) !== appearance.themeVersion;
+      const mergedGlobalConfig = { ...globalConfig, appearance };
       set({
         appVersion,
-        globalConfig: { ...globalConfig, appearance },
+        globalConfig: mergedGlobalConfig,
         appearance,
         trustedFolders,
         initialized: true,
       });
+      if (needsThemePersist && isTauriRuntime()) {
+        void tauriApi.updateGlobalConfig(mergedGlobalConfig).catch(() => {});
+      }
       await Promise.all([
         get().refreshProviders(),
         get().refreshSkills(),
@@ -1258,6 +1274,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (selected) {
       await get().openWorkspaceFolder(selected);
     }
+  },
+
+  removeRecentFolder: async (folderPath) => {
+    const gc = get().globalConfig;
+    if (!gc) return;
+    const next = gc.recentFolders.filter((p) => p !== folderPath);
+    await get().updateGlobalConfig({ recentFolders: next });
   },
 
   openWorkspaceFolder: async (folderPath) => {
@@ -3875,6 +3898,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     await get().sendChat('Continue from where you stopped without repeating completed steps.');
   },
 
+  requestComposerDraft: (text, opts) =>
+    set((state) => {
+      const prevText = opts?.append && state.composerDraftRequest?.text ? state.composerDraftRequest.text : '';
+      const combined = prevText ? `${prevText}\n\n${text}` : text;
+      return {
+        composerDraftRequest: { nonce: Date.now() + Math.random(), text: combined },
+      };
+    }),
+
   consumeComposerDraftRequest: (nonce) =>
     set((s) => (s.composerDraftRequest?.nonce === nonce ? { composerDraftRequest: null } : {})),
 
@@ -4776,7 +4808,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   openSettings: (tab = 'providers') => set({ settingsOpen: true, settingsTab: tab }),
   closeSettings: () => set({ settingsOpen: false }),
-  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setPaletteOpen: (paletteOpen, mode) =>
+    set((s) => ({
+      paletteOpen,
+      paletteMode: mode ?? (paletteOpen ? 'commands' : s.paletteMode),
+    })),
   setTrustModalOpen: (trustModalOpen) => set({ trustModalOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   pushOverlayBlock: () => set((s) => ({ overlayBlockCount: s.overlayBlockCount + 1 })),

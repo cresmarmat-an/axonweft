@@ -470,63 +470,59 @@ export const tauriApi = {
     invoke<void>('install_update', { installerPath }),
 
   onUpdateProgress: (handler: (payload: UpdateProgressEvent) => void): Promise<UnlistenFn> =>
-    listen<UpdateProgressEvent>('updater://progress', (ev) => handler(ev.payload)),
+    safeListen<UpdateProgressEvent>('updater://progress', handler),
 
   onAgentEvent: (handler: (event: AgentEvent) => void): Promise<UnlistenFn> =>
-    listen<AgentEvent>('agent://event', (ev) => handler(ev.payload)),
+    safeListen<AgentEvent>('agent://event', handler),
 
   onNodeState: (handler: (event: NodeStateEvent) => void): Promise<UnlistenFn> =>
-    listen<NodeStateEvent>('run://node-state', (ev) => handler(ev.payload)),
+    safeListen<NodeStateEvent>('run://node-state', handler),
 
   onRunComplete: (handler: (record: RunRecord) => void): Promise<UnlistenFn> =>
-    listen<RunRecord>('run://complete', (ev) => handler(ev.payload)),
+    safeListen<RunRecord>('run://complete', handler),
 
   onChatMessage: (handler: (message: ChatMessage) => void): Promise<UnlistenFn> =>
-    listen<ChatMessage>('chat://message', (ev) => handler(ev.payload)),
+    safeListen<ChatMessage>('chat://message', handler),
 
   onFilesChanged: (handler: (rootPath: string) => void): Promise<UnlistenFn> =>
-    listen<string>('workspace://files-changed', (ev) => handler(ev.payload)),
+    safeListen<string>('workspace://files-changed', handler),
 
   onMemoryUpdated: (handler: (memory: ProjectMemory) => void): Promise<UnlistenFn> =>
-    listen<ProjectMemory>('workspace://memory-updated', (ev) => handler(ev.payload)),
+    safeListen<ProjectMemory>('workspace://memory-updated', handler),
 
   onFlowContinuation: (
     handler: (continuation: FlowContinuationState | null) => void
   ): Promise<UnlistenFn> =>
-    listen<FlowContinuationState | null>('workspace://flow-continuation', (ev) =>
-      handler(ev.payload)
-    ),
+    safeListen<FlowContinuationState | null>('workspace://flow-continuation', handler),
 
   onVoiceEvent: (handler: (event: VoiceDictationEvent) => void): Promise<UnlistenFn> =>
-    listen<VoiceDictationEvent>('voice://event', (ev) => handler(ev.payload)),
+    safeListen<VoiceDictationEvent>('voice://event', handler),
 
   onTerminalData: (
     handler: (payload: { id: string; data: string }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ id: string; data: string }>('terminal://data', (ev) => handler(ev.payload)),
+    safeListen<{ id: string; data: string }>('terminal://data', handler),
 
   onTerminalExit: (handler: (payload: { id: string }) => void): Promise<UnlistenFn> =>
-    listen<{ id: string }>('terminal://exit', (ev) => handler(ev.payload)),
+    safeListen<{ id: string }>('terminal://exit', handler),
 
   onTerminalAgentCommand: (
     handler: (payload: { command: string }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ command: string }>('terminal://agent-command', (ev) => handler(ev.payload)),
+    safeListen<{ command: string }>('terminal://agent-command', handler),
 
   onTaskOutput: (handler: (payload: { id: string; line: string }) => void): Promise<UnlistenFn> =>
-    listen<{ id: string; line: string }>('task://output', (ev) => handler(ev.payload)),
+    safeListen<{ id: string; line: string }>('task://output', handler),
 
   onTaskStatus: (
     handler: (payload: { task: BackgroundTaskInfo }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ task: BackgroundTaskInfo }>('task://status', (ev) => handler(ev.payload)),
+    safeListen<{ task: BackgroundTaskInfo }>('task://status', handler),
 
   onBrowserNavigate: (
     handler: (payload: { url: string; openPanel?: boolean }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ url: string; openPanel?: boolean }>('browser://navigate', (ev) =>
-      handler(ev.payload)
-    ),
+    safeListen<{ url: string; openPanel?: boolean }>('browser://navigate', handler),
 
   onBrowserTabUpdate: (
     handler: (payload: {
@@ -536,15 +532,22 @@ export const tauriApi = {
       loading?: boolean | null;
     }) => void
   ): Promise<UnlistenFn> =>
-    listen<{
+    safeListen<{
       tabId: string;
       url?: string | null;
       title?: string | null;
       loading?: boolean | null;
-    }>('browser://tab-update', (ev) => handler(ev.payload)),
+    }>('browser://tab-update', handler),
 
   onBrowserNewTab: (
     handler: (payload: { url: string }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ url: string }>('browser://new-tab', (ev) => handler(ev.payload)),
+    safeListen<{ url: string }>('browser://new-tab', handler),
 };
+
+function safeListen<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    return Promise.resolve(() => {});
+  }
+  return listen<T>(event, (ev) => handler(ev.payload));
+}

@@ -22,8 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CORE_PANEL_ORDER,
   PANEL_LABELS,
-  PANEL_ORDER,
   useLayoutStore,
 } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -48,16 +48,14 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
 };
 
 const ACTIVITY_RAIL_ITEMS: { id: PanelId; label: string; shortcut: string }[] = [
-  { id: 'chat', label: 'Chats', shortcut: 'Ctrl+2' },
-  { id: 'files', label: 'Files', shortcut: 'Ctrl+3' },
-  { id: 'canvas', label: 'Workflows', shortcut: 'Ctrl+1' },
-  { id: 'editor', label: 'Editor & Preview', shortcut: 'Ctrl+4' },
-  { id: 'memory', label: 'Project Memory', shortcut: 'Ctrl+5' },
-  { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+9' },
-  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+Shift+B' },
+  { id: 'chat', label: 'Chats', shortcut: 'Ctrl+1' },
+  { id: 'files', label: 'Files & Git', shortcut: 'Ctrl+2' },
+  { id: 'editor', label: 'Editor', shortcut: 'Ctrl+3' },
+  { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+`' },
+  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+5' },
+  { id: 'canvas', label: 'Workflows', shortcut: 'Ctrl+6' },
+  { id: 'memory', label: 'Project Memory', shortcut: 'Ctrl+7' },
   { id: 'runs', label: 'Runs & Tasks', shortcut: 'Ctrl+8' },
-  { id: 'inspector', label: 'Inspector', shortcut: 'Ctrl+6' },
-  { id: 'spec', label: 'Compiled Spec', shortcut: 'Ctrl+7' },
 ];
 
 /*
@@ -454,10 +452,16 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
     return () => window.removeEventListener('axonweft-panel-drag', onDragEvent);
   }, [movePanelToZone]);
 
-  const leftPanels = PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'left');
-  const centerPanels = PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'center');
-  const rightPanels = PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'right');
-  const bottomPanels = PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'bottom');
+  const leftPanels = CORE_PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'left');
+  const centerPanels = CORE_PANEL_ORDER.filter(
+    (id) => panels[id]?.open && panels[id].zone === 'center'
+  );
+  const rightPanels = CORE_PANEL_ORDER.filter(
+    (id) => panels[id]?.open && panels[id].zone === 'right'
+  );
+  const bottomPanels = CORE_PANEL_ORDER.filter(
+    (id) => panels[id]?.open && panels[id].zone === 'bottom'
+  );
 
   const totalOpen =
     leftPanels.length + centerPanels.length + rightPanels.length + bottomPanels.length;
@@ -544,13 +548,13 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                 onClick={() => togglePanel(id)}
                 className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
                   isOpen
-                    ? 'text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] tab-elevated'
+                    ? 'text-[var(--accent)] bg-[var(--card)] border border-accent/40 tab-elevated'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
                 }`}
               >
                 <Icon size={15} strokeWidth={1.75} />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--foreground)] text-[var(--background)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none shadow-sm">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none shadow-sm">
                     {badgeCount > 9 ? '9+' : badgeCount}
                   </span>
                 )}

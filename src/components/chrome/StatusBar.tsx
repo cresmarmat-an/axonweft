@@ -17,6 +17,7 @@ import { resolveActiveModelSelection } from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { QuotaWindow } from '../../types/domain';
+import { ProviderIcon } from '../ui/ProviderIcon';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -66,7 +67,6 @@ export function StatusBar() {
   const trusted = useWorkspaceStore((s) => s.trusted);
   const providers = useWorkspaceStore((s) => s.providers);
   const config = useWorkspaceStore((s) => s.config);
-  const spec = useWorkspaceStore((s) => s.spec);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const modelUsage = useWorkspaceStore((s) => s.modelUsage);
   const quotaUsage = useWorkspaceStore((s) => s.quotaUsage);
@@ -130,7 +130,6 @@ export function StatusBar() {
   const activeProvider =
     resolvedSelection.provider ?? providers.find((p) => p.id === activeProviderId);
   const ready = resolvedSelection.connected;
-  const shortSpec = (spec?.hash ?? 'none').replace('sha256:', '');
   const runningTasks = tasks.filter((t) => t.status === 'running').length;
   const gitChangedCount = gitStatus?.changes.length ?? 0;
   const totalSessionTok = modelUsage.sessionInputTokens + modelUsage.sessionOutputTokens;
@@ -199,8 +198,17 @@ export function StatusBar() {
         <button
           type="button"
           disabled={!rootPath}
-          onClick={() => openPanel(gitChangedCount > 0 ? 'files' : 'terminal')}
-          title={gitChangedCount > 0 ? 'Open Files & Git Changes' : 'Open Terminal'}
+          onClick={() => {
+            if (gitChangedCount > 0) {
+              openPanel('files');
+              window.setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('axonweft-focus-git-changes'));
+              }, 30);
+            } else {
+              openPanel('terminal');
+            }
+          }}
+          title={gitChangedCount > 0 ? 'Review Git Changes' : 'Open Terminal (Ctrl+`)'}
           className="flex items-center gap-1.5 hover:text-[var(--foreground)] transition-colors disabled:opacity-40"
         >
           <GitBranch size={12} strokeWidth={1.75} />
@@ -234,16 +242,21 @@ export function StatusBar() {
         <button
           type="button"
           onClick={() => openSettings('providers')}
-          title="Manage Connected CLIs"
-          className="flex items-center gap-1.5 hover:text-[var(--foreground)] transition-colors"
+          title="Manage Connected CLIs & Active Model"
+          className="flex items-center gap-1.5 hover:text-[var(--foreground)] transition-colors max-w-[230px]"
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               ready ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'
             }`}
           />
-          <span className="font-mono">
-            {activeProvider ? `${activeProvider.shortName} · ${ready ? 'Ready' : 'Setup'}` : 'CLI · Check'}
+          <ProviderIcon providerId={activeProviderId} size={11} />
+          <span className="font-mono truncate">
+            {activeProvider
+              ? ready && activeModel
+                ? `${activeProvider.shortName} · ${activeModel}`
+                : `${activeProvider.shortName} · ${ready ? 'Ready' : 'Setup'}`
+              : 'CLI · Check'}
           </span>
         </button>
 
@@ -319,16 +332,6 @@ export function StatusBar() {
             </span>
           )}
           {isRateLimited && <span className="text-[var(--error)] font-medium">· Limited</span>}
-        </button>
-
-        <button
-          type="button"
-          disabled={!rootPath}
-          onClick={() => openPanel('spec')}
-          title="Open Compiled Spec"
-          className="font-mono tabular-nums hover:text-[var(--foreground)] transition-colors disabled:opacity-40"
-        >
-          Spec {shortSpec}
         </button>
 
         {appearance.zoomPct !== 100 && (

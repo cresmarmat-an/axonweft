@@ -48,7 +48,22 @@ describe('appearance configuration', () => {
     expect(high.zoomPct).toBe(ZOOM_MAX);
   });
 
-  it('resolves dark and light theme presets, accents, and mono fonts', () => {
+  it('resolves signature axon theme, legacy migration, accents, and mono fonts', () => {
+    const signature = getThemePreset('axon');
+    expect(signature.isLight).toBe(false);
+    expect(signature.vars['--primary']).toBe('#2ec4f6');
+    expect(signature.terminalTheme.background).toBe(signature.vars['--background']);
+
+    const migrated = normalizeAppearance({ theme: 'obsidian', accentColor: 'default' });
+    expect(migrated.theme).toBe('axon');
+
+    const explicitObsidian = normalizeAppearance({
+      theme: 'obsidian',
+      accentColor: 'default',
+      themeVersion: 2,
+    });
+    expect(explicitObsidian.theme).toBe('obsidian');
+
     const dark = getThemePreset('obsidian');
     expect(dark.isLight).toBe(false);
     expect(dark.terminalTheme.background).toBe(dark.vars['--background']);
@@ -60,8 +75,8 @@ describe('appearance configuration', () => {
     const paper = getThemePreset('paper');
     expect(paper.isLight).toBe(true);
 
-    const accent = getAccentPreset('indigo');
-    expect(accent.id).toBe('indigo');
+    const accent = getAccentPreset('cyan');
+    expect(accent.id).toBe('cyan');
     expect(resolveMonoFontStack('cascadia')).toContain('Cascadia Code');
 
     for (const preset of RADIUS_PRESETS) {

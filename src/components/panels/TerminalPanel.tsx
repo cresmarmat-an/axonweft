@@ -1,17 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { Pencil, Plus, RotateCw, ShieldAlert, Terminal as TermIcon, X } from 'lucide-react';
+import {
+  Pencil,
+  Plus,
+  RotateCw,
+  ShieldAlert,
+  Sparkles,
+  Terminal as TermIcon,
+  X,
+} from 'lucide-react';
 import { getThemePreset, resolveMonoFontStack } from '../../lib/appearance';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-
-const QUICK_COMMANDS = ['git status', 'npm test', 'tsc --noEmit', 'claude auth status'];
 
 interface TerminalTabMeta {
   id: string;
   label: string;
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)/g;
+
+function stripAnsi(raw: string): string {
+  return raw.replace(ANSI_ESCAPE_RE, '').replace(/\r/g, '');
 }
 
 function TerminalInstance({
@@ -19,17 +32,21 @@ function TerminalInstance({
   rootPath,
   active,
   restartToken,
+  onOutputChunk,
 }: {
   tabId: string;
   rootPath: string;
   active: boolean;
   restartToken: number;
+  onOutputChunk: (tabId: string, chunk: string) => void;
 }) {
   const showToast = useWorkspaceStore((s) => s.showToast);
   const appearance = useWorkspaceStore((s) => s.appearance);
   const containerRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const outputCbRef = useRef(onOutputChunk);
+  outputCbRef.current = onOutputChunk;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -61,7 +78,10 @@ function TerminalInstance({
 
     void tauriApi
       .onTerminalData((payload) => {
-        if (payload.id === tabId) term.write(payload.data);
+        if (payload.id === tabId) {
+          term.write(payload.data);
+          outputCbRef.current(tabId, payload.data);
+        }
       })
       .then((fn) => {
         unlistenData = fn;
@@ -148,20 +168,49 @@ function TerminalInstance({
 export function TerminalPanel() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const trusted = useWorkspaceStore((s) => s.trusted);
+  const files = useWorkspaceStore((s) => s.files);
   const terminalCommandQueue = useWorkspaceStore((s) => s.terminalCommandQueue);
   const consumeTerminalCommand = useWorkspaceStore((s) => s.consumeTerminalCommand);
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
+  const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
+  const showToast = useWorkspaceStore((s) => s.showToast);
+  const openPanel = useLayoutStore((s) => s.openPanel);
 
   const counterRef = useRef(1);
   const cancelRenameRef = useRef(false);
+  const tailBuffersRef = useRef<Record<string, string>>({});
+
   const [tabs, setTabs] = useState<TerminalTabMeta[]>([{ id: 'term-1', label: 'Terminal 1' }]);
   const [activeId, setActiveId] = useState('term-1');
   const [restartMap, setRestartMap] = useState<Record<string, number>>({});
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [tabTitleDraft, setTabTitleDraft] = useState('');
 
+  /*
+      Infer high-signal quick commands from actual project manifests present in
+      the opened repository instead of showing irrelevant hardcoded commands.
+  */
+  const quickCommands = useMemo(() => {
+    const fileSet = new Set(files.map((f) => f.path.toLowerCase()));
+    const cmds: string[] = ['git status'];
+    if (fileSet.has('package.json')) {
+      cmds.push('npm test', 'npm run build');
+    }
+    if (fileSet.has('cargo.toml') || fileSet.has('src-tauri/cargo.toml')) {
+      cmds.push('cargo test');
+    }
+    if (fileSet.has('pyproject.toml') || fileSet.has('requirements.txt')) {
+      cmds.push('pytest');
+    }
+    if (fileSet.has('go.mod')) {
+      cmds.push('go test ./...');
+    }
+    return cmds.slice(0, 4);
+  }, [files]);
+
   useEffect(() => {
     counterRef.current = 1;
+    tailBuffersRef.current = {};
     setTabs([{ id: 'term-1', label: 'Terminal 1' }]);
     setActiveId('term-1');
     setRestartMap({});
@@ -178,6 +227,26 @@ export function TerminalPanel() {
     return () => window.clearTimeout(timer);
   }, [terminalCommandQueue, activeId, trusted, rootPath, consumeTerminalCommand]);
 
+  const appendTailBuffer = (tabId: string, chunk: string) => {
+    const prev = tailBuffersRef.current[tabId] ?? '';
+    const next = prev + stripAnsi(chunk);
+    tailBuffersRef.current[tabId] = next.length > 6000 ? next.slice(next.length - 6000) : next;
+  };
+
+  const debugRecentOutputInChat = () => {
+    const raw = (tailBuffersRef.current[activeId] ?? '').trim();
+    if (!raw) {
+      showToast('No terminal output captured yet in this tab', 'info');
+      return;
+    }
+    const tailLines = raw.split('\n').slice(-55).join('\n').trim();
+    requestComposerDraft(
+      `Help me diagnose and fix this terminal output:\n\`\`\`text\n${tailLines}\n\`\`\`\n`
+    );
+    openPanel('chat');
+    showToast('Sent recent terminal output to AI Chat', 'info');
+  };
+
   const startRenameTab = (tabId: string, currentLabel: string) => {
     cancelRenameRef.current = false;
     setRenamingTabId(tabId);
@@ -192,9 +261,7 @@ export function TerminalPanel() {
     }
     const trimmed = tabTitleDraft.trim().slice(0, 60);
     if (trimmed) {
-      setTabs((prev) =>
-        prev.map((t) => (t.id === tabId ? { ...t, label: trimmed } : t))
-      );
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, label: trimmed } : t)));
     }
     setRenamingTabId(null);
   };
@@ -209,6 +276,7 @@ export function TerminalPanel() {
   const closeTab = (id: string) => {
     if (tabs.length <= 1) return;
     void tauriApi.terminalKill(id);
+    delete tailBuffersRef.current[id];
     if (renamingTabId === id) setRenamingTabId(null);
     const next = tabs.filter((t) => t.id !== id);
     setTabs(next);
@@ -216,6 +284,7 @@ export function TerminalPanel() {
   };
 
   const restartActive = () => {
+    tailBuffersRef.current[activeId] = '';
     setRestartMap((m) => ({ ...m, [activeId]: (m[activeId] ?? 0) + 1 }));
   };
 
@@ -263,7 +332,7 @@ export function TerminalPanel() {
                   isRenaming ? 'max-w-[200px]' : 'max-w-[180px]'
                 } ${
                   isAct
-                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--border)]'
+                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
                 }`}
               >
@@ -288,7 +357,7 @@ export function TerminalPanel() {
                         setRenamingTabId(null);
                       }
                     }}
-                    className="w-28 h-5 px-1.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-xs text-[var(--foreground)] focus:outline-none"
+                    className="w-28 h-5 px-1.5 rounded bg-[var(--background)] border border-[var(--accent)] text-xs text-[var(--foreground)] focus:outline-none"
                   />
                 ) : (
                   <span className="truncate">{tab.label}</span>
@@ -336,17 +405,26 @@ export function TerminalPanel() {
 
         <div className="flex items-center gap-1 shrink-0">
           <div className="hidden md:flex items-center gap-1">
-            {QUICK_COMMANDS.map((cmd) => (
+            {quickCommands.map((cmd) => (
               <button
                 key={cmd}
                 type="button"
                 onClick={() => void tauriApi.terminalWrite(activeId, `${cmd}\r`)}
-                className="h-6 px-2 rounded-md bg-background/75 border border-[var(--border)] hover:border-[var(--muted-foreground)] font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
+                className="h-6 px-2 rounded-md bg-background/75 border border-[var(--border)] hover:border-accent/45 font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
               >
                 {cmd}
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            title="Send recent terminal output to AI Chat for debugging"
+            onClick={debugRecentOutputInChat}
+            className="h-6 px-2 rounded-md bg-accent/12 border border-accent/35 hover:bg-accent/20 text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1 transition-colors shrink-0"
+          >
+            <Sparkles size={10} strokeWidth={1.75} />
+            <span className="hidden sm:inline">Debug in Chat</span>
+          </button>
           <button
             type="button"
             title="Restart Active Shell"
@@ -365,6 +443,7 @@ export function TerminalPanel() {
           rootPath={rootPath}
           active={tab.id === activeId}
           restartToken={restartMap[tab.id] ?? 0}
+          onOutputChunk={appendTailBuffer}
         />
       ))}
     </div>

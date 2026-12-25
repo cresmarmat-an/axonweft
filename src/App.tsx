@@ -21,7 +21,7 @@ import { SpecPanel } from './components/panels/SpecPanel';
 import { TerminalPanel } from './components/panels/TerminalPanel';
 import { ToastViewport } from './components/ui/ToastViewport';
 import { tauriApi } from './lib/tauriApi';
-import { PANEL_ORDER, useLayoutStore } from './store/layoutStore';
+import { CORE_PANEL_ORDER, useLayoutStore } from './store/layoutStore';
 import { useWorkspaceStore } from './store/workspaceStore';
 import type { PanelId } from './types/domain';
 
@@ -221,9 +221,18 @@ export function App() {
       ) {
         ev.preventDefault();
         void resetAppZoom();
-      } else if (mod && ev.key.toLowerCase() === 'k') {
+      } else if (mod && !ev.shiftKey && ev.key.toLowerCase() === 'p' && rootPath) {
         ev.preventDefault();
-        setPaletteOpen(true);
+        setPaletteOpen(true, 'files');
+      } else if (
+        mod &&
+        (ev.key.toLowerCase() === 'k' || (ev.shiftKey && ev.key.toLowerCase() === 'p'))
+      ) {
+        ev.preventDefault();
+        setPaletteOpen(true, 'commands');
+      } else if (mod && (ev.key === '`' || ev.code === 'Backquote') && rootPath) {
+        ev.preventDefault();
+        togglePanel('terminal');
       } else if (mod && ev.key === '/') {
         ev.preventDefault();
         setShortcutsOpen(!useWorkspaceStore.getState().shortcutsOpen);
@@ -242,10 +251,11 @@ export function App() {
       } else if (
         mod &&
         rootPath &&
-        ['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(ev.key)
+        ['1', '2', '3', '4', '5', '6', '7', '8'].includes(ev.key)
       ) {
         ev.preventDefault();
-        togglePanel(PANEL_ORDER[Number(ev.key) - 1]);
+        const targetPanel = CORE_PANEL_ORDER[Number(ev.key) - 1];
+        if (targetPanel) togglePanel(targetPanel);
       } else if (mod && !inField && ev.key.toLowerCase() === 'z') {
         ev.preventDefault();
         undo();

@@ -415,7 +415,7 @@ export function SettingsModal() {
                                 className="h-4 rounded-sm border flex items-center gap-1 px-1"
                               >
                                 <span
-                                  style={{ backgroundColor: preset.vars['--success'] }}
+                                  style={{ backgroundColor: preset.vars['--primary'] }}
                                   className="w-1.5 h-1.5 rounded-full"
                                 />
                                 <span
@@ -447,7 +447,7 @@ export function SettingsModal() {
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
                               <span className="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] font-mono text-[10px] text-[var(--muted-foreground)]">
-                                {preset.isLight ? 'Light' : 'Dark'}
+                                {preset.id === 'axon' ? 'Default' : preset.isLight ? 'Light' : 'Dark'}
                               </span>
                               {active && (
                                 <Check size={12} strokeWidth={2.2} className="text-[var(--accent)]" />

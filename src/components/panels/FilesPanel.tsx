@@ -24,10 +24,12 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
+import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { FileEntry, GitFileChange } from '../../types/domain';
 
@@ -176,7 +178,9 @@ export function FilesPanel() {
   const runWorkspaceSearch = useWorkspaceStore((s) => s.runWorkspaceSearch);
   const attachFileToSelectedNode = useWorkspaceStore((s) => s.attachFileToSelectedNode);
   const setFullDiffPayload = useWorkspaceStore((s) => s.setFullDiffPayload);
+  const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
   const showToast = useWorkspaceStore((s) => s.showToast);
+  const openPanel = useLayoutStore((s) => s.openPanel);
 
   const [tab, setTab] = useState<'explorer' | 'search' | 'changes'>('explorer');
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
@@ -201,9 +205,17 @@ export function FilesPanel() {
 
   useEffect(() => {
     const onOpenSearch = () => setTab('search');
+    const onOpenChanges = () => {
+      setTab('changes');
+      void refreshGitStatus();
+    };
     window.addEventListener('axonweft-focus-file-search', onOpenSearch);
-    return () => window.removeEventListener('axonweft-focus-file-search', onOpenSearch);
-  }, []);
+    window.addEventListener('axonweft-focus-git-changes', onOpenChanges);
+    return () => {
+      window.removeEventListener('axonweft-focus-file-search', onOpenSearch);
+      window.removeEventListener('axonweft-focus-git-changes', onOpenChanges);
+    };
+  }, [refreshGitStatus]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -862,17 +874,59 @@ export function FilesPanel() {
                     <span>Commit</span>
                   </button>
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                  <span className="font-mono">
+                <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                  <span className="font-mono truncate">
                     {gitStatus.changes.filter((c) => c.staged).length} staged / {gitStatus.changes.length} changed
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void gitStageAll()}
-                    className="text-[var(--foreground)] hover:underline"
-                  >
-                    Stage All
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      title="Draft a conventional commit message from changed files"
+                      onClick={() => {
+                        const targetList = gitStatus.changes.some((c) => c.staged)
+                          ? gitStatus.changes.filter((c) => c.staged)
+                          : gitStatus.changes;
+                        const names = targetList
+                          .slice(0, 3)
+                          .map((c) => c.path.split('/').pop() ?? c.path);
+                        const hasOnlyAdded = targetList.every(
+                          (c) => c.code === 'A' || c.code === '??'
+                        );
+                        const hasDocs = targetList.every((c) => c.path.endsWith('.md'));
+                        const prefix = hasDocs ? 'docs' : hasOnlyAdded ? 'feat' : 'update';
+                        const extra = targetList.length > 3 ? ` (+${targetList.length - 3} more)` : '';
+                        setCommitMessage(`${prefix}: update ${names.join(', ')}${extra}`);
+                      }}
+                      className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                    >
+                      Draft
+                    </button>
+                    <button
+                      type="button"
+                      title="Ask AI agent to review all modified files for bugs and regressions"
+                      onClick={() => {
+                        const summary = gitStatus.changes
+                          .slice(0, 20)
+                          .map((c) => `- [${c.code}] \`${c.path}\``)
+                          .join('\n');
+                        requestComposerDraft(
+                          `Review my current git changes for bugs, edge cases, type errors, or missing tests:\n${summary}\n\nInspect the diffs and report concrete findings.`
+                        );
+                        openPanel('chat');
+                      }}
+                      className="text-[var(--accent)] hover:underline inline-flex items-center gap-0.5"
+                    >
+                      <Sparkles size={10} strokeWidth={1.75} />
+                      <span>AI Review</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void gitStageAll()}
+                      className="text-[var(--foreground)] hover:underline"
+                    >
+                      Stage All
+                    </button>
+                  </div>
                 </div>
               </form>
 

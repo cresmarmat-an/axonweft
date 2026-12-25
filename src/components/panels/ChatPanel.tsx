@@ -97,26 +97,60 @@ interface SlashCommandItem {
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
-  { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+5' },
-  { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+1' },
+  { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+7' },
+  { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+6' },
   { cmd: '/continue', label: 'Continue Paused or Quota-Limited Turn', hint: 'Resume' },
   { cmd: '/undo', label: 'Undo Last Turn (Files + Prompt)', hint: 'Revert' },
-  { cmd: '/plan', label: 'Audit & Plan Canvas Flow', hint: 'Read-only' },
-  { cmd: '/run', label: 'Compile & Execute Canvas Flow', hint: 'Run' },
+  { cmd: '/plan', label: 'Audit & Plan Workflow Canvas', hint: 'Read-only' },
+  { cmd: '/run', label: 'Compile & Execute Workflow Canvas', hint: 'Run' },
   { cmd: '/compact', label: 'Compact Chat Context & Reset Provider Session', hint: 'Context' },
   { cmd: '/clear', label: 'Clear Active Chat Session Tab', hint: 'Reset' },
   { cmd: '/new', label: 'Open Fresh Chat Session Tab', hint: 'New Tab' },
-  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+Shift+B' },
-  { cmd: '/terminal', label: 'Open Integrated Terminal Panel', hint: 'Ctrl+9' },
+  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+5' },
+  { cmd: '/terminal', label: 'Toggle Integrated Terminal Drawer', hint: 'Ctrl+`' },
   { cmd: '/check-updates', label: 'Check for Axonweft Updates', hint: 'Updater' },
   { cmd: '/export', label: 'Export Chat Transcript (.md)', hint: 'Markdown' },
 ];
 
-const STARTER_PROMPTS = [
-  'Map out this repository architecture and highlight key entry points.',
-  'Review current git changes and flag any potential regressions.',
-  'Design a Canvas flow for my next feature with clear verification steps.',
+const STARTER_PROMPTS: { title: string; prompt: string }[] = [
+  {
+    title: 'Audit Architecture & Save Memory',
+    prompt:
+      'Explore this repository architecture, map the key entry points and build/test commands, and record key invariants in shared Project Memory.',
+  },
+  {
+    title: 'Review Uncommitted Changes',
+    prompt:
+      'Inspect all current git changes in this repository and flag bugs, edge cases, type issues, or missing tests.',
+  },
+  {
+    title: 'Build a Feature End-to-End',
+    prompt:
+      'Help me plan, implement, and verify a new feature cleanly across the codebase with passing tests.',
+  },
+  {
+    title: 'Diagnose & Fix Failing Build or Bug',
+    prompt:
+      'Run the project typecheck and test suite, trace any errors or runtime bugs to their root cause, and fix them cleanly.',
+  },
 ];
+
+function extractTouchedFilesFromSteps(steps?: ActivityStep[] | null): string[] {
+  if (!steps || steps.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const step of steps) {
+    if (classifyTool(step.label) !== 'edit') continue;
+    const raw = (step.target || '').trim();
+    if (!raw || raw.includes('\n') || raw.length > 180) continue;
+    const cleaned = raw.replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out.slice(0, 8);
+}
 
 function formatDurationMs(ms?: number | null): string | null {
   if (!ms || ms <= 0) return null;
@@ -1108,7 +1142,9 @@ export function ChatPanel() {
   const workflows = useWorkspaceStore((s) => s.workflows);
   const projectMemory = useWorkspaceStore((s) => s.projectMemory);
   const files = useWorkspaceStore((s) => s.files);
+  const gitStatus = useWorkspaceStore((s) => s.gitStatus);
   const skills = useWorkspaceStore((s) => s.skills);
+  const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
   const config = useWorkspaceStore((s) => s.config);
   const providers = useWorkspaceStore((s) => s.providers);
   const scopedNodeId = useWorkspaceStore((s) => s.scopedNodeId);
@@ -1183,7 +1219,16 @@ export function ChatPanel() {
   const [voiceInterim, setVoiceInterim] = useState('');
   const [voiceEngineHint, setVoiceEngineHint] = useState<string | null>(null);
   const voiceInterimRef = useRef('');
+  const voiceWantedRef = useRef(false);
   const webSpeechRef = useRef<{ stop: () => void } | null>(null);
+
+  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
+  const prevRunningRef = useRef(isRunning);
+  const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [subagentAgentKey, setSubagentAgentKey] = useState('');
+  const [subagentRole, setSubagentRole] = useState<'explore' | 'plan' | 'code' | 'review'>('explore');
+  const [subagentTask, setSubagentTask] = useState('');
+  const [changesExpanded, setChangesExpanded] = useState(false);
 
   const modelRef = useRef<HTMLButtonElement>(null);
   const effortRef = useRef<HTMLButtonElement>(null);
@@ -1503,16 +1548,19 @@ export function ChatPanel() {
     void tauriApi.onVoiceEvent((ev) => {
       if (!active) return;
       if (ev.status === 'listening') {
+        if (!voiceWantedRef.current) return;
         setVoiceStarting(false);
         setVoiceActive(true);
         setVoiceEngineHint(ev.detail ?? null);
         setComposerMode('write');
         composerRef.current?.focus();
       } else if (ev.status === 'interim') {
+        if (!voiceWantedRef.current) return;
         const chunk = (ev.text ?? '').trim();
         voiceInterimRef.current = chunk;
         setVoiceInterim(chunk);
       } else if (ev.status === 'final') {
+        if (!voiceWantedRef.current) return;
         const phrase = (ev.text ?? '').trim();
         voiceInterimRef.current = '';
         setVoiceInterim('');
@@ -1524,12 +1572,14 @@ export function ChatPanel() {
           });
         }
       } else if (ev.status === 'stopped') {
+        voiceWantedRef.current = false;
         setVoiceStarting(false);
         setVoiceActive(false);
         voiceInterimRef.current = '';
         setVoiceInterim('');
         setVoiceEngineHint(null);
       } else if (ev.status === 'error') {
+        voiceWantedRef.current = false;
         setVoiceStarting(false);
         setVoiceActive(false);
         voiceInterimRef.current = '';
@@ -1545,12 +1595,14 @@ export function ChatPanel() {
     });
     return () => {
       active = false;
+      voiceWantedRef.current = false;
       if (unlisten) unlisten();
       void tauriApi.voiceStopDictation().catch(() => {});
     };
   }, []);
 
   const stopVoiceDictation = useCallback(async () => {
+    voiceWantedRef.current = false;
     const pendingInterim = voiceInterimRef.current.trim();
     if (pendingInterim) {
       voiceInterimRef.current = '';
@@ -1589,10 +1641,12 @@ export function ChatPanel() {
     const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
     setComposerMode('write');
     if (inTauri) {
+      voiceWantedRef.current = true;
       setVoiceStarting(true);
       try {
         await tauriApi.voiceStartDictation(navigator.language || null);
       } catch (err) {
+        voiceWantedRef.current = false;
         setVoiceStarting(false);
         setVoiceActive(false);
         useWorkspaceStore.getState().showToast(formatIpcError(err), 'error');
@@ -1864,6 +1918,18 @@ export function ChatPanel() {
     },
   ];
 
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = isRunning;
+    if (wasRunning && !isRunning && queuedPrompt) {
+      const next = queuedPrompt;
+      setQueuedPrompt(null);
+      stickToBottomRef.current = true;
+      setIsNearBottom(true);
+      void sendChat(next);
+    }
+  }, [isRunning, queuedPrompt, sendChat]);
+
   const handleSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
     const pendingVoice = voiceInterimRef.current.trim();
@@ -1875,12 +1941,21 @@ export function ChatPanel() {
         : pendingVoice
       : input;
     if (voiceActive || voiceStarting) {
+      voiceWantedRef.current = false;
       voiceInterimRef.current = '';
       setVoiceInterim('');
       void stopVoiceDictation();
     }
     const trimmed = combinedInput.trim();
-    if ((!trimmed && pendingAttachments.length === 0) || isRunning) return;
+    if (!trimmed && pendingAttachments.length === 0) return;
+    if (isRunning) {
+      if (trimmed) {
+        setQueuedPrompt((prev) => (prev ? `${prev}\n${trimmed}` : trimmed));
+        setInput('');
+        useWorkspaceStore.getState().showToast('Queued follow-up for when current turn finishes', 'info');
+      }
+      return;
+    }
     const agentMatch = trimmed.match(
       /^\/agent\s+([^\s:]+)(?::([^\s]+))?(?:\s+--role\s+(explore|plan|code|review))?\s+([\s\S]+)$/i
     );
@@ -2046,67 +2121,77 @@ export function ChatPanel() {
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
       <div className="h-8 px-2.5 border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 shrink-0">
-        <button
-          ref={usageBtnRef}
-          type="button"
-          onClick={() => setUsageOpen((o) => !o)}
-          title="Inspect Context Window, 5-Hour Limit, Weekly Limit & Token Usage"
-          className="flex items-center gap-1.5 min-w-0 h-6 px-1.5 rounded-md hover:bg-[var(--card)] transition-colors text-[11px] font-mono overflow-hidden"
-        >
-          <Cpu
-            size={11}
-            strokeWidth={1.75}
-            className={
-              isRateLimited
-                ? 'text-[var(--error)] shrink-0'
-                : highCtx
-                  ? 'text-[var(--warning)] shrink-0'
-                  : 'text-[var(--muted-foreground)] shrink-0'
-            }
-          />
-          <span className="flex items-center gap-1 shrink-0">
-            <span className="w-10 h-1.5 rounded-full bg-[var(--background)] border border-[var(--card-border)] overflow-hidden">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            ref={usageBtnRef}
+            type="button"
+            onClick={() => setUsageOpen((o) => !o)}
+            title="Inspect Context Window, 5-Hour Limit, Weekly Limit & Token Usage"
+            className="flex items-center gap-1.5 min-w-0 h-6 px-1.5 rounded-md hover:bg-[var(--card)] transition-colors text-[11px] font-mono overflow-hidden"
+          >
+            <Cpu
+              size={11}
+              strokeWidth={1.75}
+              className={
+                isRateLimited
+                  ? 'text-[var(--error)] shrink-0'
+                  : highCtx
+                    ? 'text-[var(--warning)] shrink-0'
+                    : 'text-[var(--accent)] shrink-0'
+              }
+            />
+            <span className="flex items-center gap-1 shrink-0">
+              <span className="w-10 h-1.5 rounded-full bg-[var(--background)] border border-[var(--card-border)] overflow-hidden">
+                <span
+                  style={{ width: `${Math.min(100, modelUsage.contextPct)}%` }}
+                  className={`block h-full transition-all ${
+                    highCtx ? 'bg-[var(--warning)]' : 'bg-[var(--accent)]'
+                  }`}
+                />
+              </span>
               <span
-                style={{ width: `${Math.min(100, modelUsage.contextPct)}%` }}
-                className={`block h-full transition-all ${
-                  highCtx ? 'bg-[var(--warning)]' : 'bg-[var(--success)]'
-                }`}
-              />
+                className={
+                  highCtx
+                    ? 'text-[var(--warning)] tabular-nums'
+                    : 'text-[var(--foreground)] tabular-nums'
+                }
+              >
+                {modelUsage.contextPct}%
+              </span>
             </span>
-            <span className={highCtx ? 'text-[var(--warning)] tabular-nums' : 'text-[var(--foreground)] tabular-nums'}>
-              {modelUsage.contextPct}%
-            </span>
-          </span>
-          {effectiveFiveHour && (
-            <span
-              className={`shrink-0 tabular-nums ${
-                quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).text
-              }`}
-            >
-              · 5h {Math.round(effectiveFiveHour.usedPercent)}%
-            </span>
-          )}
-          {primaryWeeklyForPill && (
-            <span
-              className={`truncate tabular-nums ${
-                quotaToneClass(primaryWeeklyForPill.usedPercent, primaryWeeklyForPill.status).text
-              }`}
-            >
-              · 7d {Math.round(primaryWeeklyForPill.usedPercent)}%
-            </span>
-          )}
-          {!effectiveFiveHour && !primaryWeeklyForPill && (
-            isRateLimited ? (
+            {isRateLimited ? (
               <span className="text-[var(--error)] truncate">· Limited</span>
             ) : totalSessionTok > 0 ? (
               <span className="text-[var(--muted-foreground)] truncate tabular-nums">
-                · {formatTokensShort(totalSessionTok)} tok
+                · {formatTokensShort(totalSessionTok)}
               </span>
             ) : hasLiveSession ? (
               <span className="text-[var(--success)] truncate">· linked</span>
-            ) : null
+            ) : null}
+          </button>
+
+          {availableAgentsList.length > 0 && (
+            <button
+              type="button"
+              disabled={isRunning}
+              title="Spawn a parallel cross-CLI subagent on any connected model"
+              onClick={() => {
+                if (!subagentAgentKey && availableAgentsList[0]) {
+                  setSubagentAgentKey(availableAgentsList[0].key);
+                }
+                setSubagentModalOpen((o) => !o);
+              }}
+              className={`h-6 px-2 rounded-md border text-[11px] flex items-center gap-1 transition-colors disabled:opacity-35 shrink-0 ${
+                subagentModalOpen
+                  ? 'bg-accent/15 border-accent/45 text-[var(--accent)] font-medium'
+                  : 'bg-[var(--background)] border-[var(--card-border)] hover:border-accent/45 text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Bot size={11} strokeWidth={1.75} />
+              <span className="hidden sm:inline">Subagent</span>
+            </button>
           )}
-        </button>
+        </div>
 
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -2139,6 +2224,89 @@ export function ChatPanel() {
           </button>
         </div>
       </div>
+
+      {subagentModalOpen && (
+        <div className="px-3 py-2.5 border-b border-accent/35 bg-card/85 space-y-2 text-xs shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-[var(--foreground)] inline-flex items-center gap-1.5">
+              <Bot size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
+              <span>Launch Cross-CLI Subagent</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSubagentModalOpen(false)}
+              className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              <X size={11} strokeWidth={1.75} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-1.5">
+            <select
+              value={subagentAgentKey || availableAgentsList[0]?.key || ''}
+              onChange={(ev) => setSubagentAgentKey(ev.target.value)}
+              className="h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-[11px] text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
+            >
+              {availableAgentsList.map((a) => (
+                <option key={a.key} value={a.key}>
+                  {a.providerName} · {a.model}
+                </option>
+              ))}
+            </select>
+            <select
+              value={subagentRole}
+              onChange={(ev) =>
+                setSubagentRole(ev.target.value as 'explore' | 'plan' | 'code' | 'review')
+              }
+              className="h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)] capitalize"
+            >
+              <option value="explore">Explore</option>
+              <option value="plan">Plan</option>
+              <option value="code">Code</option>
+              <option value="review">Review</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              autoFocus
+              type="text"
+              value={subagentTask}
+              onChange={(ev) => setSubagentTask(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Enter' && subagentTask.trim()) {
+                  ev.preventDefault();
+                  const chosen =
+                    availableAgentsList.find((a) => a.key === subagentAgentKey) ??
+                    availableAgentsList[0];
+                  if (!chosen) return;
+                  const taskBody = subagentTask.trim();
+                  setSubagentTask('');
+                  setSubagentModalOpen(false);
+                  void launchSubagentDirect(chosen.provider, chosen.model, subagentRole, taskBody);
+                }
+              }}
+              placeholder="Delegate focused task (shared memory stays synced)..."
+              className="flex-1 h-7 px-2.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="button"
+              disabled={!subagentTask.trim() || availableAgentsList.length === 0}
+              onClick={() => {
+                const chosen =
+                  availableAgentsList.find((a) => a.key === subagentAgentKey) ??
+                  availableAgentsList[0];
+                if (!chosen || !subagentTask.trim()) return;
+                const taskBody = subagentTask.trim();
+                setSubagentTask('');
+                setSubagentModalOpen(false);
+                void launchSubagentDirect(chosen.provider, chosen.model, subagentRole, taskBody);
+              }}
+              className="h-7 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium disabled:opacity-35 shrink-0"
+            >
+              Run
+            </button>
+          </div>
+        </div>
+      )}
 
       {shouldSuggestCompact && (
         <div className="px-3 py-2 border-b border-warning/35 bg-warning/12 flex items-center justify-between gap-2 text-xs shrink-0">
@@ -2192,18 +2360,23 @@ export function ChatPanel() {
                   </p>
                 </div>
 
-                <div className="space-y-1.5">
-                  {STARTER_PROMPTS.map((prompt) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {STARTER_PROMPTS.map((item) => (
                     <button
-                      key={prompt}
+                      key={item.title}
                       type="button"
                       onClick={() => {
-                        setInput(prompt);
+                        setInput(item.prompt);
                         composerRef.current?.focus();
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-card/65 border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:bg-[var(--card)] surface-card-shadow text-left text-xs text-[var(--foreground)] transition-all btn-tactile"
+                      className="px-3.5 py-2.5 rounded-xl bg-card/65 border border-[var(--card-border)] hover:border-accent/45 hover:bg-[var(--card)] surface-card-shadow text-left space-y-0.5 transition-all btn-tactile"
                     >
-                      {prompt}
+                      <div className="text-xs font-medium text-[var(--foreground)]">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--muted-foreground)] line-clamp-2 leading-snug">
+                        {item.prompt}
+                      </div>
                     </button>
                   ))}
                 </div>
@@ -2450,6 +2623,39 @@ export function ChatPanel() {
                           )}
                         </div>
                       )}
+
+                      {(() => {
+                        const touched = extractTouchedFilesFromSteps(msg.activitySteps);
+                        if (touched.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <span className="text-[10px] font-mono text-[var(--muted-foreground)] mr-0.5">
+                              Edited:
+                            </span>
+                            {touched.map((filePath) => (
+                              <button
+                                key={filePath}
+                                type="button"
+                                title={`Open ${filePath} in Editor`}
+                                onClick={() => {
+                                  openPanel('editor');
+                                  void openMediaOrFile(filePath, false);
+                                }}
+                                className="px-1.5 py-0.5 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-accent/50 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 transition-colors max-w-[200px]"
+                              >
+                                <FileCode2
+                                  size={10}
+                                  strokeWidth={1.75}
+                                  className="text-[var(--accent)] shrink-0"
+                                />
+                                <span className="truncate">
+                                  {filePath.split('/').pop() ?? filePath}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] text-muted-foreground/75 truncate">
@@ -2846,6 +3052,110 @@ export function ChatPanel() {
             </div>
           )}
 
+          {gitStatus && gitStatus.changes.length > 0 && (
+            <div className="rounded-xl bg-[var(--background)] border border-[var(--border)] overflow-hidden">
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setChangesExpanded((e) => !e)}
+                  className="flex items-center gap-1.5 text-[var(--foreground)] font-medium min-w-0"
+                >
+                  {changesExpanded ? (
+                    <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
+                  ) : (
+                    <ChevronRight size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
+                  )}
+                  <FilePenLine size={11} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
+                  <span className="truncate">
+                    {gitStatus.changes.length} modified{' '}
+                    {gitStatus.changes.length === 1 ? 'file' : 'files'}
+                  </span>
+                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = gitStatus.changes
+                        .slice(0, 18)
+                        .map((c) => `- [${c.code}] \`${c.path}\``)
+                        .join('\n');
+                      setInput(
+                        `Review my current git changes for bugs, edge cases, and regressions:\n${summary}\n`
+                      );
+                      composerRef.current?.focus();
+                    }}
+                    className="text-[10px] font-mono text-[var(--accent)] hover:underline"
+                  >
+                    AI Review
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openPanel('files');
+                      window.setTimeout(
+                        () => window.dispatchEvent(new CustomEvent('axonweft-focus-git-changes')),
+                        30
+                      );
+                    }}
+                    className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    Review Diffs
+                  </button>
+                </div>
+              </div>
+              {changesExpanded && (
+                <div className="px-2.5 pb-2 pt-1 border-t border-[var(--border)] flex flex-wrap gap-1 max-h-24 overflow-y-auto hairline-scroll">
+                  {gitStatus.changes.slice(0, 20).map((c) => (
+                    <button
+                      key={c.path}
+                      type="button"
+                      title={`Open ${c.path} in Editor`}
+                      onClick={() => {
+                        openPanel('editor');
+                        void openMediaOrFile(c.path, false);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-accent/45 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 max-w-[200px]"
+                    >
+                      <span className="text-[var(--warning)]">{c.code}</span>
+                      <span className="truncate">{c.path.split('/').pop() ?? c.path}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {queuedPrompt && (
+            <div className="px-2.5 py-1.5 rounded-xl bg-accent/10 border border-accent/35 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Clock size={11} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+                <span className="font-medium text-[var(--accent)] shrink-0">Queued:</span>
+                <span className="text-[var(--foreground)] truncate">{queuedPrompt}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInput((prev) => (prev ? `${queuedPrompt}\n${prev}` : queuedPrompt));
+                    setQueuedPrompt(null);
+                    composerRef.current?.focus();
+                  }}
+                  className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  title="Discard queued follow-up"
+                  onClick={() => setQueuedPrompt(null)}
+                  className="text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                >
+                  <X size={11} strokeWidth={1.75} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <form
             onSubmit={handleSubmit}
             className="rounded-2xl bg-[var(--card)] border border-[var(--card-border)] focus-within:border-accent/65 surface-elevated transition-colors overflow-hidden"
@@ -3126,14 +3436,25 @@ export function ChatPanel() {
                   )}
                 </button>
                 {isRunning ? (
-                  <button
-                    type="button"
-                    title="Stop Active Turn"
-                    onClick={() => void stopRun()}
-                    className="h-7 w-7 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 btn-tactile"
-                  >
-                    <Square size={11} strokeWidth={2} />
-                  </button>
+                  <>
+                    {input.trim().length > 0 && (
+                      <button
+                        type="submit"
+                        title="Queue follow-up prompt (Enter)"
+                        className="h-7 px-2 rounded-lg bg-accent/15 border border-accent/45 text-[11px] font-medium text-[var(--accent)] hover:bg-accent/25 flex items-center gap-1 shrink-0 btn-tactile"
+                      >
+                        <span>Queue</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="Stop Active Turn"
+                      onClick={() => void stopRun()}
+                      className="h-7 w-7 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 btn-tactile"
+                    >
+                      <Square size={11} strokeWidth={2} />
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="submit"

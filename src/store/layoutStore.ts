@@ -1,30 +1,41 @@
 import { create } from 'zustand';
 import type { PanelId, ZoneId, ZoneMode } from '../types/domain';
 
-export const PANEL_ORDER: PanelId[] = [
-  'canvas',
+export const CORE_PANEL_ORDER: PanelId[] = [
   'chat',
   'files',
   'editor',
-  'memory',
-  'inspector',
-  'spec',
-  'runs',
   'terminal',
   'browser',
+  'canvas',
+  'memory',
+  'runs',
+];
+
+export const PANEL_ORDER: PanelId[] = [
+  'chat',
+  'files',
+  'editor',
+  'terminal',
+  'browser',
+  'canvas',
+  'memory',
+  'runs',
+  'inspector',
+  'spec',
 ];
 
 export const PANEL_LABELS: Record<PanelId, string> = {
-  canvas: 'Canvas',
   chat: 'Chats',
-  files: 'Files',
+  files: 'Files & Git',
   editor: 'Editor',
-  memory: 'Memory',
-  inspector: 'Inspector',
-  spec: 'Spec',
-  runs: 'Runs & Tasks',
   terminal: 'Terminal',
   browser: 'Browser',
+  canvas: 'Workflows',
+  memory: 'Memory',
+  runs: 'Runs & Tasks',
+  inspector: 'Inspector',
+  spec: 'Spec',
 };
 
 export interface PanelPlacement {
@@ -32,7 +43,7 @@ export interface PanelPlacement {
   zone: ZoneId;
 }
 
-export const CURRENT_LAYOUT_VERSION = 2;
+export const CURRENT_LAYOUT_VERSION = 3;
 
 export interface DockLayoutSnapshot {
   layoutVersion?: number;
@@ -46,116 +57,127 @@ export interface DockLayoutSnapshot {
 
 export type PresetKey =
   | 'default'
-  | 'splitStudio'
-  | 'architect'
   | 'build'
+  | 'architect'
+  | 'splitStudio'
   | 'focus'
   | 'custom';
 
+export type CanvasDrawerTab = 'inspector' | 'spec' | null;
+
 function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
-  if (key === 'splitStudio') {
+  if (key === 'build') {
     return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: {
-        canvas: { open: true, zone: 'center' },
-        chat: { open: true, zone: 'left' },
-        files: { open: false, zone: 'right' },
-        editor: { open: false, zone: 'center' },
-        memory: { open: false, zone: 'center' },
+        chat: { open: true, zone: 'right' },
+        files: { open: true, zone: 'left' },
+        editor: { open: true, zone: 'center' },
+        terminal: { open: true, zone: 'bottom' },
+        runs: { open: true, zone: 'bottom' },
+        browser: { open: false, zone: 'center' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
         inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
-        runs: { open: false, zone: 'bottom' },
-        terminal: { open: false, zone: 'bottom' },
-        browser: { open: false, zone: 'center' },
       },
-      activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
-      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-      leftWidth: 480,
-      rightWidth: 380,
-      bottomHeight: 220,
+      activeTab: { left: 'files', center: 'editor', right: 'chat', bottom: 'terminal' },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'split' },
+      leftWidth: 268,
+      rightWidth: 460,
+      bottomHeight: 240,
     };
   }
   if (key === 'architect') {
     return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: {
-        canvas: { open: true, zone: 'center' },
-        chat: { open: true, zone: 'right' },
-        files: { open: true, zone: 'left' },
+        chat: { open: true, zone: 'left' },
+        files: { open: false, zone: 'left' },
         editor: { open: false, zone: 'center' },
-        memory: { open: true, zone: 'left' },
-        inspector: { open: true, zone: 'left' },
-        spec: { open: true, zone: 'right' },
-        runs: { open: false, zone: 'bottom' },
         terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'center' },
+        canvas: { open: true, zone: 'center' },
+        memory: { open: true, zone: 'right' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
       },
-      activeTab: { left: 'inspector', center: 'canvas', right: 'spec', bottom: null },
-      zoneMode: { left: 'tabs', center: 'tabs', right: 'split', bottom: 'tabs' },
-      leftWidth: 280,
-      rightWidth: 420,
+      activeTab: { left: 'chat', center: 'canvas', right: 'memory', bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 430,
+      rightWidth: 340,
       bottomHeight: 220,
     };
   }
-  if (key === 'build') {
+  if (key === 'splitStudio') {
     return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: {
-        canvas: { open: true, zone: 'center' },
         chat: { open: true, zone: 'left' },
-        files: { open: true, zone: 'right' },
+        files: { open: false, zone: 'left' },
         editor: { open: true, zone: 'center' },
-        memory: { open: false, zone: 'center' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: true, zone: 'right' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
         inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
-        runs: { open: true, zone: 'bottom' },
-        terminal: { open: true, zone: 'bottom' },
-        browser: { open: false, zone: 'center' },
       },
-      activeTab: { left: 'chat', center: 'editor', right: 'files', bottom: 'terminal' },
-      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'split' },
-      leftWidth: 440,
-      rightWidth: 272,
-      bottomHeight: 240,
+      activeTab: { left: 'chat', center: 'editor', right: 'browser', bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 420,
+      rightWidth: 520,
+      bottomHeight: 220,
     };
   }
   if (key === 'focus') {
     return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: {
-        canvas: { open: false, zone: 'center' },
-        chat: { open: true, zone: 'left' },
-        files: { open: false, zone: 'right' },
+        chat: { open: true, zone: 'center' },
+        files: { open: false, zone: 'left' },
         editor: { open: false, zone: 'center' },
-        memory: { open: false, zone: 'center' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
         inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
-        runs: { open: false, zone: 'bottom' },
-        terminal: { open: false, zone: 'bottom' },
-        browser: { open: false, zone: 'center' },
       },
-      activeTab: { left: 'chat', center: null, right: null, bottom: null },
+      activeTab: { left: null, center: 'chat', right: null, bottom: null },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-      leftWidth: 480,
-      rightWidth: 380,
+      leftWidth: 268,
+      rightWidth: 460,
       bottomHeight: 220,
     };
   }
+  /*
+      Default Coding Studio layout: Files & Git on the left, live code Editor
+      in the center, and the multi-CLI AI Chat agent on the right, with
+      Terminal & Runs docked to the bottom drawer on demand (Ctrl+`).
+  */
   return {
     layoutVersion: CURRENT_LAYOUT_VERSION,
     panels: {
-      canvas: { open: true, zone: 'center' },
-      chat: { open: true, zone: 'left' },
-      files: { open: false, zone: 'left' },
-      editor: { open: false, zone: 'center' },
-      memory: { open: false, zone: 'center' },
+      chat: { open: true, zone: 'right' },
+      files: { open: true, zone: 'left' },
+      editor: { open: true, zone: 'center' },
+      terminal: { open: false, zone: 'bottom' },
+      runs: { open: false, zone: 'bottom' },
+      browser: { open: false, zone: 'center' },
+      canvas: { open: false, zone: 'center' },
+      memory: { open: false, zone: 'right' },
       inspector: { open: false, zone: 'right' },
       spec: { open: false, zone: 'right' },
-      runs: { open: false, zone: 'bottom' },
-      terminal: { open: false, zone: 'bottom' },
-      browser: { open: false, zone: 'center' },
     },
-    activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
+    activeTab: { left: 'files', center: 'editor', right: 'chat', bottom: null },
     zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-    leftWidth: 440,
-    rightWidth: 360,
-    bottomHeight: 220,
+    leftWidth: 264,
+    rightWidth: 460,
+    bottomHeight: 230,
   };
 }
 
@@ -165,6 +187,7 @@ interface LayoutState extends DockLayoutSnapshot {
   draggingPanel: PanelId | null;
   resizingSash: boolean;
   maximizedPanel: PanelId | null;
+  canvasDrawerTab: CanvasDrawerTab;
   togglePanel: (id: PanelId) => void;
   openPanel: (id: PanelId) => void;
   closePanel: (id: PanelId) => void;
@@ -178,6 +201,7 @@ interface LayoutState extends DockLayoutSnapshot {
   setResizingSash: (active: boolean) => void;
   toggleMaximizePanel: (id: PanelId) => void;
   setMaximizedPanel: (id: PanelId | null) => void;
+  setCanvasDrawerTab: (tab: CanvasDrawerTab) => void;
   applyPreset: (key: PresetKey) => void;
   saveCustomPreset: () => void;
   hydrateFromJson: (raw: unknown) => void;
@@ -189,7 +213,7 @@ function nextActiveForZone(
   zone: ZoneId,
   preferred: PanelId | null
 ): PanelId | null {
-  const inZone = PANEL_ORDER.filter((id) => panels[id].open && panels[id].zone === zone);
+  const inZone = CORE_PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === zone);
   if (inZone.length === 0) return null;
   if (preferred && inZone.includes(preferred)) return preferred;
   return inZone[0];
@@ -212,8 +236,35 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   draggingPanel: null,
   resizingSash: false,
   maximizedPanel: null,
+  canvasDrawerTab: null,
 
   togglePanel: (id) => {
+    /*
+        Inspector and Spec live inside the Workflows Canvas side drawer so the
+        main Activity Rail stays focused on primary engineering views.
+    */
+    if (id === 'inspector' || id === 'spec') {
+      const state = get();
+      const targetTab: CanvasDrawerTab = id;
+      const canvasOpen = state.panels.canvas.open;
+      if (canvasOpen && state.canvasDrawerTab === targetTab) {
+        set({ canvasDrawerTab: null });
+        return;
+      }
+      const panels = {
+        ...state.panels,
+        canvas: { ...state.panels.canvas, open: true },
+        inspector: { ...state.panels.inspector, open: false },
+        spec: { ...state.panels.spec, open: false },
+      };
+      set({
+        panels,
+        activeTab: { ...state.activeTab, [state.panels.canvas.zone]: 'canvas' },
+        canvasDrawerTab: targetTab,
+      });
+      return;
+    }
+
     const state = get();
     const current = state.panels[id];
     const nextOpen = !current.open;
@@ -232,13 +283,32 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   },
 
   openPanel: (id) => {
+    if (id === 'inspector' || id === 'spec') {
+      const state = get();
+      const panels = {
+        ...state.panels,
+        canvas: { ...state.panels.canvas, open: true },
+        inspector: { ...state.panels.inspector, open: false },
+        spec: { ...state.panels.spec, open: false },
+      };
+      set({
+        panels,
+        activeTab: { ...state.activeTab, [state.panels.canvas.zone]: 'canvas' },
+        canvasDrawerTab: id,
+        maximizedPanel:
+          state.maximizedPanel && state.maximizedPanel !== 'canvas' ? null : state.maximizedPanel,
+      });
+      return;
+    }
+
     const state = get();
     const current = state.panels[id];
     const panels = { ...state.panels, [id]: { ...current, open: true } };
     set({
       panels,
       activeTab: { ...state.activeTab, [current.zone]: id },
-      maximizedPanel: state.maximizedPanel && state.maximizedPanel !== id ? null : state.maximizedPanel,
+      maximizedPanel:
+        state.maximizedPanel && state.maximizedPanel !== id ? null : state.maximizedPanel,
     });
   },
 
@@ -312,6 +382,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   },
 
   setMaximizedPanel: (maximizedPanel) => set({ maximizedPanel }),
+  setCanvasDrawerTab: (canvasDrawerTab) => set({ canvasDrawerTab }),
 
   applyPreset: (key) => {
     const state = get();
@@ -341,21 +412,42 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       });
       return;
     }
-    const mergedPanels = { ...defaults.panels, ...candidate.panels };
+    const mergedPanels = {
+      ...defaults.panels,
+      ...candidate.panels,
+      inspector: { open: false, zone: 'right' as ZoneId },
+      spec: { open: false, zone: 'right' as ZoneId },
+    };
     const safeActiveTab: Record<ZoneId, PanelId | null> = {
-      left: nextActiveForZone(mergedPanels, 'left', candidate.activeTab.left ?? defaults.activeTab.left),
-      center: nextActiveForZone(mergedPanels, 'center', candidate.activeTab.center ?? defaults.activeTab.center),
-      right: nextActiveForZone(mergedPanels, 'right', candidate.activeTab.right ?? defaults.activeTab.right),
-      bottom: nextActiveForZone(mergedPanels, 'bottom', candidate.activeTab.bottom ?? defaults.activeTab.bottom),
+      left: nextActiveForZone(
+        mergedPanels,
+        'left',
+        candidate.activeTab.left ?? defaults.activeTab.left
+      ),
+      center: nextActiveForZone(
+        mergedPanels,
+        'center',
+        candidate.activeTab.center ?? defaults.activeTab.center
+      ),
+      right: nextActiveForZone(
+        mergedPanels,
+        'right',
+        candidate.activeTab.right ?? defaults.activeTab.right
+      ),
+      bottom: nextActiveForZone(
+        mergedPanels,
+        'bottom',
+        candidate.activeTab.bottom ?? defaults.activeTab.bottom
+      ),
     };
     set({
       layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: mergedPanels,
       activeTab: safeActiveTab,
       zoneMode: { ...defaults.zoneMode, ...candidate.zoneMode },
-      leftWidth: typeof candidate.leftWidth === 'number' ? candidate.leftWidth : 440,
-      rightWidth: typeof candidate.rightWidth === 'number' ? candidate.rightWidth : 360,
-      bottomHeight: typeof candidate.bottomHeight === 'number' ? candidate.bottomHeight : 220,
+      leftWidth: typeof candidate.leftWidth === 'number' ? candidate.leftWidth : 264,
+      rightWidth: typeof candidate.rightWidth === 'number' ? candidate.rightWidth : 460,
+      bottomHeight: typeof candidate.bottomHeight === 'number' ? candidate.bottomHeight : 230,
       maximizedPanel: null,
     });
   },

@@ -895,17 +895,23 @@ fn dismiss_flow_continuation(app: AppHandle, folder_path: String) -> AxonResult<
 }
 
 #[tauri::command]
-fn voice_start_dictation(
+async fn voice_start_dictation(
     app: AppHandle,
     state: State<'_, AppState>,
     language: Option<String>,
 ) -> AxonResult<()> {
-    state.voice.start(app, language)
+    let result = state.voice.start(app, language);
+    if let Err(ref err) = result {
+        state
+            .diagnostics
+            .log("error", "voice", &format!("Voice dictation start error: {err}"));
+    }
+    result
 }
 
 #[tauri::command]
-fn voice_stop_dictation(app: AppHandle, state: State<'_, AppState>) -> bool {
-    state.voice.stop(Some(&app))
+async fn voice_stop_dictation(app: AppHandle, state: State<'_, AppState>) -> Result<bool, ()> {
+    Ok(state.voice.stop(Some(&app)))
 }
 
 #[tauri::command]
@@ -1023,6 +1029,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(|app| {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.maximize();
+            }
             let state = app.state::<AppState>();
             if let Some(handle) = start_harness_bridge(
                 Some(app.handle().clone()),

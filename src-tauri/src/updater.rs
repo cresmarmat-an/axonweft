@@ -819,7 +819,7 @@ pub fn install_staged_update(
                 AxonError::ProcessFailed(format!("Failed to launch update installer: {err}"))
             })?;
 
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
             app.exit(0);
         });

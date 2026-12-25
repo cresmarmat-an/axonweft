@@ -126,6 +126,7 @@ export interface ProjectConfig {
 }
 
 export type ThemeId =
+  | 'axon'
   | 'obsidian'
   | 'graphite'
   | 'midnight'
@@ -135,6 +136,7 @@ export type ThemeId =
 
 export type AccentId =
   | 'default'
+  | 'cyan'
   | 'indigo'
   | 'sky'
   | 'emerald'
@@ -158,6 +160,7 @@ export interface AppearanceConfig {
   borderRadius: RadiusPreset;
   uiDensity: DensityPreset;
   terminalCursorBlink: boolean;
+  themeVersion?: number;
 }
 
 export interface GlobalConfig {

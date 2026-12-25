@@ -510,12 +510,14 @@ pub struct AppearanceConfig {
     pub border_radius: String,
     pub ui_density: String,
     pub terminal_cursor_blink: bool,
+    #[serde(default)]
+    pub theme_version: u8,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            theme: "obsidian".to_string(),
+            theme: "axon".to_string(),
             accent_color: "default".to_string(),
             ui_font: "inter".to_string(),
             mono_font: "jetbrains".to_string(),
@@ -525,6 +527,7 @@ impl Default for AppearanceConfig {
             border_radius: "default".to_string(),
             ui_density: "default".to_string(),
             terminal_cursor_blink: true,
+            theme_version: 2,
         }
     }
 }

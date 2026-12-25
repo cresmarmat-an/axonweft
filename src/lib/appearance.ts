@@ -18,9 +18,10 @@ export const EDITOR_FONT_MIN = 11;
 export const EDITOR_FONT_MAX = 18;
 
 const STORAGE_KEY = 'axonweft:appearance';
+export const CURRENT_THEME_VERSION = 2;
 
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
-  theme: 'obsidian',
+  theme: 'axon',
   accentColor: 'default',
   uiFont: 'inter',
   monoFont: 'jetbrains',
@@ -30,6 +31,7 @@ export const DEFAULT_APPEARANCE: AppearanceConfig = {
   borderRadius: 'default',
   uiDensity: 'default',
   terminalCursorBlink: true,
+  themeVersion: CURRENT_THEME_VERSION,
 };
 
 export interface ThemePreset {
@@ -50,9 +52,57 @@ export interface ThemePreset {
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
+    id: 'axon',
+    name: 'Axonweft',
+    description: 'Logo sapphire & cyan',
+    isLight: false,
+    vars: {
+      '--background': '#080d1a',
+      '--surface-well': '#040711',
+      '--content': '#0a1122',
+      '--sidebar': '#0e162b',
+      '--card': '#14203b',
+      '--border': '#1b2b4e',
+      '--card-border': '#273c6b',
+      '--surface-highlight': 'rgba(72, 206, 255, 0.08)',
+      '--bevel-top': 'rgba(96, 212, 255, 0.11)',
+      '--bevel-bottom': 'rgba(2, 6, 18, 0.56)',
+      '--surface-sheen': 'rgba(56, 198, 244, 0.045)',
+      '--foreground': '#edf5ff',
+      '--muted-foreground': '#859ec4',
+      '--primary': '#2ec4f6',
+      '--primary-foreground': '#041423',
+      '--accent': '#38d4ff',
+      '--accent-foreground': '#041423',
+      '--success': '#2fd694',
+      '--warning': '#f0b342',
+      '--error': '#f06470',
+      '--link': '#67d8ff',
+      '--backdrop': 'rgba(3, 7, 18, 0.72)',
+      '--shadow-panel': 'inset 0 1px 0 0 rgba(96, 212, 255, 0.1), inset 0 -1px 0 0 rgba(2, 6, 18, 0.56), 0 18px 42px -14px rgba(1, 5, 18, 0.9), 0 6px 16px -4px rgba(2, 8, 26, 0.62), 0 1px 3px rgba(0, 4, 16, 0.5)',
+      '--shadow-card': 'inset 0 1px 0 0 rgba(96, 212, 255, 0.09), inset 0 -1px 0 0 rgba(2, 6, 18, 0.48), 0 8px 24px -6px rgba(1, 6, 20, 0.7), 0 2px 5px rgba(1, 5, 18, 0.46)',
+      '--shadow-elevated': 'inset 0 1px 0 0 rgba(108, 218, 255, 0.12), inset 0 -1px 0 0 rgba(2, 6, 18, 0.54), 0 20px 46px -12px rgba(1, 5, 18, 0.88), 0 6px 14px -3px rgba(2, 8, 24, 0.56)',
+      '--shadow-popover': 'inset 0 1px 0 0 rgba(108, 218, 255, 0.12), inset 0 -1px 0 0 rgba(2, 6, 18, 0.56), 0 24px 54px -10px rgba(1, 4, 16, 0.92), 0 6px 18px rgba(2, 8, 24, 0.6)',
+      '--shadow-inset': 'inset 0 2px 6px rgba(2, 6, 18, 0.58), inset 0 0 0 1px rgba(4, 10, 26, 0.34), 0 1px 0 0 rgba(88, 208, 255, 0.06)',
+      '--shadow-button': 'inset 0 1px 0 0 rgba(108, 218, 255, 0.11), inset 0 -1px 0 0 rgba(2, 6, 18, 0.38), 0 2px 6px rgba(1, 6, 20, 0.44)',
+      '--syntax-keyword': '#58b8ff',
+      '--syntax-string': '#6ee7b7',
+      '--syntax-number': '#f4c56a',
+      '--syntax-type': '#7ce8ff',
+    },
+    canvasDot: '#1f325c',
+    minimapMask: 'rgba(8, 13, 26, 0.76)',
+    terminalTheme: {
+      background: '#080d1a',
+      foreground: '#edf5ff',
+      cursor: '#38d4ff',
+      selectionBackground: 'rgba(46, 196, 246, 0.24)',
+    },
+  },
+  {
     id: 'obsidian',
     name: 'Obsidian',
-    description: 'Matte neutral-black coding studio',
+    description: 'Matte neutral dark',
     isLight: false,
     vars: {
       '--background': '#0c0d10',
@@ -98,7 +148,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'graphite',
     name: 'Graphite',
-    description: 'Crisp zinc architectural dark',
+    description: 'Crisp zinc dark',
     isLight: false,
     vars: {
       '--background': '#111113',
@@ -144,7 +194,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'midnight',
     name: 'Midnight',
-    description: 'Deep slate-blue night workspace',
+    description: 'Deep slate night',
     isLight: false,
     vars: {
       '--background': '#0b1017',
@@ -190,7 +240,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'espresso',
     name: 'Warm Carbon',
-    description: 'Soft warm charcoal dark',
+    description: 'Soft warm charcoal',
     isLight: false,
     vars: {
       '--background': '#131110',
@@ -236,7 +286,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'daylight',
     name: 'Daylight',
-    description: 'Clean crisp studio light',
+    description: 'Crisp studio light',
     isLight: true,
     vars: {
       '--background': '#f5f6f8',
@@ -282,7 +332,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'paper',
     name: 'Warm Paper',
-    description: 'Editorial low-glare light',
+    description: 'Low-glare light',
     isLight: true,
     vars: {
       '--background': '#f4f1ea',
@@ -340,11 +390,20 @@ export interface AccentPreset {
 export const ACCENT_PRESETS: AccentPreset[] = [
   {
     id: 'default',
-    label: 'Ink',
-    swatch: '#9ca3af',
+    label: 'Theme',
+    swatch: '#2ec4f6',
     dark: '#eef0f4',
     light: '#14171f',
     darkForeground: '#0d0e11',
+    lightForeground: '#ffffff',
+  },
+  {
+    id: 'cyan',
+    label: 'Axon Cyan',
+    swatch: '#2ec4f6',
+    dark: '#2ec4f6',
+    light: '#0284c7',
+    darkForeground: '#041423',
     lightForeground: '#ffffff',
   },
   {
@@ -497,9 +556,25 @@ export function normalizeAppearance(raw?: Partial<AppearanceConfig> | null): App
   const radiusValid = RADIUS_PRESETS.some((r) => r.id === raw?.borderRadius);
   const densityValid = DENSITY_PRESETS.some((d) => d.id === raw?.uiDensity);
 
+  const rawVersion = typeof raw?.themeVersion === 'number' ? raw.themeVersion : 0;
+  let resolvedTheme: ThemeId = themeValid
+    ? (raw!.theme as ThemeId)
+    : DEFAULT_APPEARANCE.theme;
+  const resolvedAccent: AccentId = accentValid
+    ? (raw!.accentColor as AccentId)
+    : DEFAULT_APPEARANCE.accentColor;
+
+  /*
+      Upgrade untouched legacy Obsidian defaults (themeVersion < 2) to the
+      signature logo-matched Axonweft theme while preserving explicit custom choices.
+  */
+  if (raw && rawVersion < CURRENT_THEME_VERSION && resolvedTheme === 'obsidian' && resolvedAccent === 'default') {
+    resolvedTheme = 'axon';
+  }
+
   return {
-    theme: themeValid ? (raw!.theme as ThemeId) : DEFAULT_APPEARANCE.theme,
-    accentColor: accentValid ? (raw!.accentColor as AccentId) : DEFAULT_APPEARANCE.accentColor,
+    theme: resolvedTheme,
+    accentColor: resolvedAccent,
     uiFont: uiFontValid ? (raw!.uiFont as UiFontId) : DEFAULT_APPEARANCE.uiFont,
     monoFont: monoFontValid ? (raw!.monoFont as MonoFontId) : DEFAULT_APPEARANCE.monoFont,
     uiFontSize: clampInt(raw?.uiFontSize, UI_FONT_MIN, UI_FONT_MAX, DEFAULT_APPEARANCE.uiFontSize),
@@ -518,6 +593,7 @@ export function normalizeAppearance(raw?: Partial<AppearanceConfig> | null): App
       typeof raw?.terminalCursorBlink === 'boolean'
         ? raw.terminalCursorBlink
         : DEFAULT_APPEARANCE.terminalCursorBlink,
+    themeVersion: CURRENT_THEME_VERSION,
   };
 }
 
@@ -550,14 +626,18 @@ export function applyAppearanceToDom(raw?: Partial<AppearanceConfig> | null): Ap
       root.style.setProperty(k, v);
     }
 
-    const accentBg = theme.isLight ? accent.light : accent.dark;
-    const accentFg = theme.isLight ? accent.lightForeground : accent.darkForeground;
-    root.style.setProperty('--accent', accentBg);
-    root.style.setProperty('--accent-foreground', accentFg);
-
     if (cfg.accentColor !== 'default') {
+      const accentBg = theme.isLight ? accent.light : accent.dark;
+      const accentFg = theme.isLight ? accent.lightForeground : accent.darkForeground;
+      root.style.setProperty('--accent', accentBg);
+      root.style.setProperty('--accent-foreground', accentFg);
       root.style.setProperty('--primary', accentBg);
       root.style.setProperty('--primary-foreground', accentFg);
+    } else if (!theme.vars['--accent']) {
+      const fallbackBg = theme.isLight ? accent.light : accent.dark;
+      const fallbackFg = theme.isLight ? accent.lightForeground : accent.darkForeground;
+      root.style.setProperty('--accent', fallbackBg);
+      root.style.setProperty('--accent-foreground', fallbackFg);
     }
 
     root.style.setProperty('--font-sans', resolveUiFontStack(cfg.uiFont));
