@@ -18,14 +18,18 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use crate::error::{AxonError, AxonResult};
 use crate::process::{
-    configure_std_command, resolve_executable, run_probe_resolved, JobProcessHandle,
-    ResolvedCommand,
+    configure_std_command, resolve_executable, run_probe_resolved, run_probe_resolved_with_env,
+    JobProcessHandle, ProbeOutput, ResolvedCommand,
 };
-use crate::security::SecretVault;
+use crate::security::{app_config_dir, SecretVault};
+use crate::storage::atomic_write_bytes;
 use crate::types::{
-    AgentEvent, ApprovalMode, ChatAttachment, CustomCliConfig, DirectApiVendor, GlobalConfig,
-    McpServerConfig, ProjectConfig, ProviderDetection, ReasoningEffort,
+    AgentEvent, ApiProviderTestResult, ApprovalMode, ChatAttachment, CustomApiProviderConfig,
+    CustomCliConfig, CustomCliTestResult, DirectApiVendor, GlobalConfig, McpServerConfig,
+    ProjectConfig, ProviderDetection, ReasoningEffort,
 };
+
+const PROVIDER_MODELS_CACHE_FILE: &str = "provider_models_cache.json";
 
 #[derive(Debug, Clone)]
 pub struct BackendRequest {
@@ -43,6 +47,7 @@ pub struct BackendRequest {
     pub antigravity_transport: String,
     pub custom_binary_override: Option<String>,
     pub custom_cli: Option<CustomCliConfig>,
+    pub custom_api_provider: Option<CustomApiProviderConfig>,
     pub direct_api_vendor: DirectApiVendor,
     pub direct_api_base_url: Option<String>,
     pub local_ai_backend: String,
@@ -87,10 +92,72 @@ impl ApprovalBroker {
     }
 }
 
+fn load_provider_models_cache() -> HashMap<String, Vec<String>> {
+    let Ok(dir) = app_config_dir() else {
+        return HashMap::new();
+    };
+    let path = dir.join(PROVIDER_MODELS_CACHE_FILE);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, Vec<String>>>(&raw).unwrap_or_default()
+}
+
+fn load_cached_provider_models(provider_id: &str) -> Vec<String> {
+    load_provider_models_cache()
+        .remove(provider_id)
+        .unwrap_or_default()
+}
+
+fn save_cached_provider_models(provider_id: &str, models: &[String]) {
+    if models.is_empty() {
+        return;
+    }
+    let Ok(dir) = app_config_dir() else {
+        return;
+    };
+    let path = dir.join(PROVIDER_MODELS_CACHE_FILE);
+    let mut map = load_provider_models_cache();
+    map.insert(provider_id.to_string(), models.to_vec());
+    if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+        let _ = atomic_write_bytes(&path, &bytes);
+    }
+}
+
 /*
-    Probe all configured local CLIs and the Direct API concurrently so live
-    model discovery completes in a single parallel round-trip while preserving
-    a deterministic display ordering.
+    Run a CLI probe with automatic single retry when the first attempt hits a
+    cold-start timeout on Windows, avoiding flaky empty model lists.
+*/
+fn run_probe_with_retry(
+    resolved: &ResolvedCommand,
+    args: &[&str],
+    timeout_secs: u64,
+    removed_env: &[&str],
+    extra_env: &[(&str, &str)],
+) -> AxonResult<ProbeOutput> {
+    match run_probe_resolved_with_env(resolved, args, None, timeout_secs, removed_env, extra_env) {
+        Ok(out) => Ok(out),
+        Err(first_err) => {
+            if first_err.to_string().contains("timed out") {
+                run_probe_resolved_with_env(
+                    resolved,
+                    args,
+                    None,
+                    timeout_secs.saturating_add(6),
+                    removed_env,
+                    extra_env,
+                )
+            } else {
+                Err(first_err)
+            }
+        }
+    }
+}
+
+/*
+    Probe all configured local CLIs, Local AI runtimes, custom API providers,
+    and Direct API concurrently so live model discovery completes in one
+    parallel round-trip with deterministic display ordering.
 */
 pub async fn detect_all_providers_async(
     global: GlobalConfig,
@@ -104,24 +171,27 @@ pub async fn detect_all_providers_async(
     let g_local = global.clone();
     let g_direct = global.clone();
     let custom_clis = global.custom_clis.clone();
+    let custom_apis = global.custom_api_providers.clone();
 
     let claude_fut = detect_claude_async(g_claude, strip);
     let agy_fut = tokio::task::spawn_blocking(move || detect_antigravity(&g_agy));
     let codex_fut = tokio::task::spawn_blocking(move || detect_codex(&g_codex, strip));
     let local_fut = local_ai::detect_local_ai_provider(&g_local);
-    let custom_futs = join_all(
+    let custom_api_futs = join_all(custom_apis.into_iter().map(detect_custom_api_provider));
+    let custom_cli_futs = join_all(
         custom_clis
             .into_iter()
             .map(|custom| tokio::task::spawn_blocking(move || detect_custom_cli(&custom))),
     );
     let direct_fut = detect_direct_api(&g_direct);
 
-    let (claude_res, agy_res, codex_res, local_res, custom_results, direct_res) = tokio::join!(
+    let (claude_res, agy_res, codex_res, local_res, custom_api_results, custom_cli_results, direct_res) = tokio::join!(
         claude_fut,
         agy_fut,
         codex_fut,
         local_fut,
-        custom_futs,
+        custom_api_futs,
+        custom_cli_futs,
         direct_fut
     );
 
@@ -134,13 +204,60 @@ pub async fn detect_all_providers_async(
         results.push(codex);
     }
     results.push(local_res);
-    for item in custom_results {
+    for api_prov in custom_api_results {
+        results.push(api_prov);
+    }
+    for item in custom_cli_results {
         if let Ok(custom) = item {
             results.push(custom);
         }
     }
     results.push(direct_res);
     results
+}
+
+/*
+    Refresh a single provider by ID so retrying or testing one CLI or API does
+    not force every other provider to re-run probes.
+*/
+pub async fn detect_single_provider_async(
+    provider_id: String,
+    global: GlobalConfig,
+    project: Option<ProjectConfig>,
+) -> Option<ProviderDetection> {
+    let strip = project.as_ref().map(|p| p.strip_api_keys).unwrap_or(true);
+    match provider_id.as_str() {
+        "claude" => Some(detect_claude_async(global, strip).await),
+        "antigravity" => tokio::task::spawn_blocking(move || detect_antigravity(&global))
+            .await
+            .ok(),
+        "codex" => tokio::task::spawn_blocking(move || detect_codex(&global, strip))
+            .await
+            .ok(),
+        "local_ai" => Some(local_ai::detect_local_ai_provider(&global).await),
+        "direct_api" => Some(detect_direct_api(&global).await),
+        _ => {
+            if let Some(api) = global
+                .custom_api_providers
+                .iter()
+                .find(|p| p.id == provider_id)
+                .cloned()
+            {
+                return Some(detect_custom_api_provider(api).await);
+            }
+            if let Some(cli) = global
+                .custom_clis
+                .iter()
+                .find(|c| c.id == provider_id)
+                .cloned()
+            {
+                return tokio::task::spawn_blocking(move || detect_custom_cli(&cli))
+                    .await
+                    .ok();
+            }
+            None
+        }
+    }
 }
 
 fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
@@ -400,7 +517,7 @@ async fn fetch_claude_oauth_models(config_dir: &Path) -> Vec<String> {
     };
 
     let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
         .build()
     else {
         return Vec::new();
@@ -577,7 +694,7 @@ fn probe_codex_app_server_models(resolved: &ResolvedCommand, removed_env: &[&str
         let _ = tx.send(Vec::new());
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(18);
     let discovered = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -632,15 +749,41 @@ async fn detect_claude_async(global: GlobalConfig, strip_api_key: bool) -> Provi
             }
             probe.detection.models = dedup_preserve_order(oauth_models);
             if !probe.detection.models.is_empty() {
+                save_cached_provider_models("claude", &probe.detection.models);
                 probe.detection.status_detail = format!(
                     "Ready ({} live models from Claude CLI)",
                     probe.detection.models.len()
                 );
             }
         }
+        if probe.detection.models.is_empty() {
+            let cached = load_cached_provider_models("claude");
+            if !cached.is_empty() {
+                probe.detection.models = cached;
+                probe.detection.status_detail = format!(
+                    "Ready ({} cached models · click Refresh to sync)",
+                    probe.detection.models.len()
+                );
+            }
+        }
+    } else if !probe.detection.models.is_empty() {
+        save_cached_provider_models("claude", &probe.detection.models);
     }
 
     probe.detection
+}
+
+fn has_claude_disk_credentials(config_dir: &Path) -> bool {
+    let creds_path = config_dir.join(".credentials.json");
+    let Ok(raw) = fs::read_to_string(creds_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    val.pointer("/claudeAiOauth/accessToken")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
 }
 
 fn detect_claude_blocking(global: &GlobalConfig, strip_api_key: bool) -> ClaudeProbeResult {
@@ -669,13 +812,24 @@ fn detect_claude_blocking(global: &GlobalConfig, strip_api_key: bool) -> ClaudeP
             &[]
         };
 
-        if let Ok(ver) = run_probe_resolved(&cmd, &["--version"], None, 4, removed) {
-            if ver.success {
-                version = Some(ver.stdout.trim().to_string());
-            }
-        }
+        let ver_cmd = cmd.clone();
+        let ver_removed: Vec<&'static str> = if strip_api_key {
+            vec!["ANTHROPIC_API_KEY"]
+        } else {
+            Vec::new()
+        };
+        let ver_thread = std::thread::spawn(move || {
+            run_probe_resolved(&ver_cmd, &["--version"], None, 10, &ver_removed)
+                .ok()
+                .filter(|v| v.success)
+                .map(|v| v.stdout.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
 
-        match run_probe_resolved(&cmd, &["auth", "status"], None, 6, removed) {
+        let auth_res = run_probe_with_retry(&cmd, &["auth", "status"], 20, removed, &[]);
+        version = ver_thread.join().ok().flatten();
+
+        match auth_res {
             Ok(out) => {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(out.stdout.trim()) {
                     authenticated = json
@@ -725,7 +879,33 @@ fn detect_claude_blocking(global: &GlobalConfig, strip_api_key: bool) -> ClaudeP
                 }
             }
             Err(_) => {
-                status_detail = "Installed (auth check timed out; verify in Terminal)".to_string();
+                let disk_authed = config_dir
+                    .as_deref()
+                    .is_some_and(has_claude_disk_credentials);
+                if let Some(ref cfg_dir) = config_dir {
+                    models = parse_claude_model_catalog_dir(
+                        &cfg_dir.join("cache").join("model-catalog"),
+                        None,
+                        version.as_deref(),
+                    );
+                    if let Some(cfg_model) = read_claude_settings_model(cfg_dir) {
+                        if !models.iter().any(|m| m == &cfg_model) {
+                            models.push(cfg_model);
+                        }
+                    }
+                }
+                if models.is_empty() {
+                    models = load_cached_provider_models("claude");
+                }
+                if disk_authed || !models.is_empty() {
+                    authenticated = true;
+                    status_detail = format!(
+                        "Ready ({} cached models · auth check timed out)",
+                        models.len()
+                    );
+                } else {
+                    status_detail = "Auth check timed out; click Retry or verify in Terminal".to_string();
+                }
             }
         }
     }
@@ -771,23 +951,77 @@ fn detect_antigravity(global: &GlobalConfig) -> ProviderDetection {
     if let Some(cmd) = resolved {
         installed = true;
         binary_path = Some(cmd.display_path.clone());
-        if let Ok(ver) = run_probe_resolved(&cmd, &["--version"], None, 4, &[]) {
-            if ver.success {
-                version = Some(ver.stdout.trim().to_string());
-            }
-        }
-        match run_probe_resolved(&cmd, &["models"], None, 12, &[]) {
+
+        let ver_cmd = cmd.clone();
+        let ver_thread = std::thread::spawn(move || {
+            run_probe_resolved(&ver_cmd, &["--version"], None, 10, &[])
+                .ok()
+                .filter(|v| v.success)
+                .map(|v| v.stdout.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+        let models_res = run_probe_with_retry(&cmd, &["models"], 28, &[], &[]);
+        version = ver_thread.join().ok().flatten();
+
+        match models_res {
             Ok(out) if out.success => {
                 authenticated = true;
                 models = parse_cli_model_list(&out.stdout);
+                if !models.is_empty() {
+                    save_cached_provider_models("antigravity", &models);
+                } else {
+                    let cached = load_cached_provider_models("antigravity");
+                    if !cached.is_empty() {
+                        models = cached;
+                    }
+                }
                 status_detail = if models.is_empty() {
                     "Ready (ACP / stream-json)".to_string()
                 } else {
                     format!("Ready ({} live models from agy)", models.len())
                 };
             }
-            _ => {
-                status_detail = "Installed; sign in via Terminal (`agy acp --login`)".to_string();
+            Ok(out) => {
+                let combined = format!("{} {}", out.stdout, out.stderr).to_ascii_lowercase();
+                let is_auth_err = combined.contains("login")
+                    || combined.contains("sign in")
+                    || combined.contains("unauthenticated")
+                    || combined.contains("unauthorized")
+                    || combined.contains("auth");
+                if is_auth_err {
+                    status_detail = "Installed; sign in via Terminal (`agy acp --login`)".to_string();
+                } else {
+                    let cached = load_cached_provider_models("antigravity");
+                    if !cached.is_empty() {
+                        authenticated = true;
+                        models = cached;
+                        status_detail = format!(
+                            "Ready ({} cached models · click Retry to sync)",
+                            models.len()
+                        );
+                    } else {
+                        let snippet = out.stderr.trim();
+                        status_detail = if snippet.is_empty() {
+                            "Installed; sign in via Terminal (`agy acp --login`)".to_string()
+                        } else {
+                            format!("CLI check failed: {}", snippet.lines().next().unwrap_or(snippet))
+                        };
+                    }
+                }
+            }
+            Err(_) => {
+                let cached = load_cached_provider_models("antigravity");
+                if !cached.is_empty() {
+                    authenticated = true;
+                    models = cached;
+                    status_detail = format!(
+                        "Ready ({} cached models · live probe timed out)",
+                        models.len()
+                    );
+                } else {
+                    status_detail = "Probe timed out waiting for `agy models`; click Retry".to_string();
+                }
             }
         }
     }
@@ -807,6 +1041,15 @@ fn detect_antigravity(global: &GlobalConfig) -> ProviderDetection {
         supports_native_approval: true,
         login_command: Some("agy acp --login".to_string()),
     }
+}
+
+fn has_codex_disk_auth(codex_home: &Path) -> bool {
+    let auth_path = codex_home.join("auth.json");
+    let Ok(raw) = fs::read_to_string(auth_path) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    trimmed.len() > 20 && (trimmed.contains("token") || trimmed.contains("OPENAI_API_KEY"))
 }
 
 fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection {
@@ -833,46 +1076,79 @@ fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection
             &[]
         };
 
-        if let Ok(ver) = run_probe_resolved(&cmd, &["--version"], None, 4, removed) {
-            if ver.success {
-                version = Some(ver.stdout.trim().to_string());
-            }
-        }
-        match run_probe_resolved(&cmd, &["login", "status"], None, 6, removed) {
-            Ok(out)
-                if out.success
-                    && !out.stdout.to_ascii_lowercase().contains("not logged in")
-                    && !out.stderr.to_ascii_lowercase().contains("not logged in") =>
-            {
-                authenticated = true;
-                let codex_home = std::env::var_os("CODEX_HOME")
-                    .map(PathBuf::from)
-                    .or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
+        let ver_cmd = cmd.clone();
+        let ver_removed: Vec<&'static str> = if strip_api_key {
+            vec!["OPENAI_API_KEY"]
+        } else {
+            Vec::new()
+        };
+        let ver_thread = std::thread::spawn(move || {
+            run_probe_resolved(&ver_cmd, &["--version"], None, 10, &ver_removed)
+                .ok()
+                .filter(|v| v.success)
+                .map(|v| v.stdout.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
 
-                if let Some(ref home_dir) = codex_home {
-                    if let Ok(raw) = fs::read_to_string(home_dir.join("models_cache.json")) {
-                        models = parse_codex_models_cache_json(&raw);
+        let codex_home = std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
+
+        let login_res = run_probe_with_retry(&cmd, &["login", "status"], 18, removed, &[]);
+        version = ver_thread.join().ok().flatten();
+
+        let (is_authed, timed_out) = match login_res {
+            Ok(out) => {
+                let not_logged = out.stdout.to_ascii_lowercase().contains("not logged in")
+                    || out.stderr.to_ascii_lowercase().contains("not logged in");
+                (out.success && !not_logged, false)
+            }
+            Err(_) => {
+                let disk_ok = codex_home.as_deref().is_some_and(has_codex_disk_auth);
+                (disk_ok, true)
+            }
+        };
+
+        if is_authed {
+            authenticated = true;
+            if let Some(ref home_dir) = codex_home {
+                if let Ok(raw) = fs::read_to_string(home_dir.join("models_cache.json")) {
+                    models = parse_codex_models_cache_json(&raw);
+                }
+            }
+            if models.is_empty() {
+                models = probe_codex_app_server_models(&cmd, removed);
+            }
+            if let Some(ref home_dir) = codex_home {
+                if let Some(cfg_model) = read_codex_config_model(home_dir) {
+                    if !models.iter().any(|m| m == &cfg_model) {
+                        models.insert(0, cfg_model);
                     }
                 }
-                if models.is_empty() {
-                    models = probe_codex_app_server_models(&cmd, removed);
-                }
-                if let Some(ref home_dir) = codex_home {
-                    if let Some(cfg_model) = read_codex_config_model(home_dir) {
-                        if !models.iter().any(|m| m == &cfg_model) {
-                            models.insert(0, cfg_model);
-                        }
-                    }
-                }
-                status_detail = if models.is_empty() {
-                    "Ready (Codex login)".to_string()
-                } else {
-                    format!("Ready ({} live models from Codex CLI)", models.len())
-                };
             }
-            _ => {
-                status_detail = "Installed; sign in via Terminal (`codex login`)".to_string();
+            if !models.is_empty() {
+                save_cached_provider_models("codex", &models);
+            } else {
+                models = load_cached_provider_models("codex");
             }
+            status_detail = if models.is_empty() {
+                "Ready (Codex login)".to_string()
+            } else if timed_out {
+                format!("Ready ({} cached models · auth check timed out)", models.len())
+            } else {
+                format!("Ready ({} live models from Codex CLI)", models.len())
+            };
+        } else if timed_out {
+            let cached = load_cached_provider_models("codex");
+            if !cached.is_empty() {
+                authenticated = true;
+                models = cached;
+                status_detail = format!("Ready ({} cached models · click Retry to sync)", models.len());
+            } else {
+                status_detail = "Probe timed out waiting for `codex login status`; click Retry".to_string();
+            }
+        } else {
+            status_detail = "Installed; sign in via Terminal (`codex login`)".to_string();
         }
     }
 
@@ -893,13 +1169,53 @@ fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection
     }
 }
 
+pub fn test_custom_cli_blocking(custom: &CustomCliConfig) -> CustomCliTestResult {
+    let det = detect_custom_cli(custom);
+    if !det.installed {
+        return CustomCliTestResult {
+            ok: false,
+            binary_path: None,
+            version: None,
+            models: Vec::new(),
+            message: det.status_detail,
+        };
+    }
+    let msg = if let Some(ref v) = det.version {
+        format!(
+            "Found {} ({}) · {} model(s)",
+            det.binary_path.as_deref().unwrap_or(&custom.binary),
+            v.lines().next().unwrap_or(v),
+            det.models.len()
+        )
+    } else {
+        format!(
+            "Found {} · {} model(s)",
+            det.binary_path.as_deref().unwrap_or(&custom.binary),
+            det.models.len()
+        )
+    };
+    CustomCliTestResult {
+        ok: true,
+        binary_path: det.binary_path,
+        version: det.version,
+        models: det.models,
+        message: msg,
+    }
+}
+
 fn detect_custom_cli(custom: &CustomCliConfig) -> ProviderDetection {
     let resolved = resolve_executable(&custom.binary, Some(&custom.binary));
     let mut installed = false;
     let mut version = None;
     let mut binary_path = None;
     let mut models = Vec::new();
-    let mut status_detail = format!("Binary '{}' not found", custom.binary);
+    let mut status_detail = format!("Binary '{}' not found on PATH", custom.binary);
+    let timeout_secs = custom.timeout_secs.unwrap_or(14).clamp(4, 60);
+    let env_pairs: Vec<(&str, &str)> = custom
+        .env_vars
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
 
     if let Some(cmd) = resolved {
         installed = true;
@@ -909,9 +1225,12 @@ fn detect_custom_cli(custom: &CustomCliConfig) -> ProviderDetection {
         } else {
             custom.status_args.iter().map(String::as_str).collect()
         };
-        if let Ok(out) = run_probe_resolved(&cmd, &args, None, 4, &[]) {
+        if let Ok(out) = run_probe_resolved_with_env(&cmd, &args, None, timeout_secs, &[], &env_pairs) {
             if out.success {
-                version = Some(out.stdout.trim().to_string());
+                let first_line = out.stdout.trim().lines().next().unwrap_or("").trim();
+                if !first_line.is_empty() {
+                    version = Some(first_line.to_string());
+                }
                 status_detail = format!("Ready ({:?})", custom.protocol);
             } else {
                 status_detail = "Binary found (status check returned non-zero)".to_string();
@@ -921,24 +1240,55 @@ fn detect_custom_cli(custom: &CustomCliConfig) -> ProviderDetection {
         }
 
         let configured = dedup_preserve_order(custom.models.clone());
-        if !configured.is_empty() {
-            models = configured;
-        } else {
+        let mut discovered = Vec::new();
+        if !custom.models_args.is_empty() {
+            let m_args: Vec<&str> = custom.models_args.iter().map(String::as_str).collect();
+            if let Ok(out) =
+                run_probe_resolved_with_env(&cmd, &m_args, None, timeout_secs, &[], &env_pairs)
+            {
+                if out.success {
+                    discovered = parse_cli_model_list(&out.stdout);
+                }
+            }
+        } else if configured.is_empty() || configured == ["default"] {
             for probe_args in [&["models", "-o", "json"][..], &["models"][..], &["--list-models"][..]] {
-                if let Ok(out) = run_probe_resolved(&cmd, probe_args, None, 3, &[]) {
+                if let Ok(out) = run_probe_resolved_with_env(
+                    &cmd,
+                    probe_args,
+                    None,
+                    timeout_secs.min(12),
+                    &[],
+                    &env_pairs,
+                ) {
                     if out.success {
                         let parsed = parse_cli_model_list(&out.stdout);
                         if !parsed.is_empty() {
-                            models = parsed;
+                            discovered = parsed;
                             break;
                         }
                     }
                 }
             }
-            if models.is_empty() {
-                models = vec!["default".to_string()];
+        }
+
+        let mut merged = configured;
+        for m in discovered {
+            if !merged.iter().any(|e| e == &m) {
+                merged.push(m);
             }
         }
+        if merged.len() > 1 {
+            merged.retain(|m| m != "default");
+        }
+        if merged.is_empty() {
+            merged = load_cached_provider_models(&custom.id);
+        }
+        if merged.is_empty() {
+            merged = vec!["default".to_string()];
+        } else if merged != ["default"] {
+            save_cached_provider_models(&custom.id, &merged);
+        }
+        models = merged;
     }
 
     ProviderDetection {
@@ -958,6 +1308,158 @@ fn detect_custom_cli(custom: &CustomCliConfig) -> ProviderDetection {
     }
 }
 
+async fn detect_custom_api_provider(prov: CustomApiProviderConfig) -> ProviderDetection {
+    let stored_key = SecretVault::get_api_key(&prov.id).ok().flatten();
+    let has_key = stored_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    let authenticated = has_key || !prov.requires_api_key;
+    let protocol_label = match prov.protocol {
+        DirectApiVendor::Anthropic => "anthropic",
+        DirectApiVendor::Openai => "openai-compatible",
+        DirectApiVendor::Gemini => "gemini",
+    };
+
+    let mut models: Vec<String> = dedup_preserve_order(
+        prov.custom_models
+            .iter()
+            .cloned()
+            .chain((!prov.default_model.trim().is_empty()).then(|| prov.default_model.clone()))
+            .collect(),
+    );
+
+    let mut live_count = 0usize;
+    let mut fetch_err: Option<String> = None;
+
+    if authenticated {
+        match fetch_api_provider_models(
+            prov.protocol,
+            stored_key.as_deref(),
+            Some(prov.base_url.as_str()),
+            &prov.custom_headers,
+        )
+        .await
+        {
+            Ok(live) => {
+                live_count = live.len();
+                for m in live {
+                    if !models.iter().any(|e| e == &m) {
+                        models.push(m);
+                    }
+                }
+                if !models.is_empty() {
+                    save_cached_provider_models(&prov.id, &models);
+                }
+            }
+            Err(err) => {
+                fetch_err = Some(err);
+                if models.is_empty() {
+                    models = load_cached_provider_models(&prov.id);
+                }
+            }
+        }
+    }
+
+    let status_detail = if !authenticated {
+        "Add API key in Settings > Providers".to_string()
+    } else if live_count > 0 {
+        format!("Connected ({protocol_label} · {} models)", models.len())
+    } else if !models.is_empty() {
+        if let Some(ref e) = fetch_err {
+            format!("Ready ({} manual/cached models · {e})", models.len())
+        } else {
+            format!("Ready ({} configured models)", models.len())
+        }
+    } else if let Some(e) = fetch_err {
+        format!("Connection check failed: {e}")
+    } else {
+        format!("Connected to {} (add a model ID if endpoint omits /models)", prov.base_url)
+    };
+
+    ProviderDetection {
+        id: prov.id.clone(),
+        name: prov.name.clone(),
+        short_name: prov.name.clone(),
+        kind: "custom_api".to_string(),
+        installed: true,
+        authenticated,
+        enabled: prov.enabled,
+        binary_path: Some(prov.base_url.clone()),
+        version: Some(protocol_label.to_string()),
+        models,
+        status_detail,
+        supports_native_approval: true,
+        login_command: None,
+    }
+}
+
+pub async fn test_api_provider_async(
+    prov: CustomApiProviderConfig,
+    api_key_override: Option<String>,
+) -> ApiProviderTestResult {
+    let started = Instant::now();
+    let effective_key = api_key_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| SecretVault::get_api_key(&prov.id).ok().flatten());
+
+    if prov.requires_api_key && effective_key.is_none() {
+        return ApiProviderTestResult {
+            ok: false,
+            latency_ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
+            message: "Paste an API key (or disable 'Requires API key' for keyless local gateways).".to_string(),
+        };
+    }
+
+    let manual = dedup_preserve_order(
+        prov.custom_models
+            .iter()
+            .cloned()
+            .chain((!prov.default_model.trim().is_empty()).then(|| prov.default_model.clone()))
+            .collect(),
+    );
+
+    match fetch_api_provider_models(
+        prov.protocol,
+        effective_key.as_deref(),
+        Some(prov.base_url.as_str()),
+        &prov.custom_headers,
+    )
+    .await
+    {
+        Ok(live) => {
+            let mut merged = manual;
+            for m in live {
+                if !merged.iter().any(|e| e == &m) {
+                    merged.push(m);
+                }
+            }
+            let latency_ms = started.elapsed().as_millis() as u64;
+            ApiProviderTestResult {
+                ok: true,
+                latency_ms,
+                models: merged.clone(),
+                message: if merged.is_empty() {
+                    format!("Endpoint reachable in {latency_ms}ms (no models listed; add a manual model ID).")
+                } else {
+                    format!(
+                        "Connected in {latency_ms}ms · discovered {} model(s).",
+                        merged.len()
+                    )
+                },
+            }
+        }
+        Err(err) => {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            ApiProviderTestResult {
+                ok: false,
+                latency_ms,
+                models: manual,
+                message: err,
+            }
+        }
+    }
+}
+
 async fn detect_direct_api(global: &GlobalConfig) -> ProviderDetection {
     let vendor_name = match global.direct_api_vendor {
         DirectApiVendor::Anthropic => "anthropic",
@@ -973,10 +1475,11 @@ async fn detect_direct_api(global: &GlobalConfig) -> ProviderDetection {
         .unwrap_or(false);
 
     let live_models = if let Some(ref api_key) = stored_key {
-        fetch_direct_api_models(
+        fetch_api_provider_models(
             global.direct_api_vendor,
-            api_key,
+            Some(api_key.as_str()),
             global.direct_api_base_url.as_deref(),
+            &HashMap::new(),
         )
         .await
         .unwrap_or_default()
@@ -984,11 +1487,16 @@ async fn detect_direct_api(global: &GlobalConfig) -> ProviderDetection {
         Vec::new()
     };
 
-    let models = if has_key {
-        dedup_preserve_order(live_models.clone())
+    let mut models = if has_key {
+        dedup_preserve_order(live_models)
     } else {
         Vec::new()
     };
+    if !models.is_empty() {
+        save_cached_provider_models("direct_api", &models);
+    } else if has_key {
+        models = load_cached_provider_models("direct_api");
+    }
 
     let status_detail = if has_key {
         if !models.is_empty() {
@@ -1020,82 +1528,156 @@ async fn detect_direct_api(global: &GlobalConfig) -> ProviderDetection {
     }
 }
 
-/*
-    Query the configured Direct API vendor's /models endpoint when an API key is
-    present so every model enabled on the user's account is surfaced automatically.
-*/
-async fn fetch_direct_api_models(
-    vendor: DirectApiVendor,
-    api_key: &str,
-    custom_base_url: Option<&str>,
-) -> Option<Vec<String>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?;
+pub fn should_keep_openai_compat_model(id: &str, is_official_openai: bool) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.contains("embedding")
+        || lower.starts_with("whisper")
+        || lower.starts_with("tts-")
+        || lower.starts_with("dall-e")
+        || lower.starts_with("omni-moderation")
+        || lower.starts_with("text-moderation")
+        || lower.starts_with("babbage-")
+        || lower.starts_with("davinci-")
+        || lower.contains("audio-transcribe")
+        || lower.contains("realtime")
+    {
+        return false;
+    }
+    if is_official_openai {
+        return lower.starts_with("gpt-")
+            || lower.starts_with("o1")
+            || lower.starts_with("o3")
+            || lower.starts_with("o4")
+            || lower.starts_with("chatgpt-")
+            || lower.contains("codex");
+    }
+    true
+}
 
-    let resp = match vendor {
+/*
+    Query any Anthropic, OpenAI-compatible (OpenRouter, Groq, DeepSeek, xAI,
+    Mistral, Together, Fireworks, GitHub Models, Azure, LiteLLM, vLLM, etc.),
+    or Gemini /models endpoint with custom headers and generous timeout.
+*/
+async fn fetch_api_provider_models(
+    vendor: DirectApiVendor,
+    api_key: Option<&str>,
+    custom_base_url: Option<&str>,
+    custom_headers: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let trimmed_base = custom_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let is_official_openai = vendor == DirectApiVendor::Openai
+        && trimmed_base.is_none_or(|u| u.to_ascii_lowercase().contains("api.openai.com"));
+
+    let mut rb = match vendor {
         DirectApiVendor::Anthropic => {
-            let base = custom_base_url
-                .filter(|s| !s.trim().is_empty())
+            let base = trimmed_base
                 .map(|u| u.trim_end_matches("/messages").trim_end_matches('/'))
                 .unwrap_or("https://api.anthropic.com/v1");
-            client
-                .get(format!("{base}/models?limit=100"))
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
-                .send()
-                .await
-                .ok()?
+            let url = if base.ends_with("/models") {
+                base.to_string()
+            } else {
+                format!("{base}/models?limit=100")
+            };
+            let mut req = client
+                .get(url)
+                .header("anthropic-version", "2023-06-01");
+            if let Some(key) = api_key {
+                req = req.header("x-api-key", key);
+            }
+            req
         }
         DirectApiVendor::Openai => {
-            let base = custom_base_url
-                .filter(|s| !s.trim().is_empty())
+            let base = trimmed_base
                 .map(|u| u.trim_end_matches("/chat/completions").trim_end_matches('/'))
                 .unwrap_or("https://api.openai.com/v1");
-            client
-                .get(format!("{base}/models"))
-                .bearer_auth(api_key)
-                .send()
-                .await
-                .ok()?
+            let url = if base.ends_with("/models") {
+                base.to_string()
+            } else {
+                format!("{base}/models")
+            };
+            let mut req = client.get(url);
+            if let Some(key) = api_key {
+                req = req.bearer_auth(key);
+            }
+            req
         }
         DirectApiVendor::Gemini => {
-            let base = custom_base_url
-                .filter(|s| !s.trim().is_empty())
+            let base = trimmed_base
                 .map(|u| u.trim_end_matches('/'))
                 .unwrap_or("https://generativelanguage.googleapis.com/v1beta");
-            client
-                .get(format!("{base}/models?pageSize=100&key={api_key}"))
-                .send()
-                .await
-                .ok()?
+            let url = if let Some(key) = api_key {
+                format!("{base}/models?pageSize=100&key={key}")
+            } else {
+                format!("{base}/models?pageSize=100")
+            };
+            client.get(url)
         }
     };
 
-    if !resp.status().is_success() {
-        return None;
+    for (k, v) in custom_headers {
+        let name = k.trim();
+        let val = v.trim();
+        if !name.is_empty() && !val.is_empty() {
+            rb = rb.header(name, val);
+        }
     }
 
-    let body: serde_json::Value = resp.json().await.ok()?;
+    let resp = rb
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let snippet = resp.text().await.unwrap_or_default();
+        let brief = snippet.trim().chars().take(140).collect::<String>();
+        return Err(if brief.is_empty() {
+            format!("HTTP {code}")
+        } else {
+            format!("HTTP {code}: {brief}")
+        });
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON response: {e}"))?;
+
     let mut ids = Vec::new();
     match vendor {
         DirectApiVendor::Anthropic | DirectApiVendor::Openai => {
-            if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
+            let array = body
+                .get("data")
+                .and_then(|v| v.as_array())
+                .or_else(|| body.get("models").and_then(|v| v.as_array()))
+                .or_else(|| body.as_array());
+            if let Some(arr) = array {
                 for item in arr {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    if let Some(id) = item
+                        .as_str()
+                        .or_else(|| item.get("id").and_then(|v| v.as_str()))
+                        .or_else(|| item.get("name").and_then(|v| v.as_str()))
+                    {
                         let keep = match vendor {
                             DirectApiVendor::Openai => {
-                                id.starts_with("gpt-")
-                                    || id.starts_with("o1")
-                                    || id.starts_with("o3")
-                                    || id.starts_with("o4")
-                                    || id.contains("codex")
+                                should_keep_openai_compat_model(id, is_official_openai)
                             }
                             _ => true,
                         };
                         if keep {
-                            ids.push(id.to_string());
+                            ids.push(id.trim().to_string());
                         }
                     }
                 }
@@ -1122,9 +1704,11 @@ async fn fetch_direct_api_models(
         }
     }
 
-    ids.sort();
-    ids.reverse();
-    Some(ids)
+    if is_official_openai || vendor == DirectApiVendor::Anthropic || vendor == DirectApiVendor::Gemini {
+        ids.sort();
+        ids.reverse();
+    }
+    Ok(dedup_preserve_order(ids))
 }
 
 pub async fn execute_backend_request(
@@ -1134,6 +1718,9 @@ pub async fn execute_backend_request(
     job: JobProcessHandle,
     cancel: CancellationToken,
 ) -> AxonResult<String> {
+    if req.custom_api_provider.is_some() {
+        return direct_api::run(req, events_tx, approvals, cancel).await;
+    }
     match req.provider_id.as_str() {
         "claude" => claude::run(req, events_tx, approvals, job, cancel).await,
         "antigravity" | "gemini" => antigravity::run(req, events_tx, approvals, job, cancel).await,
@@ -1253,5 +1840,16 @@ gemini-3.5-flash (gemini-3.5-flash)
             parse_codex_models_cache_json(raw),
             vec!["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]
         );
+    }
+
+    #[test]
+    fn keeps_third_party_openai_compat_models_while_filtering_non_chat_noise() {
+        assert!(should_keep_openai_compat_model("anthropic/claude-sonnet-4", false));
+        assert!(should_keep_openai_compat_model("deepseek-reasoner", false));
+        assert!(should_keep_openai_compat_model("llama-3.3-70b-versatile", false));
+        assert!(!should_keep_openai_compat_model("text-embedding-3-large", false));
+        assert!(!should_keep_openai_compat_model("whisper-1", false));
+        assert!(should_keep_openai_compat_model("gpt-4o", true));
+        assert!(!should_keep_openai_compat_model("anthropic/claude-sonnet-4", true));
     }
 }

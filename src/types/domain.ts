@@ -76,9 +76,48 @@ export interface CustomCliConfig {
   binary: string;
   argsTemplate: string[];
   statusArgs: string[];
+  modelsArgs?: string[];
+  envVars?: Record<string, string>;
+  promptMode?: 'stdin' | 'arg' | string;
+  timeoutSecs?: number | null;
   protocol: CustomCliProtocol;
   models: string[];
   enabled: boolean;
+}
+
+export interface CustomApiProviderConfig {
+  id: string;
+  name: string;
+  protocol: DirectApiVendor;
+  baseUrl: string;
+  defaultModel?: string;
+  customModels?: string[];
+  customHeaders?: Record<string, string>;
+  requiresApiKey: boolean;
+  enabled: boolean;
+}
+
+export interface ApiProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  message: string;
+}
+
+export interface CustomCliTestResult {
+  ok: boolean;
+  binaryPath?: string | null;
+  version?: string | null;
+  models: string[];
+  message: string;
+}
+
+export interface VoiceRecordingResult {
+  sampleRate: number;
+  durationMs: number;
+  pcmBase64: string;
+  wavBase64: string;
+  peakLevel: number;
 }
 
 export interface HookConfig {
@@ -174,6 +213,7 @@ export interface GlobalConfig {
   enabledProviders: Record<string, boolean>;
   customBinaryPaths: Record<string, string>;
   customClis: CustomCliConfig[];
+  customApiProviders?: CustomApiProviderConfig[];
   directApiVendor: DirectApiVendor;
   directApiModel: string;
   directApiBaseUrl?: string | null;

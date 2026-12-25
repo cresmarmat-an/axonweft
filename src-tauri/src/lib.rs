@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use crate::backends::local_ai::{discover_local_ai_endpoints, start_or_test_local_ai};
-use crate::backends::detect_all_providers_async;
+use crate::backends::{
+    detect_all_providers_async, detect_single_provider_async, test_api_provider_async,
+    test_custom_cli_blocking,
+};
 use crate::browser::{
     action_browser_webview, close_all_browser_webviews, close_browser_webview, fetch_url_preview,
     hide_all_browser_webviews, navigate_browser_webview, set_browser_webview_zoom,
@@ -75,19 +78,20 @@ use crate::storage::{
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
 use crate::types::{
-    BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
+    ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage,
+    ChatSession, CompiledSpec, CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult,
     FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode, GitWorkspaceStatus,
     GlobalConfig, LocalAiActionResult, LocalAiEndpointStatus, McpProbeResult, McpServerConfig,
-    MediaFilePayload, ProjectConfig, ProjectMemory,
-    ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch, SkillInfo, SnapshotMeta,
-    StagedUpdateInfo, SubagentRunSummary, SubagentSpec, TurnRevertResult, UpdateCheckResult,
-    WorkflowCanvas, WorkspaceLoadResult,
+    MediaFilePayload, ProjectConfig, ProjectMemory, ProviderDetection, ProviderQuotaUsage,
+    RunRecord, SearchMatch, SkillInfo, SnapshotMeta, StagedUpdateInfo, SubagentRunSummary,
+    SubagentSpec, TurnRevertResult, UpdateCheckResult, VoiceRecordingResult, WorkflowCanvas,
+    WorkspaceLoadResult,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
 };
 use crate::usage::fetch_provider_quota_usage;
-use crate::voice::VoiceDictationManager;
+use crate::voice::{transcribe_wav_offline, VoiceDictationManager};
 
 pub struct AppState {
     pub trust_store: TrustStore,
@@ -759,6 +763,33 @@ async fn detect_providers(folder_path: Option<String>) -> AxonResult<Vec<Provide
 }
 
 #[tauri::command]
+async fn detect_single_provider(
+    provider_id: String,
+    folder_path: Option<String>,
+) -> AxonResult<Option<ProviderDetection>> {
+    let global = load_global_config()?;
+    let project = folder_path
+        .as_deref()
+        .and_then(|p| load_project_config(Path::new(p)).ok());
+    Ok(detect_single_provider_async(provider_id, global, project).await)
+}
+
+#[tauri::command]
+async fn test_api_provider(
+    provider: CustomApiProviderConfig,
+    api_key_override: Option<String>,
+) -> AxonResult<ApiProviderTestResult> {
+    Ok(test_api_provider_async(provider, api_key_override).await)
+}
+
+#[tauri::command]
+async fn test_custom_cli(cli: CustomCliConfig) -> AxonResult<CustomCliTestResult> {
+    tokio::task::spawn_blocking(move || test_custom_cli_blocking(&cli))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Custom CLI probe task failed: {e}")))
+}
+
+#[tauri::command]
 async fn discover_local_ai() -> AxonResult<Vec<LocalAiEndpointStatus>> {
     let global = load_global_config()?;
     Ok(discover_local_ai_endpoints(&global).await)
@@ -926,8 +957,24 @@ async fn voice_start_dictation(
 }
 
 #[tauri::command]
-async fn voice_stop_dictation(app: AppHandle, state: State<'_, AppState>) -> Result<bool, ()> {
-    Ok(state.voice.stop(Some(&app)))
+async fn voice_stop_dictation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AxonResult<Option<VoiceRecordingResult>> {
+    let voice = state.voice.clone();
+    tokio::task::spawn_blocking(move || voice.stop_and_collect(Some(&app)))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Voice stop task failed: {e}")))
+}
+
+#[tauri::command]
+async fn voice_transcribe_offline(
+    wav_base64: String,
+    language: Option<String>,
+) -> AxonResult<String> {
+    tokio::task::spawn_blocking(move || transcribe_wav_offline(&wav_base64, language.as_deref()))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Offline speech fallback failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1124,6 +1171,9 @@ pub fn run() {
             delete_skill,
             probe_mcp_server,
             detect_providers,
+            detect_single_provider,
+            test_api_provider,
+            test_custom_cli,
             discover_local_ai,
             start_local_ai_server,
             get_provider_quota_usage,
@@ -1135,6 +1185,7 @@ pub fn run() {
             dismiss_flow_continuation,
             voice_start_dictation,
             voice_stop_dictation,
+            voice_transcribe_offline,
             stop_active_run,
             respond_approval,
             terminal_spawn,

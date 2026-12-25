@@ -42,7 +42,7 @@ export function UpdateBanner() {
 
   if (status === 'downloading' || status === 'verifying') {
     return (
-      <div className="h-8 shrink-0 px-3.5 bg-white/[0.04] backdrop-blur-md shadow-[0_6px_18px_-8px_rgba(0,2,12,0.65)] flex items-center justify-between gap-3 text-xs">
+      <div className="h-8 shrink-0 px-3.5 bg-white/[0.04] backdrop-blur-md shadow-[0_3px_10px_-6px_rgba(0,2,12,0.44)] flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0 text-[var(--foreground)]">
           <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--accent)] shrink-0" />
           <span className="truncate">
@@ -73,7 +73,7 @@ export function UpdateBanner() {
 
   if (status === 'installing') {
     return (
-      <div className="h-8 shrink-0 px-3.5 bg-success/12 backdrop-blur-md shadow-[0_6px_18px_-8px_rgba(0,2,12,0.65)] flex items-center gap-2 text-xs text-[var(--success)]">
+      <div className="h-8 shrink-0 px-3.5 bg-success/12 backdrop-blur-md shadow-[0_3px_10px_-6px_rgba(0,2,12,0.44)] flex items-center gap-2 text-xs text-[var(--success)]">
         <Loader2 size={12} strokeWidth={2} className="animate-spin shrink-0" />
         <span className="truncate">
           Installing Axonweft {versionLabel} and restarting automatically...
@@ -84,7 +84,7 @@ export function UpdateBanner() {
 
   if (status === 'ready') {
     return (
-      <div className="h-8 shrink-0 px-3.5 bg-success/12 backdrop-blur-md shadow-[0_6px_18px_-8px_rgba(0,2,12,0.65)] flex items-center justify-between gap-3 text-xs">
+      <div className="h-8 shrink-0 px-3.5 bg-success/12 backdrop-blur-md shadow-[0_3px_10px_-6px_rgba(0,2,12,0.44)] flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0 text-[var(--foreground)]">
           <Sparkles size={13} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
           <span className="truncate">
@@ -108,7 +108,7 @@ export function UpdateBanner() {
           <button
             type="button"
             onClick={() => void applyStagedUpdate()}
-            className="h-6 px-2.5 rounded-md bg-[var(--success)] text-[var(--background)] shadow-[0_4px_14px_-4px_var(--success)] font-medium text-[11px] inline-flex items-center gap-1 hover:opacity-95 transition-opacity"
+            className="h-6 px-2.5 rounded-md bg-[var(--success)] text-[var(--background)] shadow-[0_2px_8px_-3px_var(--success)] font-medium text-[11px] inline-flex items-center gap-1 hover:opacity-95 transition-opacity"
           >
             <RefreshCw size={10} strokeWidth={2} />
             <span>Update &amp; Restart</span>
@@ -126,7 +126,7 @@ export function UpdateBanner() {
   }
 
   return (
-    <div className="h-8 shrink-0 px-3.5 bg-white/[0.04] backdrop-blur-md shadow-[0_6px_18px_-8px_rgba(0,2,12,0.65)] flex items-center justify-between gap-3 text-xs">
+    <div className="h-8 shrink-0 px-3.5 bg-white/[0.04] backdrop-blur-md shadow-[0_3px_10px_-6px_rgba(0,2,12,0.44)] flex items-center justify-between gap-3 text-xs">
       <div className="flex items-center gap-2 min-w-0 text-[var(--foreground)]">
         <Download size={12} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
         <span className="truncate">

@@ -486,7 +486,7 @@ export function EditorPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-black/20 overflow-hidden">
-      <div className="h-9 px-2 border-b border-[var(--border)] bg-white/[0.025] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
+      <div className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5 shrink-0">
         {openFilePaths.map((path) => {
           const active = path === selectedFilePath;
           const dirty = isTabDirty(path);
@@ -496,9 +496,9 @@ export function EditorPanel() {
               key={path}
               title={path}
               onClick={() => void openMediaOrFile(path, false)}
-              className={`h-6 pl-2.5 pr-1 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
+              className={`h-7 pl-2.5 pr-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
                 active
-                  ? 'glass-neu-tile-active text-[var(--foreground)] font-medium'
+                  ? 'tab-pill-active'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
               }`}
             >
@@ -526,7 +526,7 @@ export function EditorPanel() {
         })}
       </div>
 
-      <div className="h-8 px-2.5 border-b border-[var(--border)] bg-sidebar/70 chrome-bar flex items-center justify-between gap-2 shrink-0">
+      <div className="h-8 px-2.5 bg-white/[0.015] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.38)] flex items-center justify-between gap-2 shrink-0">
         {renaming && activePreview && !isExternal ? (
           <div className="flex items-center gap-1 flex-1 min-w-0">
             <input
@@ -541,13 +541,13 @@ export function EditorPanel() {
                   setRenameDraft(activePreview.path);
                 }
               }}
-              className="flex-1 min-w-0 h-6 px-1.5 rounded bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
+              className="flex-1 min-w-0 h-6 px-2 rounded-md glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
             />
             <button
               type="button"
               title="Confirm rename"
               onClick={() => void handleRenameSubmit()}
-              className="h-6 w-6 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center shrink-0"
+              className="h-6 w-6 rounded-md glass-gem flex items-center justify-center shrink-0"
             >
               <Check size={11} strokeWidth={2} />
             </button>
@@ -558,18 +558,18 @@ export function EditorPanel() {
                 setRenaming(false);
                 setRenameDraft(activePreview.path);
               }}
-              className="h-6 w-6 rounded-md border border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center shrink-0"
+              className="h-6 w-6 rounded-md glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center shrink-0"
             >
               <X size={11} strokeWidth={1.75} />
             </button>
           </div>
         ) : (
           <div className="flex items-center gap-1.5 min-w-0 text-xs font-mono text-[var(--muted-foreground)]">
-            <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] text-[var(--accent)] shrink-0">
+            <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] text-[var(--accent)] shrink-0">
               {isBinary ? mediaKindBadge(activeKind) : langInfo.label}
             </span>
             {isExternal && (
-              <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[10px] text-[var(--muted-foreground)] shrink-0">
+              <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] text-[10px] text-[var(--muted-foreground)] shrink-0">
                 External
               </span>
             )}

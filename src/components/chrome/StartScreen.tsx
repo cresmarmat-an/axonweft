@@ -88,7 +88,7 @@ export function StartScreen() {
           <button
             type="button"
             onClick={() => void openFolderPicker()}
-            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_12px_30px_-10px_rgba(0,1,10,0.72)] flex items-center justify-between gap-4 transition-all duration-150"
+            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-4 transition-all duration-150"
           >
             <span className="flex items-center gap-3 text-[14px] font-medium text-[var(--foreground)]">
               <FolderOpen
@@ -107,7 +107,7 @@ export function StartScreen() {
           <button
             type="button"
             onClick={() => openSettings('appearance')}
-            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_12px_30px_-10px_rgba(0,1,10,0.72)] flex items-center justify-between gap-4 transition-all duration-150"
+            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-4 transition-all duration-150"
           >
             <span className="flex items-center gap-3 text-[14px] font-medium text-[var(--foreground)]">
               <SlidersHorizontal
@@ -154,7 +154,7 @@ export function StartScreen() {
                     type="button"
                     onClick={() => openSettings('providers')}
                     title={p.statusDetail}
-                    className="group w-full flex items-center justify-between gap-4 px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_10px_26px_-10px_rgba(0,1,10,0.68)] transition-all duration-150 text-left"
+                    className="group w-full flex items-center justify-between gap-4 px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.42)] transition-all duration-150 text-left"
                   >
                     <span className="flex items-center gap-3 min-w-0">
                       <span className="shrink-0 flex items-center">
@@ -205,7 +205,7 @@ export function StartScreen() {
                 return (
                   <div
                     key={folderPath}
-                    className="group relative flex items-center px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_10px_26px_-10px_rgba(0,1,10,0.68)] transition-all duration-150"
+                    className="group relative flex items-center px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.42)] transition-all duration-150"
                   >
                     <button
                       type="button"

@@ -364,11 +364,11 @@ function DockZone({
 
   const zoneDepthClass =
     zone === 'left'
-      ? 'z-[2] shadow-[10px_0_28px_-10px_rgba(0,1,10,0.68)]'
+      ? 'z-[2] shadow-[5px_0_14px_-6px_rgba(0,1,10,0.44)]'
       : zone === 'right'
-        ? 'z-[2] shadow-[-10px_0_28px_-10px_rgba(0,1,10,0.68)]'
+        ? 'z-[2] shadow-[-5px_0_14px_-6px_rgba(0,1,10,0.44)]'
         : zone === 'bottom'
-          ? 'z-[2] shadow-[0_-10px_28px_-10px_rgba(0,1,10,0.68)]'
+          ? 'z-[2] shadow-[0_-5px_14px_-6px_rgba(0,1,10,0.44)]'
           : 'z-[1]';
 
   return (

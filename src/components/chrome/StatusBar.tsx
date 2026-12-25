@@ -182,7 +182,7 @@ export function StatusBar() {
   const primaryWeeklyForPill = effectiveModelWeekly ?? effectiveWeekly;
 
   return (
-    <footer className="relative z-10 h-[26px] shrink-0 px-3.5 glass-footer shadow-[0_-6px_18px_-8px_rgba(0,2,12,0.72)] flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] overflow-x-auto whitespace-nowrap hairline-scroll">
+    <footer className="relative z-10 h-[26px] shrink-0 px-3.5 glass-footer shadow-[0_-3px_10px_-6px_rgba(0,2,12,0.46)] flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] overflow-x-auto whitespace-nowrap hairline-scroll">
       <div className="flex items-center gap-3 shrink-0">
         {rootPath ? (
           <button

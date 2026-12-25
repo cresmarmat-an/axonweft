@@ -57,7 +57,7 @@ export function ActivityUpdateButton() {
       onClick={handleClick}
       className={`relative w-9 h-9 rounded-lg flex items-center justify-center transition-all disabled:opacity-75 ${
         isReady
-          ? 'glass-neu-tile-active text-[var(--success)] shadow-[0_0_22px_-6px_var(--success)]'
+          ? 'glass-neu-tile-active text-[var(--success)] shadow-[0_0_12px_-4px_var(--success)]'
           : isAvailable
             ? 'glass-neu-tile-active'
             : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07]'

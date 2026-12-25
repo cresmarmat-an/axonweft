@@ -31,7 +31,6 @@ import {
   Maximize2,
   MessageSquare,
   Mic,
-  MicOff,
   MoreHorizontal,
   Network,
   PanelLeft,
@@ -57,6 +56,11 @@ import {
   resolveActiveModelSelection,
 } from '../../lib/providers';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import {
+  BrowserMicRecorder,
+  transcribeFloat32WithWhisper,
+  transcribeRecordingPayload,
+} from '../../lib/voiceRecorder';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -1269,12 +1273,14 @@ export function ChatPanel() {
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStarting, setVoiceStarting] = useState(false);
-  const [voiceInterim, setVoiceInterim] = useState('');
-  const [voiceEngineHint, setVoiceEngineHint] = useState<string | null>(null);
-  const [voiceAudioLevel, setVoiceAudioLevel] = useState(0);
-  const voiceInterimRef = useRef('');
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false);
+  const [voiceStatusText, setVoiceStatusText] = useState('');
+  const [voiceProgressPct, setVoiceProgressPct] = useState<number | null>(null);
+  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
+  const [voiceWaveNorm, setVoiceWaveNorm] = useState(0);
+  const voiceRawLevelRef = useRef(0);
   const voiceWantedRef = useRef(false);
-  const webSpeechRef = useRef<{ stop: () => void } | null>(null);
+  const browserRecorderRef = useRef<BrowserMicRecorder | null>(null);
 
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
   const prevRunningRef = useRef(isRunning);
@@ -1601,61 +1607,30 @@ export function ChatPanel() {
     let unlisten: (() => void) | null = null;
     void tauriApi.onVoiceEvent((ev) => {
       if (!active) return;
-      if (ev.status === 'listening') {
+      if (ev.status === 'recording' || ev.status === 'listening') {
         if (!voiceWantedRef.current) return;
         setVoiceStarting(false);
         setVoiceActive(true);
-        setVoiceEngineHint(ev.detail ?? null);
-        setVoiceAudioLevel(typeof ev.level === 'number' ? ev.level : 0);
+        voiceRawLevelRef.current = typeof ev.level === 'number' ? ev.level : 0;
         setComposerMode('write');
-        composerRef.current?.focus();
       } else if (ev.status === 'level') {
         if (!voiceWantedRef.current) return;
         if (typeof ev.level === 'number') {
-          setVoiceAudioLevel(ev.level);
-        }
-      } else if (ev.status === 'interim') {
-        if (!voiceWantedRef.current) return;
-        const chunk = (ev.text ?? '').trim();
-        voiceInterimRef.current = chunk;
-        setVoiceInterim(chunk);
-        if (typeof ev.level === 'number') {
-          setVoiceAudioLevel(ev.level);
-        }
-      } else if (ev.status === 'final') {
-        if (!voiceWantedRef.current) return;
-        const phrase = (ev.text ?? '').trim();
-        voiceInterimRef.current = '';
-        setVoiceInterim('');
-        if (typeof ev.level === 'number') {
-          setVoiceAudioLevel(ev.level);
-        }
-        if (phrase) {
-          setComposerMode('write');
-          setInput((prev) => {
-            if (!prev) return phrase;
-            return /\s$/.test(prev) ? `${prev}${phrase}` : `${prev} ${phrase}`;
-          });
+          voiceRawLevelRef.current = ev.level;
         }
       } else if (ev.status === 'stopped') {
-        voiceWantedRef.current = false;
-        setVoiceStarting(false);
-        setVoiceActive(false);
-        voiceInterimRef.current = '';
-        setVoiceInterim('');
-        setVoiceEngineHint(null);
-        setVoiceAudioLevel(0);
+        voiceRawLevelRef.current = 0;
       } else if (ev.status === 'error') {
         voiceWantedRef.current = false;
+        voiceRawLevelRef.current = 0;
         setVoiceStarting(false);
         setVoiceActive(false);
-        voiceInterimRef.current = '';
-        setVoiceInterim('');
-        setVoiceEngineHint(null);
-        setVoiceAudioLevel(0);
+        setVoiceTranscribing(false);
+        setVoiceStatusText('');
+        setVoiceProgressPct(null);
         useWorkspaceStore
           .getState()
-          .showToast(ev.detail || 'Voice dictation failed to start.', 'error');
+          .showToast(ev.detail || 'Microphone recording failed to start.', 'error');
       }
     }).then((fn) => {
       if (active) unlisten = fn;
@@ -1664,53 +1639,155 @@ export function ChatPanel() {
     return () => {
       active = false;
       voiceWantedRef.current = false;
+      voiceRawLevelRef.current = 0;
       if (unlisten) unlisten();
       void tauriApi.voiceStopDictation().catch(() => {});
     };
   }, []);
 
-  const stopVoiceDictation = useCallback(async () => {
-    voiceWantedRef.current = false;
-    const pendingInterim = voiceInterimRef.current.trim();
-    if (pendingInterim) {
-      voiceInterimRef.current = '';
-      setVoiceInterim('');
-      setInput((prev) => {
-        if (!prev) return pendingInterim;
-        return /\s$/.test(prev) ? `${prev}${pendingInterim}` : `${prev} ${pendingInterim}`;
-      });
+  /*
+      Smooth 60fps voice loudness envelope + live recording timer while the
+      red mic is active so the concentric wave rings swell immediately when
+      the user speaks louder and breathe gently between words.
+  */
+  useEffect(() => {
+    if (!voiceActive) {
+      setVoiceWaveNorm(0);
+      setVoiceElapsedSec(0);
+      return;
     }
-    if (webSpeechRef.current) {
-      try {
-        webSpeechRef.current.stop();
-      } catch {
-        /* ignore stop errors */
-      }
-      webSpeechRef.current = null;
-    }
-    setVoiceStarting(false);
-    setVoiceActive(false);
-    setVoiceEngineHint(null);
-    setVoiceAudioLevel(0);
-    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-    if (inTauri) {
-      try {
-        await tauriApi.voiceStopDictation();
-      } catch {
-        /* ignore */
-      }
-    }
+    const startedAt = Date.now();
+    let rafId = 0;
+    let smoothed = 0.08;
+    const timerId = window.setInterval(() => {
+      setVoiceElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 250);
+
+    const tick = (now: number) => {
+      const rawNorm = Math.max(0, Math.min(1, voiceRawLevelRef.current / 100));
+      const idleBreath = 0.06 + 0.04 * (0.5 + 0.5 * Math.sin(now * 0.0055));
+      const target = Math.max(idleBreath, rawNorm);
+      const alpha = target > smoothed ? 0.34 : 0.14;
+      smoothed += (target - smoothed) * alpha;
+      setVoiceWaveNorm(smoothed);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(timerId);
+    };
+  }, [voiceActive]);
+
+  const appendTranscribedText = useCallback((phrase: string) => {
+    const clean = phrase.trim();
+    if (!clean) return;
+    setComposerMode('write');
+    setInput((prev) => {
+      if (!prev) return clean;
+      return /\s$/.test(prev) ? `${prev}${clean}` : `${prev} ${clean}`;
+    });
+    window.setTimeout(() => composerRef.current?.focus(), 20);
   }, []);
 
+  const stopVoiceDictation = useCallback(
+    async (discard = false) => {
+      voiceWantedRef.current = false;
+      voiceRawLevelRef.current = 0;
+      setVoiceStarting(false);
+      setVoiceActive(false);
+
+      const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+      if (inTauri) {
+        try {
+          const payload = await tauriApi.voiceStopDictation();
+          if (discard || !payload) {
+            return;
+          }
+          if (payload.durationMs < 150) {
+            useWorkspaceStore
+              .getState()
+              .showToast('Recording was too short. Click the mic, speak, then click the red mic to convert.', 'info');
+            return;
+          }
+          setVoiceTranscribing(true);
+          setVoiceStatusText('Converting voice to text...');
+          setVoiceProgressPct(null);
+          const text = await transcribeRecordingPayload(
+            payload,
+            navigator.language || 'en-US',
+            (status, pct) => {
+              setVoiceStatusText(status);
+              setVoiceProgressPct(pct);
+            }
+          );
+          if (text) {
+            appendTranscribedText(text);
+          } else {
+            useWorkspaceStore
+              .getState()
+              .showToast('No speech detected in recording. Check your microphone level and try again.', 'info');
+          }
+        } catch (err) {
+          useWorkspaceStore
+            .getState()
+            .showToast(`Voice transcription failed: ${formatIpcError(err)}`, 'error');
+        } finally {
+          setVoiceTranscribing(false);
+          setVoiceStatusText('');
+          setVoiceProgressPct(null);
+        }
+        return;
+      }
+
+      const recorder = browserRecorderRef.current;
+      browserRecorderRef.current = null;
+      if (!recorder) return;
+
+      const samples = recorder.stop();
+      if (discard || samples.length < 1600) {
+        return;
+      }
+      setVoiceTranscribing(true);
+      setVoiceStatusText('Converting voice to text...');
+      setVoiceProgressPct(null);
+      try {
+        const text = await transcribeFloat32WithWhisper(samples, (status, pct) => {
+          setVoiceStatusText(status);
+          setVoiceProgressPct(pct);
+        });
+        if (text) {
+          appendTranscribedText(text);
+        } else {
+          useWorkspaceStore
+            .getState()
+            .showToast('No speech detected in recording.', 'info');
+        }
+      } catch (err) {
+        useWorkspaceStore
+          .getState()
+          .showToast(`Voice transcription failed: ${formatIpcError(err)}`, 'error');
+      } finally {
+        setVoiceTranscribing(false);
+        setVoiceStatusText('');
+        setVoiceProgressPct(null);
+      }
+    },
+    [appendTranscribedText]
+  );
+
   const toggleVoiceDictation = useCallback(async () => {
+    if (voiceTranscribing) return;
     if (voiceActive || voiceStarting) {
-      await stopVoiceDictation();
+      await stopVoiceDictation(false);
       return;
     }
     const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
     setComposerMode('write');
     if (inTauri) {
       voiceWantedRef.current = true;
+      voiceRawLevelRef.current = 0;
       setVoiceStarting(true);
       try {
         await tauriApi.voiceStartDictation(navigator.language || null);
@@ -1723,83 +1800,21 @@ export function ChatPanel() {
       return;
     }
 
-    type BrowserSpeechCtor = new () => {
-      continuous: boolean;
-      interimResults: boolean;
-      lang: string;
-      onstart: (() => void) | null;
-      onend: (() => void) | null;
-      onerror: ((ev: { error?: string }) => void) | null;
-      onresult: ((ev: {
-        resultIndex: number;
-        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-      }) => void) | null;
-      start: () => void;
-      stop: () => void;
-    };
-    const w = window as unknown as {
-      SpeechRecognition?: BrowserSpeechCtor;
-      webkitSpeechRecognition?: BrowserSpeechCtor;
-    };
-    const SpeechCtor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-    if (!SpeechCtor) {
-      useWorkspaceStore
-        .getState()
-        .showToast('Speech recognition is unavailable in this browser.', 'error');
-      return;
-    }
     try {
-      const recog = new SpeechCtor();
-      recog.continuous = true;
-      recog.interimResults = true;
-      recog.lang = navigator.language || 'en-US';
-      recog.onstart = () => {
-        setVoiceStarting(false);
-        setVoiceActive(true);
-      };
-      recog.onresult = (ev) => {
-        let interimBuf = '';
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const res = ev.results[i];
-          const txt = res[0]?.transcript?.trim() ?? '';
-          if (!txt) continue;
-          if (res.isFinal) {
-            setInput((prev) => {
-              if (!prev) return txt;
-              return /\s$/.test(prev) ? `${prev}${txt}` : `${prev} ${txt}`;
-            });
-          } else {
-            interimBuf = interimBuf ? `${interimBuf} ${txt}` : txt;
-          }
-        }
-        voiceInterimRef.current = interimBuf;
-        setVoiceInterim(interimBuf);
-      };
-      recog.onerror = (ev) => {
-        setVoiceStarting(false);
-        setVoiceActive(false);
-        voiceInterimRef.current = '';
-        setVoiceInterim('');
-        useWorkspaceStore
-          .getState()
-          .showToast(`Voice input error: ${ev.error || 'microphone unavailable'}`, 'error');
-      };
-      recog.onend = () => {
-        setVoiceStarting(false);
-        setVoiceActive(false);
-        voiceInterimRef.current = '';
-        setVoiceInterim('');
-        webSpeechRef.current = null;
-      };
-      webSpeechRef.current = recog;
       setVoiceStarting(true);
-      recog.start();
+      const recorder = new BrowserMicRecorder();
+      await recorder.start((lvl) => {
+        voiceRawLevelRef.current = lvl;
+      });
+      browserRecorderRef.current = recorder;
+      setVoiceStarting(false);
+      setVoiceActive(true);
     } catch (err) {
       setVoiceStarting(false);
       setVoiceActive(false);
       useWorkspaceStore.getState().showToast(formatIpcError(err), 'error');
     }
-  }, [voiceActive, voiceStarting, stopVoiceDictation]);
+  }, [voiceActive, voiceStarting, voiceTranscribing, stopVoiceDictation]);
 
   useEffect(() => {
     const onGlobalKey = (ev: KeyboardEvent) => {
@@ -2011,21 +2026,10 @@ export function ChatPanel() {
 
   const handleSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
-    const pendingVoice = voiceInterimRef.current.trim();
-    const combinedInput = pendingVoice
-      ? input
-        ? /\s$/.test(input)
-          ? `${input}${pendingVoice}`
-          : `${input} ${pendingVoice}`
-        : pendingVoice
-      : input;
     if (voiceActive || voiceStarting) {
-      voiceWantedRef.current = false;
-      voiceInterimRef.current = '';
-      setVoiceInterim('');
-      void stopVoiceDictation();
+      void stopVoiceDictation(true);
     }
-    const trimmed = combinedInput.trim();
+    const trimmed = input.trim();
     if (!trimmed && pendingAttachments.length === 0) return;
     if (isRunning) {
       if (trimmed) {
@@ -2055,7 +2059,7 @@ export function ChatPanel() {
       runSlashCommand(exactSlash.cmd);
       return;
     }
-    const prompt = combinedInput;
+    const prompt = input;
     setInput('');
     setComposerMode('write');
     stickToBottomRef.current = true;
@@ -3506,7 +3510,7 @@ export function ChatPanel() {
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl glass-composer overflow-hidden"
+            className="rounded-2xl glass-composer overflow-visible"
           >
             {showMdBar && (
               <div className="px-3.5 pt-2.5 pb-1 border-b border-[var(--border)] flex items-center justify-between gap-2">
@@ -3589,40 +3593,54 @@ export function ChatPanel() {
             )}
 
             <div className="px-4 pt-3 pb-2">
-              {(voiceActive || voiceStarting) && (
-                <div className="mb-2 px-3 py-2 rounded-xl bg-error/12 shadow-[0_6px_18px_-6px_rgba(0,1,10,0.7)] flex items-center justify-between gap-2.5 text-[11px]">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true">
-                      {[0.45, 0.8, 1.0, 0.65].map((mult, idx) => {
-                        const pct = Math.max(
-                          22,
-                          Math.min(100, Math.round((voiceAudioLevel * 2.2 + 12) * mult))
-                        );
-                        return (
-                          <span
-                            key={idx}
-                            style={{ height: `${pct}%` }}
-                            className="w-[3px] rounded-full bg-[var(--error)] transition-all duration-100"
-                          />
-                        );
-                      })}
-                    </span>
-                    <span className="font-medium text-[var(--error)] shrink-0">
-                      {voiceStarting ? 'Starting mic...' : 'Listening'}
-                    </span>
-                    <span className="text-[var(--foreground)] truncate">
-                      {voiceInterim
-                        ? `"${voiceInterim}"`
-                        : voiceEngineHint || 'Speak clearly (Ctrl+Shift+M to stop)'}
-                    </span>
+              {(voiceActive || voiceStarting || voiceTranscribing) && (
+                <div className="mb-2 px-3 py-2 rounded-xl bg-white/[0.04] shadow-[0_2px_8px_-3px_rgba(0,1,10,0.42)] flex items-center justify-between gap-2.5 text-[11px]">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {voiceTranscribing ? (
+                      <>
+                        <Loader2
+                          size={12}
+                          strokeWidth={2}
+                          className="animate-spin text-[var(--accent)] shrink-0"
+                        />
+                        <span className="font-medium text-[var(--foreground)] truncate">
+                          {voiceStatusText || 'Converting voice to text...'}
+                        </span>
+                        {voiceProgressPct !== null && (
+                          <span className="hidden sm:inline-block w-20 h-1.5 rounded-full glass-well overflow-hidden shrink-0">
+                            <span
+                              style={{ width: `${voiceProgressPct}%` }}
+                              className="block h-full glass-slider-fill transition-all"
+                            />
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-2 h-2 rounded-full bg-[#ef4444] animate-pulse shrink-0" />
+                        <span className="font-medium text-[#f87171] shrink-0">
+                          {voiceStarting
+                            ? 'Starting mic...'
+                            : `Recording ${Math.floor(voiceElapsedSec / 60)}:${String(
+                                voiceElapsedSec % 60
+                              ).padStart(2, '0')}`}
+                        </span>
+                        <span className="text-[var(--muted-foreground)] truncate">
+                          Speak now · press the red mic to convert to text
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void stopVoiceDictation()}
-                    className="px-2.5 py-0.5 rounded-md bg-error/20 text-[10px] font-mono text-[var(--error)] hover:bg-error/30 shrink-0 transition-colors"
-                  >
-                    Stop
-                  </button>
+                  {(voiceActive || voiceStarting) && !voiceTranscribing && (
+                    <button
+                      type="button"
+                      title="Cancel recording without transcribing"
+                      onClick={() => void stopVoiceDictation(true)}
+                      className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
+                    >
+                      <X size={11} strokeWidth={1.85} />
+                    </button>
+                  )}
                 </div>
               )}
               {composerMode === 'preview' ? (
@@ -3671,7 +3689,7 @@ export function ChatPanel() {
                     }
                     if (ev.key === 'Escape' && (voiceActive || voiceStarting)) {
                       ev.preventDefault();
-                      void stopVoiceDictation();
+                      void stopVoiceDictation(true);
                       return;
                     }
                     const activeListLen =
@@ -3769,32 +3787,62 @@ export function ChatPanel() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  title={
-                    voiceActive || voiceStarting
-                      ? 'Stop voice input (Ctrl+Shift+M)'
-                      : 'Voice dictation (Ctrl+Shift+M)'
-                  }
-                  onClick={() => void toggleVoiceDictation()}
-                  className={`h-8 rounded-lg flex items-center justify-center gap-1.5 text-xs shrink-0 ${
-                    voiceActive || voiceStarting
-                      ? 'px-3 bg-error/20 text-[var(--error)] font-medium shadow-[0_0_22px_-6px_var(--error)]'
-                      : 'w-8 glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                  }`}
-                >
-                  {voiceStarting ? (
-                    <Loader2 size={13} strokeWidth={2} className="animate-spin" />
-                  ) : voiceActive ? (
-                    <MicOff size={13} strokeWidth={2} />
-                  ) : (
-                    <Mic size={13} strokeWidth={1.75} />
+              <div className="flex items-center gap-2 shrink-0 overflow-visible">
+                <div className="relative flex items-center justify-center w-8 h-8 overflow-visible shrink-0">
+                  {voiceActive && (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          transform: `scale(${(1.22 + voiceWaveNorm * 1.18).toFixed(3)})`,
+                          opacity: Number((0.16 + voiceWaveNorm * 0.24).toFixed(3)),
+                        }}
+                        className="pointer-events-none absolute inset-0 rounded-full bg-[#ef4444] will-change-transform"
+                      />
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          transform: `scale(${(1.12 + voiceWaveNorm * 0.76).toFixed(3)})`,
+                          opacity: Number((0.24 + voiceWaveNorm * 0.30).toFixed(3)),
+                        }}
+                        className="pointer-events-none absolute inset-0 rounded-full bg-[#ef4444] will-change-transform"
+                      />
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          transform: `scale(${(1.04 + voiceWaveNorm * 0.38).toFixed(3)})`,
+                          opacity: Number((0.36 + voiceWaveNorm * 0.32).toFixed(3)),
+                        }}
+                        className="pointer-events-none absolute inset-0 rounded-full bg-[#f87171] will-change-transform"
+                      />
+                    </>
                   )}
-                  {(voiceActive || voiceStarting) && (
-                    <span>{voiceStarting ? 'Starting' : 'Listening'}</span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    disabled={voiceTranscribing}
+                    title={
+                      voiceTranscribing
+                        ? 'Converting voice to text...'
+                        : voiceActive || voiceStarting
+                          ? 'Stop recording and convert to words (Ctrl+Shift+M)'
+                          : 'Record voice input (Ctrl+Shift+M)'
+                    }
+                    onClick={() => void toggleVoiceDictation()}
+                    className={`relative z-10 h-8 w-8 flex items-center justify-center transition-all duration-150 disabled:opacity-75 ${
+                      voiceActive
+                        ? 'rounded-full bg-[#ef4444] hover:bg-[#dc2626] text-white shadow-[0_0_12px_rgba(239,68,68,0.55)]'
+                        : voiceStarting || voiceTranscribing
+                          ? 'rounded-full glass-pill text-[var(--accent)]'
+                          : 'rounded-lg glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    {voiceStarting || voiceTranscribing ? (
+                      <Loader2 size={14} strokeWidth={2} className="animate-spin" />
+                    ) : (
+                      <Mic size={14} strokeWidth={voiceActive ? 2.15 : 1.75} />
+                    )}
+                  </button>
+                </div>
                 {isRunning ? (
                   <>
                     {input.trim().length > 0 && (
@@ -3810,7 +3858,7 @@ export function ChatPanel() {
                       type="button"
                       title="Stop Active Turn"
                       onClick={() => void stopRun()}
-                      className="h-8 w-8 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_-4px_var(--error)]"
+                      className="h-8 w-8 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 shadow-[0_3px_10px_-3px_var(--error)]"
                     >
                       <Square size={11} strokeWidth={2} />
                     </button>
@@ -3818,7 +3866,7 @@ export function ChatPanel() {
                 ) : (
                   <button
                     type="submit"
-                    disabled={!input.trim() && !voiceInterim.trim() && pendingAttachments.length === 0}
+                    disabled={!input.trim() && pendingAttachments.length === 0}
                     title="Send (Enter)"
                     className="h-8 w-8 rounded-lg glass-gem flex items-center justify-center shrink-0 disabled:opacity-35"
                   >

@@ -818,6 +818,7 @@ process.stdin.on('end', () => process.exit(0));
             antigravity_transport: "acp".to_string(),
             custom_binary_override: Some(shim_path.display().to_string()),
             custom_cli: None,
+            custom_api_provider: None,
             direct_api_vendor: crate::types::DirectApiVendor::Anthropic,
             direct_api_base_url: None,
             local_ai_backend: "auto".to_string(),

@@ -95,7 +95,7 @@ export function TitleBar() {
   }
 
   return (
-    <header className="relative z-20 h-[38px] shrink-0 px-2.5 bg-white/[0.02] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.72)] backdrop-blur-xl flex items-center justify-between gap-2 select-none">
+    <header className="relative z-20 h-[38px] shrink-0 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.48)] backdrop-blur-xl flex items-center justify-between gap-2 select-none">
       <div className="flex items-center gap-1.5 min-w-0 flex-1 h-full">
         <button
           ref={menuBtnRef}
@@ -115,7 +115,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => setTrustModalOpen(true)}
-            className="h-5 px-2 rounded-md bg-warning/15 shadow-[0_0_14px_-4px_var(--warning)] text-[10px] font-mono text-[var(--warning)] shrink-0"
+            className="h-5 px-2 rounded-md bg-warning/15 shadow-[0_0_8px_-3px_var(--warning)] text-[10px] font-mono text-[var(--warning)] shrink-0"
           >
             Restricted
           </button>

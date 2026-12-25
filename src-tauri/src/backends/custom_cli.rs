@@ -35,6 +35,7 @@ pub async fn run(
         req.model.trim()
     };
     let mut expanded_args: Vec<String> = Vec::new();
+    let mut prompt_injected_in_args = false;
     let mut idx = 0usize;
     while idx < custom.args_template.len() {
         let arg = &custom.args_template[idx];
@@ -48,18 +49,35 @@ pub async fn run(
             idx += 2;
             continue;
         }
+        if arg.contains("{prompt}") {
+            prompt_injected_in_args = true;
+        }
         let expanded = arg
             .replace("{model}", model_val)
-            .replace("{effort}", req.effort.as_cli_flag());
+            .replace("{effort}", req.effort.as_cli_flag())
+            .replace("{prompt}", &req.prompt);
         if !expanded.is_empty() {
             expanded_args.push(expanded);
         }
         idx += 1;
     }
+    if !prompt_injected_in_args && custom.prompt_mode.eq_ignore_ascii_case("arg") {
+        expanded_args.push(req.prompt.clone());
+        prompt_injected_in_args = true;
+    }
     cmd.args(expanded_args);
+    for (k, v) in &custom.env_vars {
+        if !k.trim().is_empty() {
+            cmd.env(k.trim(), v);
+        }
+    }
 
     cmd.current_dir(&req.workspace_root);
-    cmd.stdin(Stdio::piped());
+    cmd.stdin(if prompt_injected_in_args && custom.protocol != CustomCliProtocol::Acp {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    });
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     configure_tokio_command(&mut cmd);
@@ -80,7 +98,7 @@ pub async fn run(
             let mut line = serde_json::to_string(&init)?;
             line.push('\n');
             stdin.write_all(line.as_bytes()).await?;
-        } else {
+        } else if !prompt_injected_in_args {
             stdin.write_all(req.prompt.as_bytes()).await?;
         }
         stdin.flush().await?;

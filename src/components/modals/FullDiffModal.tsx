@@ -173,14 +173,14 @@ export function FullDiffModal() {
               <button
                 type="button"
                 onClick={() => void resolveDiffApproval(diff.requestId!, false, messageId)}
-                className="h-8 px-3.5 rounded-xl bg-error/15 hover:bg-error/25 shadow-[0_6px_16px_-6px_rgba(0,1,10,0.7)] text-xs text-[var(--error)] font-medium transition-colors"
+                className="h-8 px-3.5 rounded-xl bg-error/15 hover:bg-error/25 shadow-[0_3px_10px_-4px_rgba(0,1,10,0.46)] text-xs text-[var(--error)] font-medium transition-colors"
               >
                 Deny Edit
               </button>
               <button
                 type="button"
                 onClick={() => void resolveDiffApproval(diff.requestId!, true, messageId)}
-                className="h-8 px-4 rounded-xl bg-[var(--success)] text-[var(--background)] shadow-[0_8px_22px_-6px_var(--success)] text-xs font-medium flex items-center gap-1.5 hover:opacity-95 transition-opacity"
+                className="h-8 px-4 rounded-xl bg-[var(--success)] text-[var(--background)] shadow-[0_4px_12px_-4px_var(--success)] text-xs font-medium flex items-center gap-1.5 hover:opacity-95 transition-opacity"
               >
                 <Check size={14} strokeWidth={2} />
                 <span>Approve &amp; Apply</span>

@@ -469,8 +469,8 @@ function CanvasInner() {
       className="relative flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden"
       onClick={() => setContextMenu(null)}
     >
-      <div className="h-9 px-2.5 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
+      <div className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
           {workflows.map((wf) => {
             const active = wf.id === activeWorkflowId;
             const isRenaming = renamingWfId === wf.id;
@@ -485,10 +485,10 @@ function CanvasInner() {
                   setWfNameDraft(wf.name);
                 }}
                 title={`${wf.name} (${wf.graph.nodes.length} nodes) - double-click to rename`}
-                className={`group/wftab h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[180px] ${
+                className={`group/wftab h-7 pl-2.5 pr-1.5 rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[180px] ${
                   active
-                    ? 'tab-elevated text-[var(--foreground)] font-medium'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
+                    ? 'tab-pill-active'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
                 }`}
               >
                 {isRenaming ? (
@@ -521,7 +521,7 @@ function CanvasInner() {
                         setRenamingWfId(null);
                       }
                     }}
-                    className="w-28 h-5 px-1 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)] focus:outline-none"
+                    className="w-28 h-5 px-1.5 rounded-md glass-well text-[11px] text-[var(--foreground)] focus:outline-none"
                   />
                 ) : (
                   <>
@@ -855,6 +855,8 @@ function CanvasInner() {
           nodes={rfNodes}
           edges={rfEdges}
           nodeTypes={NODE_TYPES}
+          elevateEdgesOnSelect={false}
+          elevateNodesOnSelect
           onNodesChange={handleNodesChange}
           onConnect={handleConnect}
           onEdgeClick={(_, edge) => {
@@ -1030,7 +1032,7 @@ function CanvasInner() {
         </div>
 
         {canvasDrawerTab && (
-          <aside className="w-[320px] max-w-[44%] shrink-0 glass-dock-pane shadow-[-12px_0_32px_-8px_rgba(0,1,10,0.72)] flex flex-col overflow-hidden">
+          <aside className="w-[320px] max-w-[44%] shrink-0 glass-dock-pane shadow-[-5px_0_14px_-6px_rgba(0,1,10,0.44)] flex flex-col overflow-hidden">
             <div className="h-9 px-2.5 bg-white/[0.02] flex items-center justify-between gap-1 shrink-0">
               <div className="flex items-center gap-1">
                 <button

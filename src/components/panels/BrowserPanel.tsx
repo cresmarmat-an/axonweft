@@ -249,7 +249,7 @@ export function BrowserPanel() {
       onWheel={handleWheelZoom}
       className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden"
     >
-      <div className="h-9 px-2 bg-white/[0.02] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
+      <div className="h-10 px-2.5 bg-white/[0.02] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5 shrink-0">
         {browserTabs.map((tab) => {
           const isActive = tab.id === activeTab.id;
           return (
@@ -257,9 +257,9 @@ export function BrowserPanel() {
               key={tab.id}
               onClick={() => selectBrowserTab(tab.id)}
               title={tab.url}
-              className={`group h-6 pl-2.5 pr-1 rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[176px] ${
+              className={`group h-7 pl-2.5 pr-1.5 rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[176px] ${
                 isActive
-                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  ? 'tab-pill-active'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
               }`}
             >
@@ -293,7 +293,7 @@ export function BrowserPanel() {
         </button>
       </div>
 
-      <div className="px-2.5 py-2 bg-white/[0.015] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center gap-1.5 shrink-0">
+      <div className="px-2.5 py-2 bg-white/[0.015] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.40)] flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           title="Back"

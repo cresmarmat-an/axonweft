@@ -204,7 +204,7 @@ async fn probe_ollama_tags(client: &reqwest::Client, base_url: &str) -> Option<V
 
 pub async fn discover_local_ai_endpoints(global: &GlobalConfig) -> Vec<LocalAiEndpointStatus> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(950))
+        .timeout(Duration::from_millis(2500))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -642,7 +642,7 @@ pub async fn start_or_test_local_ai(
 
 async fn resolve_active_local_endpoint(req: &BackendRequest) -> AxonResult<String> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(950))
+        .timeout(Duration::from_millis(2500))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 

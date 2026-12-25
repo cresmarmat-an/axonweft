@@ -90,8 +90,8 @@ export function ProviderIcon({ providerId, size = 14 }: ProviderIconProps) {
       />
     );
   }
-  if (providerId === 'direct_api') {
-    return <Zap size={size} strokeWidth={1.75} className="shrink-0" />;
+  if (providerId === 'direct_api' || providerId.startsWith('api-')) {
+    return <Zap size={size} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />;
   }
   return <Terminal size={size} strokeWidth={1.75} className="shrink-0" />;
 }

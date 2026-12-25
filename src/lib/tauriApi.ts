@@ -3,12 +3,16 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
   AgentEvent,
+  ApiProviderTestResult,
   BackgroundTaskInfo,
   BrowserFetchResult,
   ChatAttachment,
   ChatMessage,
   ChatSession,
   CompiledSpec,
+  CustomApiProviderConfig,
+  CustomCliConfig,
+  CustomCliTestResult,
   FileEntry,
   FilePreview,
   FlowContinuationState,
@@ -36,6 +40,7 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
   VoiceDictationEvent,
+  VoiceRecordingResult,
   WorkflowCanvas,
   WorkspaceLoadResult,
 } from '../types/domain';
@@ -373,6 +378,21 @@ export const tauriApi = {
       folderPath: folderPath ?? null,
     }),
 
+  detectSingleProvider: (providerId: string, folderPath?: string | null) =>
+    invoke<ProviderDetection | null>('detect_single_provider', {
+      providerId,
+      folderPath: folderPath ?? null,
+    }),
+
+  testApiProvider: (provider: CustomApiProviderConfig, apiKeyOverride?: string | null) =>
+    invoke<ApiProviderTestResult>('test_api_provider', {
+      provider,
+      apiKeyOverride: apiKeyOverride ?? null,
+    }),
+
+  testCustomCli: (cli: CustomCliConfig) =>
+    invoke<CustomCliTestResult>('test_custom_cli', { cli }),
+
   discoverLocalAi: () => invoke<LocalAiEndpointStatus[]>('discover_local_ai'),
 
   startLocalAiServer: (backend: string, baseUrl?: string | null) =>
@@ -445,7 +465,13 @@ export const tauriApi = {
   voiceStartDictation: (language?: string | null) =>
     invoke<void>('voice_start_dictation', { language: language ?? null }),
 
-  voiceStopDictation: () => invoke<boolean>('voice_stop_dictation'),
+  voiceStopDictation: () => invoke<VoiceRecordingResult | null>('voice_stop_dictation'),
+
+  voiceTranscribeOffline: (wavBase64: string, language?: string | null) =>
+    invoke<string>('voice_transcribe_offline', {
+      wavBase64,
+      language: language ?? null,
+    }),
 
   stopActiveRun: () => invoke<boolean>('stop_active_run'),
 

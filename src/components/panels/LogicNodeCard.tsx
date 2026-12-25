@@ -226,13 +226,13 @@ export const LogicNodeCard = memo(function LogicNodeCard({
 
   const depthTone =
     node.runState === 'failed'
-      ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_28px_-6px_var(--error)]'
+      ? 'shadow-[0_10px_24px_-6px_rgba(0,1,10,0.68),0_0_14px_-4px_var(--error)]'
       : node.runState === 'waiting_approval'
-        ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_28px_-6px_var(--warning)]'
+        ? 'shadow-[0_10px_24px_-6px_rgba(0,1,10,0.68),0_0_14px_-4px_var(--warning)]'
         : node.runState === 'running'
-          ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_32px_-6px_var(--accent)]'
+          ? 'shadow-[0_10px_24px_-6px_rgba(0,1,10,0.68),0_0_16px_-4px_var(--accent)]'
           : selected
-            ? 'shadow-[0_20px_44px_-8px_rgba(0,1,10,0.94),0_0_28px_-8px_var(--accent)]'
+            ? 'shadow-[0_12px_26px_-6px_rgba(0,1,10,0.72),0_0_14px_-5px_var(--accent)]'
             : '';
 
   const activeProviderId = node.provider ?? resolvedDefault.providerId;
@@ -299,7 +299,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
       )}
 
       <div
-        className={`relative rounded-2xl glass-card transition-shadow ${depthTone}`}
+        className={`relative rounded-2xl glass-node-card transition-shadow ${depthTone}`}
       >
         <div
           style={{

@@ -88,9 +88,16 @@ fn locate_binary_on_host(binary_name: &str) -> Option<PathBuf> {
         extra_dirs.push(home.join(".local").join("bin"));
         extra_dirs.push(home.join(".cargo").join("bin"));
         extra_dirs.push(home.join(".gemini").join("bin"));
+        extra_dirs.push(home.join(".bun").join("bin"));
+        extra_dirs.push(home.join(".volta").join("bin"));
+        extra_dirs.push(home.join("scoop").join("shims"));
     }
     if let Some(config) = dirs::config_dir() {
         extra_dirs.push(config.join("npm"));
+    }
+    if let Some(local_data) = dirs::data_local_dir() {
+        extra_dirs.push(local_data.join("pnpm"));
+        extra_dirs.push(local_data.join("Programs"));
     }
 
     let extensions: &[&str] = if cfg!(windows) {
@@ -172,6 +179,25 @@ pub fn run_probe_resolved(
     timeout_secs: u64,
     removed_env_vars: &[&str],
 ) -> AxonResult<ProbeOutput> {
+    run_probe_resolved_with_env(resolved, args, cwd, timeout_secs, removed_env_vars, &[])
+}
+
+/*
+    Execute a non-interactive CLI probe while draining stdout and stderr on
+    dedicated reader threads so Windows' 4KB anonymous pipe buffer can never
+    deadlock verbose outputs (such as `models` catalogs). Assigns the child to
+    a kill-on-close Job Object so timeouts cleanly tear down the entire tree.
+*/
+pub fn run_probe_resolved_with_env(
+    resolved: &ResolvedCommand,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout_secs: u64,
+    removed_env_vars: &[&str],
+    extra_env_vars: &[(&str, &str)],
+) -> AxonResult<ProbeOutput> {
+    use std::io::Read;
+
     let mut cmd = Command::new(&resolved.program);
     cmd.args(&resolved.prefix_args);
     cmd.args(args);
@@ -186,31 +212,66 @@ pub fn run_probe_resolved(
     for env_var in removed_env_vars {
         cmd.env_remove(env_var);
     }
+    for (k, v) in extra_env_vars {
+        if !k.trim().is_empty() {
+            cmd.env(k.trim(), v);
+        }
+    }
 
+    let job = JobProcessHandle::new_kill_on_close();
     let mut child = cmd.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    job.assign_pid(child.id());
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
 
     loop {
         match child.try_wait()? {
             Some(status) => {
-                let output = child.wait_with_output()?;
+                let stdout_bytes = stdout_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr_bytes = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 return Ok(ProbeOutput {
                     success: status.success(),
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
                     exit_code: status.code(),
                 });
             }
             None => {
                 if Instant::now() >= deadline {
+                    job.terminate_tree();
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err(AxonError::ProcessFailed(format!(
                         "Probe timed out after {timeout_secs}s: {}",
                         resolved.display_path
                     )));
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
     }

@@ -394,8 +394,8 @@ export function TerminalPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
-      <div className="h-10 px-3 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1">
+      <div className="h-10 px-3 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
           {tabs.map((tab) => {
             const isAct = tab.id === activeId;
             const isRenaming = renamingTabId === tab.id;
@@ -413,7 +413,7 @@ export function TerminalPanel() {
                   isRenaming ? 'max-w-[208px]' : 'max-w-[184px]'
                 } ${
                   isAct
-                    ? 'bg-white/[0.09] text-[var(--foreground)] font-medium shadow-[0_3px_12px_-4px_rgba(0,1,10,0.75)]'
+                    ? 'tab-pill-active'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
                 }`}
               >
@@ -495,7 +495,7 @@ export function TerminalPanel() {
                 key={cmd}
                 type="button"
                 onClick={() => void tauriApi.terminalWrite(activeId, `${cmd}\r`)}
-                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] shadow-[0_3px_10px_-4px_rgba(0,1,10,0.65)] font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
+                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] shadow-[0_1px_4px_-1px_rgba(0,1,10,0.40)] font-mono text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors shrink-0"
               >
                 {cmd}
               </button>
@@ -505,7 +505,7 @@ export function TerminalPanel() {
             type="button"
             title="Send recent terminal output to AI Chat for debugging"
             onClick={debugRecentOutputInChat}
-            className="h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/22 shadow-[0_3px_12px_-4px_rgba(0,1,10,0.68)] text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 transition-colors shrink-0"
+            className="h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/22 shadow-[0_1px_5px_-1px_rgba(0,1,10,0.42)] text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 transition-colors shrink-0"
           >
             <Sparkles size={11} strokeWidth={1.75} />
             <span className="hidden sm:inline">Debug in Chat</span>

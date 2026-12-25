@@ -1,71 +1,37 @@
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use base64::Engine as _;
 use tauri::{AppHandle, Emitter};
 use crate::error::{AxonError, AxonResult};
-use crate::process::{configure_std_command, JobProcessHandle};
-use crate::types::VoiceDictationEvent;
+use crate::process::configure_std_command;
+use crate::types::{VoiceDictationEvent, VoiceRecordingResult};
+
+pub const VOICE_SAMPLE_RATE: u32 = 16_000;
+const CHUNK_SAMPLES: usize = 640; /* 40ms at 16 kHz -> smooth 25 fps loudness updates */
+const RING_BUFFERS: usize = 8; /* 320ms jitter buffer */
+const MAX_RECORD_SECONDS: usize = 300; /* 5 minute safety cap */
+const MAX_RECORD_SAMPLES: usize = (VOICE_SAMPLE_RATE as usize) * MAX_RECORD_SECONDS;
 
 type VoiceEventSink = Arc<dyn Fn(VoiceDictationEvent) + Send + Sync + 'static>;
 
-struct VoiceStopSignal {
-    cancelled: AtomicBool,
-    completed_status: Mutex<Option<i32>>,
-    cv: Condvar,
-}
-
-impl VoiceStopSignal {
-    fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            completed_status: Mutex::new(None),
-            cv: Condvar::new(),
-        }
-    }
-
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        if let Ok(_guard) = self.completed_status.lock() {
-            self.cv.notify_all();
-        }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-
-    #[cfg(windows)]
-    fn notify_completed(&self, status_code: i32) {
-        if let Ok(mut guard) = self.completed_status.lock() {
-            *guard = Some(status_code);
-            self.cv.notify_all();
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ActiveVoiceSession {
+struct ActiveRecordingSession {
     session_id: u64,
-    signal: Arc<VoiceStopSignal>,
-    job: JobProcessHandle,
+    stop_flag: Arc<AtomicBool>,
+    result_rx: Mutex<Option<mpsc::Receiver<Option<VoiceRecordingResult>>>>,
 }
 
 /*
-    Manages native Windows speech-to-text dictation sessions on a dedicated
-    panic-safe OS worker thread (no Tokio runtime required). Uses Windows
-    offline System.Speech.Recognition.SpeechRecognitionEngine (SAPI desktop
-    recognizer) as the primary engine because unpackaged Win32 executables
-    reliably capture live microphone audio, emit real-time AudioLevel meter
-    telemetry (0..100), interim hypotheses, and final transcripts without
-    Online Speech privacy consent blocks. Automatically falls back to WinRT
-    SpeechRecognizer when no desktop SAPI recognizer pack is installed.
+    Native Windows 16 kHz mono 16-bit PCM audio recorder powered directly by
+    Win32 `winmm.dll` (`waveInOpen` / `waveInAddBuffer` / `waveInStart`).
+    Starts in <10ms with zero shell overhead, streams 25 fps perceptual RMS
+    loudness telemetry (0..100) to animate the reactive voice waves around the
+    mic button, and flushes all buffered samples on stop into a clean PCM/WAV
+    payload ready for local neural Whisper speech-to-text transcription.
 */
 #[derive(Clone)]
 pub struct VoiceDictationManager {
-    active: Arc<Mutex<Option<ActiveVoiceSession>>>,
+    active: Arc<Mutex<Option<Arc<ActiveRecordingSession>>>>,
     next_id: Arc<AtomicU64>,
 }
 
@@ -79,105 +45,118 @@ impl Default for VoiceDictationManager {
 }
 
 impl VoiceDictationManager {
-    pub fn start(&self, app: AppHandle, language: Option<String>) -> AxonResult<()> {
+    pub fn start(&self, app: AppHandle, _language: Option<String>) -> AxonResult<()> {
         let sink: VoiceEventSink = Arc::new(move |ev| {
             let _ = app.emit("voice://event", &ev);
         });
-        self.start_with_sink(language, sink)
+        self.start_with_sink(sink)
     }
 
     pub fn stop(&self, app: Option<&AppHandle>) -> bool {
-        let stopped = self.stop_internal();
-        if stopped {
-            if let Some(handle) = app {
-                let _ = handle.emit(
-                    "voice://event",
-                    VoiceDictationEvent {
-                        status: "stopped".to_string(),
-                        text: None,
-                        detail: None,
-                        level: None,
-                    },
-                );
-            }
-        }
-        stopped
+        self.stop_and_collect(app).is_some()
     }
 
-    fn stop_internal(&self) -> bool {
+    pub fn stop_and_collect(&self, app: Option<&AppHandle>) -> Option<VoiceRecordingResult> {
         let prev = self.active.lock().ok().and_then(|mut g| g.take());
-        if let Some(session) = prev {
-            session.signal.cancel();
-            session.job.terminate_tree();
-            return true;
+        let session = prev?;
+        session.stop_flag.store(true, Ordering::Release);
+
+        let rx = session.result_rx.lock().ok().and_then(|mut g| g.take());
+        let recorded = rx.and_then(|receiver| {
+            receiver
+                .recv_timeout(Duration::from_millis(2500))
+                .ok()
+                .flatten()
+        });
+
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "voice://event",
+                VoiceDictationEvent {
+                    status: "stopped".to_string(),
+                    text: None,
+                    detail: None,
+                    level: Some(0),
+                },
+            );
         }
-        false
+
+        recorded
     }
 
-    fn start_with_sink(&self, language: Option<String>, emit: VoiceEventSink) -> AxonResult<()> {
-        self.stop_internal();
+    fn start_with_sink(&self, emit: VoiceEventSink) -> AxonResult<()> {
+        let _ = self.stop_and_collect(None);
 
         if !cfg!(windows) {
             return Err(AxonError::ProcessFailed(
-                "Native voice dictation is only available on Windows.".to_string(),
+                "Native microphone capture is only available on Windows.".to_string(),
             ));
         }
 
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let signal = Arc::new(VoiceStopSignal::new());
-        let job = JobProcessHandle::new_kill_on_close();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = mpsc::channel::<Option<VoiceRecordingResult>>();
+
+        let session = Arc::new(ActiveRecordingSession {
+            session_id,
+            stop_flag: stop_flag.clone(),
+            result_rx: Mutex::new(Some(result_rx)),
+        });
+
         if let Ok(mut guard) = self.active.lock() {
-            *guard = Some(ActiveVoiceSession {
-                session_id,
-                signal: signal.clone(),
-                job: job.clone(),
-            });
+            *guard = Some(session);
         }
 
-        let clean_lang = sanitize_language_tag(language.as_deref());
         let active_ref = self.active.clone();
 
         std::thread::Builder::new()
-            .name(format!("axonweft-voice-{session_id}"))
+            .name(format!("axonweft-voice-rec-{session_id}"))
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(windows)]
-                    run_windows_voice_worker(&clean_lang, &signal, &job, &emit);
+                    {
+                        record_windows_wave_in(&stop_flag, &emit)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        None
+                    }
                 }));
-                if outcome.is_err() && !signal.is_cancelled() {
-                    emit(VoiceDictationEvent {
-                        status: "error".to_string(),
-                        text: None,
-                        detail: Some(
-                            "Voice recognition worker encountered an unexpected error.".to_string(),
-                        ),
-                        level: None,
-                    });
+
+                match outcome {
+                    Ok(recording) => {
+                        let _ = result_tx.send(recording);
+                    }
+                    Err(_) => {
+                        if !stop_flag.load(Ordering::Acquire) {
+                            emit(VoiceDictationEvent {
+                                status: "error".to_string(),
+                                text: None,
+                                detail: Some(
+                                    "Audio recorder encountered an unexpected error.".to_string(),
+                                ),
+                                level: Some(0),
+                            });
+                        }
+                        let _ = result_tx.send(None);
+                    }
                 }
+
                 clear_session_if_matching(&active_ref, session_id);
             })
             .map_err(|err| {
                 clear_session_if_matching(&self.active, session_id);
-                AxonError::ProcessFailed(format!("Failed to launch voice worker thread: {err}"))
+                AxonError::ProcessFailed(format!("Failed to launch audio recorder thread: {err}"))
             })?;
 
         Ok(())
     }
 }
 
-fn sanitize_language_tag(language: Option<&str>) -> String {
-    language
-        .map(str::trim)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 20
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
-        .unwrap_or("")
-        .to_string()
-}
-
-fn clear_session_if_matching(active: &Arc<Mutex<Option<ActiveVoiceSession>>>, session_id: u64) {
+fn clear_session_if_matching(
+    active: &Arc<Mutex<Option<Arc<ActiveRecordingSession>>>>,
+    session_id: u64,
+) {
     if let Ok(mut guard) = active.lock() {
         if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
             *guard = None;
@@ -185,398 +164,288 @@ fn clear_session_if_matching(active: &Arc<Mutex<Option<ActiveVoiceSession>>>, se
     }
 }
 
-#[cfg(windows)]
-enum SystemSpeechOutcome {
-    StoppedCleanly,
-    FallbackWinRt,
-    FatalError(String),
+/*
+    Compute a responsive perceptual loudness level (0..100) from 16-bit mono PCM
+    samples using RMS energy with a light noise floor gate and gamma curve so
+    ambient silence stays near 0 while normal speech animates cleanly from
+    25..85 and louder speech swells to 90..100.
+*/
+pub fn compute_pcm_rms_level(samples: &[i16]) -> u8 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sum_sq: f64 = 0.0;
+    for &s in samples {
+        let norm = (s as f64) / 32768.0;
+        sum_sq += norm * norm;
+    }
+    let rms = (sum_sq / (samples.len() as f64)).sqrt();
+    if rms < 0.0035 {
+        return 0;
+    }
+    let scaled = ((rms / 0.16).powf(0.58) * 100.0).clamp(0.0, 100.0);
+    scaled.round() as u8
+}
+
+/*
+    Encode 16-bit signed little-endian mono PCM samples into a standard 44-byte
+    RIFF/WAVE container.
+*/
+pub fn encode_pcm16_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate * 2;
+    let block_align: u16 = 2;
+    let bits_per_sample: u16 = 16;
+
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); /* PCM */
+    out.extend_from_slice(&1u16.to_le_bytes()); /* Mono */
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+fn build_recording_result(samples: &[i16], peak_level: u8) -> VoiceRecordingResult {
+    let mut pcm_bytes = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let wav_bytes = encode_pcm16_wav(samples, VOICE_SAMPLE_RATE);
+    let duration_ms = ((samples.len() as u64) * 1000) / (VOICE_SAMPLE_RATE as u64);
+
+    VoiceRecordingResult {
+        sample_rate: VOICE_SAMPLE_RATE,
+        duration_ms,
+        pcm_base64: base64::engine::general_purpose::STANDARD.encode(&pcm_bytes),
+        wav_base64: base64::engine::general_purpose::STANDARD.encode(&wav_bytes),
+        peak_level,
+    }
 }
 
 #[cfg(windows)]
-enum WinRtOutcome {
-    StoppedCleanly,
-    FatalMicError(String),
-}
-
-#[cfg(windows)]
-fn run_windows_voice_worker(
-    clean_lang: &str,
-    signal: &Arc<VoiceStopSignal>,
-    job: &JobProcessHandle,
+fn record_windows_wave_in(
+    stop_flag: &Arc<AtomicBool>,
     emit: &VoiceEventSink,
-) {
-    match run_system_speech_primary(clean_lang, signal, job, emit) {
-        SystemSpeechOutcome::StoppedCleanly => {
-            if !signal.is_cancelled() {
-                emit(VoiceDictationEvent {
-                    status: "stopped".to_string(),
-                    text: None,
-                    detail: None,
-                    level: None,
-                });
-            }
+) -> Option<VoiceRecordingResult> {
+    use std::mem::size_of;
+    use windows_sys::Win32::Media::Audio::{
+        waveInAddBuffer, waveInClose, waveInGetNumDevs, waveInOpen, waveInPrepareHeader,
+        waveInReset, waveInStart, waveInStop, waveInUnprepareHeader, CALLBACK_NULL, HWAVEIN,
+        WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE, WHDR_PREPARED,
+    };
+
+    unsafe {
+        if waveInGetNumDevs() == 0 {
+            emit(VoiceDictationEvent {
+                status: "error".to_string(),
+                text: None,
+                detail: Some(
+                    "No microphone device detected. Connect a microphone and enable Windows Microphone privacy access.".to_string(),
+                ),
+                level: Some(0),
+            });
+            return None;
         }
-        SystemSpeechOutcome::FatalError(msg) => {
-            if !signal.is_cancelled() {
+
+        let wfx = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: VOICE_SAMPLE_RATE,
+            nAvgBytesPerSec: VOICE_SAMPLE_RATE * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+
+        let mut hwi: HWAVEIN = std::ptr::null_mut();
+        let open_res = waveInOpen(
+            &mut hwi,
+            WAVE_MAPPER,
+            &wfx,
+            0,
+            0,
+            CALLBACK_NULL,
+        );
+        if open_res != 0 || hwi.is_null() {
+            emit(VoiceDictationEvent {
+                status: "error".to_string(),
+                text: None,
+                detail: Some(format!(
+                    "Unable to open default microphone (code {open_res}). Check Windows Microphone access and recording device."
+                )),
+                level: Some(0),
+            });
+            return None;
+        }
+
+        let chunk_bytes = CHUNK_SAMPLES * 2;
+        let mut backing_buffers: Vec<Box<[u8]>> = (0..RING_BUFFERS)
+            .map(|_| vec![0u8; chunk_bytes].into_boxed_slice())
+            .collect();
+        let mut headers: Vec<Box<WAVEHDR>> = Vec::with_capacity(RING_BUFFERS);
+        let hdr_size = size_of::<WAVEHDR>() as u32;
+
+        for buf in &mut backing_buffers {
+            let mut hdr = Box::new(WAVEHDR {
+                lpData: buf.as_mut_ptr(),
+                dwBufferLength: chunk_bytes as u32,
+                dwBytesRecorded: 0,
+                dwUser: 0,
+                dwFlags: 0,
+                dwLoops: 0,
+                lpNext: std::ptr::null_mut(),
+                reserved: 0,
+            });
+            let prep = waveInPrepareHeader(hwi, hdr.as_mut(), hdr_size);
+            if prep != 0 {
+                for prev in &mut headers {
+                    let _ = waveInUnprepareHeader(hwi, prev.as_mut(), hdr_size);
+                }
+                let _ = waveInClose(hwi);
                 emit(VoiceDictationEvent {
                     status: "error".to_string(),
                     text: None,
-                    detail: Some(msg),
-                    level: None,
+                    detail: Some(format!("Failed to prepare audio buffer (code {prep}).")),
+                    level: Some(0),
                 });
+                return None;
             }
-        }
-        SystemSpeechOutcome::FallbackWinRt => {
-            if !signal.is_cancelled() {
-                match run_winrt_continuous_dictation(clean_lang, signal, emit) {
-                    WinRtOutcome::StoppedCleanly => {
-                        if !signal.is_cancelled() {
-                            emit(VoiceDictationEvent {
-                                status: "stopped".to_string(),
-                                text: None,
-                                detail: None,
-                                level: None,
-                            });
-                        }
-                    }
-                    WinRtOutcome::FatalMicError(msg) => {
-                        if !signal.is_cancelled() {
-                            emit(VoiceDictationEvent {
-                                status: "error".to_string(),
-                                text: None,
-                                detail: Some(msg),
-                                level: None,
-                            });
-                        }
-                    }
+            let added = waveInAddBuffer(hwi, hdr.as_mut(), hdr_size);
+            if added != 0 {
+                let _ = waveInUnprepareHeader(hwi, hdr.as_mut(), hdr_size);
+                for prev in &mut headers {
+                    let _ = waveInUnprepareHeader(hwi, prev.as_mut(), hdr_size);
                 }
+                let _ = waveInClose(hwi);
+                emit(VoiceDictationEvent {
+                    status: "error".to_string(),
+                    text: None,
+                    detail: Some(format!("Failed to queue audio buffer (code {added}).")),
+                    level: Some(0),
+                });
+                return None;
             }
+            headers.push(hdr);
         }
-    }
-}
 
-#[cfg(windows)]
-fn run_system_speech_primary(
-    clean_lang: &str,
-    signal: &Arc<VoiceStopSignal>,
-    job: &JobProcessHandle,
-    emit: &VoiceEventSink,
-) -> SystemSpeechOutcome {
-    let script = build_offline_speech_script(clean_lang);
-    let encoded = encode_powershell_utf16le_base64(&script);
-
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-EncodedCommand",
-        &encoded,
-    ]);
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::null());
-    configure_std_command(&mut cmd);
-
-    let Ok(mut child) = cmd.spawn() else {
-        return SystemSpeechOutcome::FallbackWinRt;
-    };
-
-    job.assign_pid(child.id());
-
-    let mut fallback_requested = false;
-    let mut fatal_error: Option<String> = None;
-    let mut emitted_listening = false;
-
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            if signal.is_cancelled() {
-                break;
+        let start_res = waveInStart(hwi);
+        if start_res != 0 {
+            let _ = waveInReset(hwi);
+            for hdr in &mut headers {
+                let _ = waveInUnprepareHeader(hwi, hdr.as_mut(), hdr_size);
             }
-            let Ok(raw) = line else {
-                break;
-            };
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(ev) = serde_json::from_str::<VoiceDictationEvent>(trimmed) {
-                match ev.status.as_str() {
-                    "fallback_winrt" => {
-                        fallback_requested = true;
-                        break;
-                    }
-                    "listening" => {
-                        emitted_listening = true;
-                        if !signal.is_cancelled() {
-                            emit(ev);
-                        }
-                    }
-                    "error" => {
-                        fatal_error = ev.detail.clone();
-                        break;
-                    }
-                    "stopped" => {
-                        break;
-                    }
-                    _ => {
-                        if !signal.is_cancelled() {
-                            emit(ev);
-                        }
-                    }
-                }
-            }
+            let _ = waveInClose(hwi);
+            emit(VoiceDictationEvent {
+                status: "error".to_string(),
+                text: None,
+                detail: Some(format!("Failed to start microphone capture (code {start_res}).")),
+                level: Some(0),
+            });
+            return None;
         }
-    }
 
-    job.terminate_tree();
-    let _ = child.kill();
-    let _ = child.wait();
-
-    if signal.is_cancelled() {
-        return SystemSpeechOutcome::StoppedCleanly;
-    }
-    if fallback_requested {
-        return SystemSpeechOutcome::FallbackWinRt;
-    }
-    if let Some(err) = fatal_error {
-        return SystemSpeechOutcome::FatalError(err);
-    }
-    if !emitted_listening {
-        return SystemSpeechOutcome::FallbackWinRt;
-    }
-    SystemSpeechOutcome::StoppedCleanly
-}
-
-#[cfg(windows)]
-fn run_winrt_continuous_dictation(
-    clean_lang: &str,
-    signal: &Arc<VoiceStopSignal>,
-    emit: &VoiceEventSink,
-) -> WinRtOutcome {
-    use windows::core::HSTRING;
-    use windows::Foundation::{TimeSpan, TypedEventHandler};
-    use windows::Globalization::Language;
-    use windows::Media::SpeechRecognition::{
-        SpeechContinuousRecognitionCompletedEventArgs,
-        SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
-        SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
-        SpeechRecognitionScenario, SpeechRecognitionTopicConstraint, SpeechRecognizer,
-    };
-
-    let rec = if !clean_lang.is_empty() {
-        let tag = HSTRING::from(clean_lang);
-        Language::CreateLanguage(&tag)
-            .and_then(|lang| SpeechRecognizer::Create(&lang))
-            .or_else(|_| SpeechRecognizer::new())
-    } else {
-        SpeechRecognizer::new()
-    };
-
-    let Ok(rec) = rec else {
-        return WinRtOutcome::FatalMicError(
-            "Windows Speech Recognizer is unavailable. Install an English speech pack in Windows Settings > Time & Language > Speech.".to_string(),
-        );
-    };
-
-    if let Ok(constraints) = rec.Constraints() {
-        let topic = SpeechRecognitionTopicConstraint::Create(
-            SpeechRecognitionScenario::Dictation,
-            &HSTRING::from("dictation"),
-        );
-        if let Ok(tc) = topic {
-            let _ = constraints.Append(&tc);
-        }
-    }
-
-    let compile_ok = rec
-        .CompileConstraintsAsync()
-        .and_then(|op| op.join())
-        .and_then(|res| res.Status())
-        .is_ok_and(|st| st == SpeechRecognitionResultStatus::Success);
-    if !compile_ok {
-        let _ = rec.Close();
-        return WinRtOutcome::FatalMicError(
-            "Failed to compile Windows Speech dictation grammar. Verify a Speech language pack is installed.".to_string(),
-        );
-    }
-
-    let Ok(cont) = rec.ContinuousRecognitionSession() else {
-        let _ = rec.Close();
-        return WinRtOutcome::FatalMicError(
-            "Windows Continuous Speech Recognition session could not be created.".to_string(),
-        );
-    };
-
-    let _ = cont.SetAutoStopSilenceTimeout(TimeSpan {
-        Duration: 180 * 10_000_000,
-    });
-
-    let hyp_signal = signal.clone();
-    let hyp_emit = emit.clone();
-    let hyp_token = rec.HypothesisGenerated(&TypedEventHandler::<
-        SpeechRecognizer,
-        SpeechRecognitionHypothesisGeneratedEventArgs,
-    >::new(move |_sender, args| {
-        if hyp_signal.is_cancelled() {
-            return Ok(());
-        }
-        if let Some(ev_args) = args.as_ref() {
-            if let Ok(hyp) = ev_args.Hypothesis() {
-                if let Ok(raw) = hyp.Text() {
-                    let text = raw.to_string_lossy();
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        hyp_emit(VoiceDictationEvent {
-                            status: "interim".to_string(),
-                            text: Some(trimmed.to_string()),
-                            detail: None,
-                            level: None,
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
-    }));
-
-    let res_signal = signal.clone();
-    let res_emit = emit.clone();
-    let res_token = cont.ResultGenerated(&TypedEventHandler::<
-        SpeechContinuousRecognitionSession,
-        SpeechContinuousRecognitionResultGeneratedEventArgs,
-    >::new(move |_sender, args| {
-        if res_signal.is_cancelled() {
-            return Ok(());
-        }
-        if let Some(ev_args) = args.as_ref() {
-            if let Ok(result) = ev_args.Result() {
-                if let Ok(raw) = result.Text() {
-                    let text = raw.to_string_lossy();
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        res_emit(VoiceDictationEvent {
-                            status: "final".to_string(),
-                            text: Some(trimmed.to_string()),
-                            detail: None,
-                            level: None,
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
-    }));
-
-    let comp_signal = signal.clone();
-    let comp_token = cont.Completed(&TypedEventHandler::<
-        SpeechContinuousRecognitionSession,
-        SpeechContinuousRecognitionCompletedEventArgs,
-    >::new(move |_sender, args| {
-        let code = args
-            .as_ref()
-            .and_then(|a| a.Status().ok())
-            .map(|s| s.0)
-            .unwrap_or(SpeechRecognitionResultStatus::Unknown.0);
-        comp_signal.notify_completed(code);
-        Ok(())
-    }));
-
-    if signal.is_cancelled() {
-        cleanup_winrt(&rec, &cont, hyp_token.ok(), res_token.ok(), comp_token.ok());
-        return WinRtOutcome::StoppedCleanly;
-    }
-
-    let start_res = cont.StartAsync().and_then(|op| op.join());
-    if let Err(err) = start_res {
-        let hr = err.code().0 as u32;
-        cleanup_winrt(&rec, &cont, hyp_token.ok(), res_token.ok(), comp_token.ok());
-        if hr == 0x8007_0490 {
-            return WinRtOutcome::FatalMicError(
-                "No active microphone detected. Connect a microphone and verify Windows Microphone access is enabled.".to_string(),
-            );
-        }
-        return WinRtOutcome::FatalMicError(format!(
-            "Windows Speech dictation could not start (0x{hr:08X}). Check Windows Microphone and Speech settings."
-        ));
-    }
-
-    if !signal.is_cancelled() {
         emit(VoiceDictationEvent {
-            status: "listening".to_string(),
+            status: "recording".to_string(),
             text: None,
-            detail: Some("Windows Speech dictation active".to_string()),
+            detail: Some("Recording voice (click red mic to transcribe)".to_string()),
             level: Some(0),
         });
-    }
 
-    let deadline = Instant::now() + Duration::from_secs(185);
-    let mut completion_code: Option<i32> = None;
+        let mut all_samples: Vec<i16> = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 10);
+        let mut peak_level: u8 = 0;
+        let mut next_idx: usize = 0;
+        let mut last_emit = Instant::now();
 
-    if let Ok(mut guard) = signal.completed_status.lock() {
-        loop {
-            if let Some(code) = *guard {
-                completion_code = Some(code);
-                break;
-            }
-            if signal.is_cancelled() || Instant::now() >= deadline {
-                break;
-            }
-            match signal.cv.wait_timeout(guard, Duration::from_millis(250)) {
-                Ok((next_guard, _)) => guard = next_guard,
-                Err(poisoned) => {
-                    completion_code = *poisoned.into_inner().0;
+        while !stop_flag.load(Ordering::Acquire) && all_samples.len() < MAX_RECORD_SAMPLES {
+            let mut drained_any = false;
+
+            for _ in 0..RING_BUFFERS {
+                let flags = headers[next_idx].dwFlags;
+                if (flags & WHDR_DONE) == 0 {
                     break;
                 }
+                drained_any = true;
+
+                let recorded_bytes = (headers[next_idx].dwBytesRecorded as usize).min(chunk_bytes);
+                let sample_count = recorded_bytes / 2;
+                if sample_count > 0 {
+                    let bytes = &backing_buffers[next_idx][..sample_count * 2];
+                    let start_len = all_samples.len();
+                    for pair in bytes.chunks_exact(2) {
+                        if all_samples.len() >= MAX_RECORD_SAMPLES {
+                            break;
+                        }
+                        all_samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                    }
+                    let level = compute_pcm_rms_level(&all_samples[start_len..]);
+                    peak_level = peak_level.max(level);
+                    if last_emit.elapsed() >= Duration::from_millis(32) {
+                        last_emit = Instant::now();
+                        emit(VoiceDictationEvent {
+                            status: "level".to_string(),
+                            text: None,
+                            detail: None,
+                            level: Some(level),
+                        });
+                    }
+                }
+
+                headers[next_idx].dwFlags = flags & !WHDR_DONE;
+                headers[next_idx].dwBytesRecorded = 0;
+                let _ = waveInAddBuffer(hwi, headers[next_idx].as_mut(), hdr_size);
+                next_idx = (next_idx + 1) % RING_BUFFERS;
+            }
+
+            if !drained_any {
+                std::thread::sleep(Duration::from_millis(12));
             }
         }
-    }
 
-    let _ = cont.CancelAsync().and_then(|op| op.join());
-    cleanup_winrt(&rec, &cont, hyp_token.ok(), res_token.ok(), comp_token.ok());
+        /* Flush the currently active partial buffer so the final spoken word is preserved. */
+        let _ = waveInStop(hwi);
+        let _ = waveInReset(hwi);
 
-    if signal.is_cancelled() {
-        return WinRtOutcome::StoppedCleanly;
-    }
-
-    if let Some(code) = completion_code {
-        let st = SpeechRecognitionResultStatus(code);
-        if st == SpeechRecognitionResultStatus::MicrophoneUnavailable {
-            return WinRtOutcome::FatalMicError(
-                "Microphone unavailable. Connect a microphone and enable Windows Microphone privacy access.".to_string(),
-            );
+        for offset in 0..RING_BUFFERS {
+            let idx = (next_idx + offset) % RING_BUFFERS;
+            let flags = headers[idx].dwFlags;
+            if (flags & WHDR_DONE) != 0 {
+                let recorded_bytes = (headers[idx].dwBytesRecorded as usize).min(chunk_bytes);
+                let sample_count = recorded_bytes / 2;
+                if sample_count > 0 {
+                    let bytes = &backing_buffers[idx][..sample_count * 2];
+                    let start_len = all_samples.len();
+                    for pair in bytes.chunks_exact(2) {
+                        if all_samples.len() >= MAX_RECORD_SAMPLES {
+                            break;
+                        }
+                        all_samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                    }
+                    let level = compute_pcm_rms_level(&all_samples[start_len..]);
+                    peak_level = peak_level.max(level);
+                }
+            }
+            if (flags & WHDR_PREPARED) != 0 {
+                let _ = waveInUnprepareHeader(hwi, headers[idx].as_mut(), hdr_size);
+            }
         }
-        if st == SpeechRecognitionResultStatus::AudioQualityFailure {
-            return WinRtOutcome::FatalMicError(
-                "Audio signal error while listening. Verify your default Windows recording device.".to_string(),
-            );
-        }
-    }
 
-    WinRtOutcome::StoppedCleanly
-}
+        let _ = waveInClose(hwi);
 
-#[cfg(windows)]
-fn cleanup_winrt(
-    rec: &windows::Media::SpeechRecognition::SpeechRecognizer,
-    cont: &windows::Media::SpeechRecognition::SpeechContinuousRecognitionSession,
-    hyp_token: Option<i64>,
-    res_token: Option<i64>,
-    comp_token: Option<i64>,
-) {
-    if let Some(tok) = res_token {
-        let _ = cont.RemoveResultGenerated(tok);
+        Some(build_recording_result(&all_samples, peak_level))
     }
-    if let Some(tok) = comp_token {
-        let _ = cont.RemoveCompleted(tok);
-    }
-    if let Some(tok) = hyp_token {
-        let _ = rec.RemoveHypothesisGenerated(tok);
-    }
-    let _ = rec.Close();
 }
 
 /*
@@ -592,156 +461,82 @@ pub fn encode_powershell_utf16le_base64(script: &str) -> String {
 }
 
 /*
-    Primary Windows SAPI desktop speech-to-text worker (System.Speech).
-    Captures live audio from the default Windows recording device, streams
-    throttled microphone audio levels (0..100), live interim hypotheses,
-    and finalized recognized phrases with zero Online Speech consent issues.
+    Offline Windows SAPI WAV fallback used only when the device is completely
+    offline before the local Whisper neural model has been cached once.
 */
-pub fn build_offline_speech_script(language: &str) -> String {
-    let lang_literal = language.replace('\'', "");
-    format!(
+pub fn transcribe_wav_offline(wav_base64: &str, language: Option<&str>) -> AxonResult<String> {
+    if !cfg!(windows) {
+        return Err(AxonError::ProcessFailed(
+            "Offline Windows speech fallback is only available on Windows.".to_string(),
+        ));
+    }
+
+    let wav_bytes = base64::engine::general_purpose::STANDARD
+        .decode(wav_base64.trim())
+        .map_err(|e| AxonError::InvalidInput(format!("Invalid WAV payload: {e}")))?;
+    if wav_bytes.len() < 44 {
+        return Ok(String::new());
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!("axonweft-voice-{}.wav", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp_path, &wav_bytes)?;
+
+    let clean_lang = language
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 20
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .unwrap_or("en-US");
+
+    let path_escaped = tmp_path.display().to_string().replace('\'', "''");
+    let script = format!(
         r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-
-function Emit-Voice([string]$status, [string]$text = $null, [string]$detail = $null, $level = $null) {{
-  $obj = @{{ status = $status }}
-  if ($null -ne $text) {{ $obj.text = $text }}
-  if ($null -ne $detail) {{ $obj.detail = $detail }}
-  if ($null -ne $level) {{ $obj.level = [int]$level }}
-  [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress))
-  [Console]::Out.Flush()
-}}
-
-$langTag = '{lang_literal}'
 Add-Type -AssemblyName System.Speech
-$sre = $null
+$installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())
+if ($installed.Count -eq 0) {{ exit 0 }}
+$chosen = $installed | Where-Object {{ $_.Culture.Name -ieq '{clean_lang}' }} | Select-Object -First 1
+if ($null -eq $chosen) {{ $chosen = $installed | Where-Object {{ $_.Culture.Name -ieq 'en-US' }} | Select-Object -First 1 }}
+if ($null -eq $chosen) {{ $chosen = $installed[0] }}
+$sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen)
 try {{
-  $installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())
-  if ($installed.Count -eq 0) {{
-    Emit-Voice 'fallback_winrt' $null 'No desktop SAPI recognizer installed'
-    exit 0
-  }}
-
-  $chosenInfo = $null
-  if (-not [string]::IsNullOrWhiteSpace($langTag)) {{
-    $chosenInfo = $installed | Where-Object {{ $_.Culture.Name -ieq $langTag }} | Select-Object -First 1
-    if ($null -eq $chosenInfo -and $langTag.Contains('-')) {{
-      $prefix = $langTag.Split('-')[0]
-      $chosenInfo = $installed | Where-Object {{ $_.Culture.TwoLetterISOLanguageName -ieq $prefix }} | Select-Object -First 1
+  $sre.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+  $sre.SetInputToWaveFile('{path_escaped}')
+  $chunks = New-Object System.Collections.Generic.List[string]
+  while ($true) {{
+    $res = $sre.Recognize()
+    if ($null -eq $res) {{ break }}
+    if (-not [string]::IsNullOrWhiteSpace($res.Text)) {{
+      $chunks.Add($res.Text.Trim())
     }}
   }}
-  if ($null -eq $chosenInfo) {{
-    $chosenInfo = $installed | Where-Object {{ $_.Culture.Name -ieq 'en-US' }} | Select-Object -First 1
-  }}
-  if ($null -eq $chosenInfo) {{
-    $chosenInfo = $installed[0]
-  }}
-
-  $sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosenInfo)
-  $sre.InitialSilenceTimeout = [TimeSpan]::Zero
-  $sre.BabbleTimeout = [TimeSpan]::Zero
-  $sre.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)
-  $sre.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(700)
-  try {{ $sre.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', 15) }} catch {{}}
-  try {{ $sre.UpdateRecognizerSetting('AdaptationOn', 1) }} catch {{}}
-
-  $grammar = New-Object System.Speech.Recognition.DictationGrammar
-  $grammar.Name = 'AxonweftDictation'
-  $sre.LoadGrammar($grammar)
-  $sre.SetInputToDefaultAudioDevice()
-
-  $null = Register-ObjectEvent -InputObject $sre -EventName SpeechHypothesized -SourceIdentifier 'AxonVoiceHyp'
-  $null = Register-ObjectEvent -InputObject $sre -EventName SpeechRecognized -SourceIdentifier 'AxonVoiceRec'
-  $null = Register-ObjectEvent -InputObject $sre -EventName SpeechRecognitionRejected -SourceIdentifier 'AxonVoiceRej'
-  $null = Register-ObjectEvent -InputObject $sre -EventName RecognizeCompleted -SourceIdentifier 'AxonVoiceDone'
-
-  $sre.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
-  $engineDesc = "Live mic active ($($chosenInfo.Culture.Name))"
-  Emit-Voice 'listening' $null $engineDesc 0
-
-  $deadline = [DateTime]::UtcNow.AddSeconds(240)
-  $lastLevel = -1
-  $lastLevelAt = [DateTime]::UtcNow
-  $lastHyp = ''
-  $completed = $false
-
-  while (-not $completed -and [DateTime]::UtcNow -lt $deadline) {{
-    $drained = $false
-    while ($true) {{
-      $ev = Get-Event -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($null -eq $ev) {{ break }}
-      $drained = $true
-      try {{
-        if ($ev.SourceIdentifier -eq 'AxonVoiceHyp') {{
-          $t = $ev.SourceEventArgs.Result.Text
-          if (-not [string]::IsNullOrWhiteSpace($t)) {{
-            $lastHyp = $t.Trim()
-            Emit-Voice 'interim' $lastHyp $null $sre.AudioLevel
-          }}
-        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceRec') {{
-          $t = $ev.SourceEventArgs.Result.Text
-          $lastHyp = ''
-          if (-not [string]::IsNullOrWhiteSpace($t)) {{
-            Emit-Voice 'final' $t.Trim() $null $sre.AudioLevel
-            $deadline = [DateTime]::UtcNow.AddSeconds(240)
-          }}
-        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceRej') {{
-          $res = $ev.SourceEventArgs.Result
-          $emitted = $false
-          if ($null -ne $res -and $res.Alternates.Count -gt 0) {{
-            $alt = $res.Alternates[0]
-            if ($alt.Confidence -ge 0.16 -and -not [string]::IsNullOrWhiteSpace($alt.Text)) {{
-              Emit-Voice 'final' $alt.Text.Trim() $null $sre.AudioLevel
-              $deadline = [DateTime]::UtcNow.AddSeconds(240)
-              $emitted = $true
-            }}
-          }}
-          if (-not $emitted -and -not [string]::IsNullOrWhiteSpace($lastHyp)) {{
-            Emit-Voice 'final' $lastHyp $null $sre.AudioLevel
-            $deadline = [DateTime]::UtcNow.AddSeconds(240)
-          }}
-          $lastHyp = ''
-        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceDone') {{
-          $doneErr = $ev.SourceEventArgs.Error
-          if ($null -ne $doneErr) {{
-            Emit-Voice 'error' $null "Microphone capture stopped: $($doneErr.Message)"
-          }}
-          $completed = $true
-        }}
-      }} finally {{
-        Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
-      }}
-    }}
-
-    $now = [DateTime]::UtcNow
-    $lvl = [int]$sre.AudioLevel
-    if ($lvl -ne $lastLevel -or ($now - $lastLevelAt).TotalMilliseconds -ge 220) {{
-      $lastLevel = $lvl
-      $lastLevelAt = $now
-      Emit-Voice 'level' $null $null $lvl
-    }}
-
-    if (-not $drained) {{
-      Start-Sleep -Milliseconds 95
-    }}
-  }}
-}} catch {{
-  $msg = $_.Exception.Message
-  Emit-Voice 'error' $null "Voice input unavailable: $msg. Verify a microphone is connected and Windows Microphone access is enabled."
+  [Console]::Out.WriteLine(($chunks -join ' '))
 }} finally {{
-  Unregister-Event -SourceIdentifier 'AxonVoiceHyp' -ErrorAction SilentlyContinue
-  Unregister-Event -SourceIdentifier 'AxonVoiceRec' -ErrorAction SilentlyContinue
-  Unregister-Event -SourceIdentifier 'AxonVoiceRej' -ErrorAction SilentlyContinue
-  Unregister-Event -SourceIdentifier 'AxonVoiceDone' -ErrorAction SilentlyContinue
-  if ($null -ne $sre) {{
-    try {{ $sre.RecognizeAsyncCancel() }} catch {{}}
-    try {{ $sre.Dispose() }} catch {{}}
-  }}
+  $sre.Dispose()
 }}
-Emit-Voice 'stopped'
 "#
-    )
+    );
+
+    let encoded = encode_powershell_utf16le_base64(&script);
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        &encoded,
+    ]);
+    configure_std_command(&mut cmd);
+    let out = cmd.output();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let output = out?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 #[cfg(test)]
@@ -749,28 +544,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_utf16le_powershell_script_with_level_telemetry() {
-        let script = build_offline_speech_script("en-US");
-        assert!(script.contains("System.Speech.Recognition.SpeechRecognitionEngine"));
-        assert!(script.contains("InstalledRecognizers"));
-        assert!(script.contains("AudioLevel"));
-        assert!(script.contains("$langTag = 'en-US'"));
+    fn computes_perceptual_rms_loudness_levels() {
+        let silence = vec![0i16; 640];
+        assert_eq!(compute_pcm_rms_level(&silence), 0);
 
-        let encoded = encode_powershell_utf16le_base64(&script);
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(&encoded)
-            .expect("valid base64");
-        assert_eq!(raw.len() % 2, 0);
-        let units: Vec<u16> = raw
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        let quiet: Vec<i16> = (0..640)
+            .map(|i| (((i as f64) * 0.2).sin() * 900.0) as i16)
             .collect();
-        let decoded = String::from_utf16(&units).expect("valid utf-16le");
-        assert_eq!(decoded, script);
+        let normal: Vec<i16> = (0..640)
+            .map(|i| (((i as f64) * 0.2).sin() * 4500.0) as i16)
+            .collect();
+        let loud: Vec<i16> = (0..640)
+            .map(|i| (((i as f64) * 0.2).sin() * 14000.0) as i16)
+            .collect();
+
+        let l_quiet = compute_pcm_rms_level(&quiet);
+        let l_normal = compute_pcm_rms_level(&normal);
+        let l_loud = compute_pcm_rms_level(&loud);
+        assert!(l_quiet > 0 && l_quiet < l_normal);
+        assert!(l_normal < l_loud && l_loud <= 100);
     }
 
     #[test]
-    fn starts_emits_listening_and_stops_cleanly_without_tokio_runtime() {
+    fn encodes_valid_16khz_mono_pcm_wav_header() {
+        let samples = vec![0i16, 1000, -1000, 2048];
+        let wav = encode_pcm16_wav(&samples, VOICE_SAMPLE_RATE);
+        assert_eq!(wav.len(), 44 + samples.len() * 2);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1);
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            VOICE_SAMPLE_RATE
+        );
+        assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 8);
+    }
+
+    #[test]
+    fn starts_records_and_stops_cleanly_on_headless_or_mic_host() {
         let handle = std::thread::spawn(|| {
             let mgr = VoiceDictationManager::default();
             let events = Arc::new(Mutex::new(Vec::<VoiceDictationEvent>::new()));
@@ -780,36 +595,43 @@ mod tests {
                     guard.push(ev);
                 }
             });
-            mgr.start_with_sink(Some("en-US".to_string()), sink)
-                .expect("start voice without tokio runtime");
-            let wait_until = Instant::now() + Duration::from_secs(12);
+
+            mgr.start_with_sink(sink)
+                .expect("start voice recorder without tokio runtime");
+
+            let wait_until = Instant::now() + Duration::from_secs(4);
             while Instant::now() < wait_until {
-                let got_signal = events
-                    .lock()
-                    .ok()
-                    .is_some_and(|list| {
-                        list.iter()
-                            .any(|e| e.status == "listening" || e.status == "error")
-                    });
-                if got_signal {
+                let ready = events.lock().ok().is_some_and(|list| {
+                    list.iter()
+                        .any(|e| e.status == "recording" || e.status == "error")
+                });
+                if ready {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(25));
             }
+
             let captured = events.lock().expect("lock").clone();
             assert!(
-                captured.iter().any(|e| e.status == "listening" || e.status == "error"),
-                "expected voice worker to report listening or explicit error, got: {captured:?}"
+                captured
+                    .iter()
+                    .any(|e| e.status == "recording" || e.status == "error"),
+                "expected recording or graceful no-mic error event, got: {captured:?}"
             );
-            let still_listening = captured.iter().any(|e| e.status == "listening")
-                && !captured.iter().any(|e| e.status == "error" || e.status == "stopped");
-            if still_listening {
-                assert!(mgr.stop_internal());
+
+            let is_recording = captured.iter().any(|e| e.status == "recording");
+            if is_recording {
+                std::thread::sleep(Duration::from_millis(120));
+                let result = mgr.stop_and_collect(None);
+                assert!(result.is_some(), "expected recorded audio payload when mic active");
+                let payload = result.unwrap();
+                assert_eq!(payload.sample_rate, VOICE_SAMPLE_RATE);
+                assert!(!payload.wav_base64.is_empty());
             } else {
-                let _ = mgr.stop_internal();
+                let _ = mgr.stop_and_collect(None);
             }
-            assert!(!mgr.stop_internal());
+            assert!(mgr.stop_and_collect(None).is_none());
         });
-        handle.join().expect("voice lifecycle thread must not panic");
+        handle.join().expect("voice recorder thread must not panic");
     }
 }

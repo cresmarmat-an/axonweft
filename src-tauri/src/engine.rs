@@ -316,6 +316,11 @@ impl ExecutionEngine {
             .iter()
             .find(|c| c.id == provider_id)
             .cloned();
+        let custom_api_provider = global
+            .custom_api_providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
 
         let req = BackendRequest {
             workspace_root: root.clone(),
@@ -336,6 +341,7 @@ impl ExecutionEngine {
             antigravity_transport: config.antigravity_transport.clone(),
             custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
             custom_cli,
+            custom_api_provider,
             direct_api_vendor: global.direct_api_vendor,
             direct_api_base_url: global.direct_api_base_url.clone(),
             local_ai_backend: global.local_ai_backend.clone(),
@@ -609,6 +615,11 @@ impl ExecutionEngine {
             .iter()
             .find(|c| c.id == provider_id)
             .cloned();
+        let custom_api_provider = global
+            .custom_api_providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
 
         let used_session_id = if isolated_session {
             session_id_override.filter(|s| !s.trim().is_empty())
@@ -637,14 +648,15 @@ impl ExecutionEngine {
             &config.deny_rules,
             used_session_id.is_some(),
         );
-        let (req_system_prompt, req_prompt) = if provider_id == "direct_api" {
-            (Some(context_block), user_block)
-        } else {
-            (
-                None,
-                format!("<axonweft_context>\n{context_block}\n</axonweft_context>\n\nUser Request:\n{user_block}"),
-            )
-        };
+        let (req_system_prompt, req_prompt) =
+            if provider_id == "direct_api" || custom_api_provider.is_some() {
+                (Some(context_block), user_block)
+            } else {
+                (
+                    None,
+                    format!("<axonweft_context>\n{context_block}\n</axonweft_context>\n\nUser Request:\n{user_block}"),
+                )
+            };
         let req = BackendRequest {
             workspace_root: root.clone(),
             provider_id: provider_id.clone(),
@@ -660,6 +672,7 @@ impl ExecutionEngine {
             antigravity_transport: config.antigravity_transport.clone(),
             custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
             custom_cli,
+            custom_api_provider,
             direct_api_vendor: global.direct_api_vendor,
             direct_api_base_url: global.direct_api_base_url.clone(),
             local_ai_backend: global.local_ai_backend.clone(),
@@ -2315,6 +2328,11 @@ fn build_backend_request(
         .iter()
         .find(|c| c.id == provider_id)
         .cloned();
+    let custom_api_provider = global
+        .custom_api_providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .cloned();
     BackendRequest {
         workspace_root: root.to_path_buf(),
         provider_id: provider_id.to_string(),
@@ -2330,6 +2348,7 @@ fn build_backend_request(
         antigravity_transport: config.antigravity_transport.clone(),
         custom_binary_override: global.custom_binary_paths.get(provider_id).cloned(),
         custom_cli,
+        custom_api_provider,
         direct_api_vendor: global.direct_api_vendor,
         direct_api_base_url: global.direct_api_base_url.clone(),
         local_ai_backend: global.local_ai_backend.clone(),

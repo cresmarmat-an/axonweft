@@ -217,6 +217,7 @@ interface WorkspaceStore {
   tickAutoUpdateCountdown: () => void;
   handleUpdateProgress: (ev: UpdateProgressEvent) => void;
   refreshProviders: () => Promise<void>;
+  refreshSingleProvider: (providerId: string) => Promise<void>;
   refreshQuotaUsage: () => Promise<void>;
   openFolderPicker: () => Promise<void>;
   openWorkspaceFolder: (folderPath: string) => Promise<void>;
@@ -1248,6 +1249,33 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       }
     } catch (err) {
       set({ detectingProviders: false });
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshSingleProvider: async (providerId: string) => {
+    try {
+      const updated = await tauriApi.detectSingleProvider(providerId, get().rootPath);
+      if (!updated) {
+        await get().refreshProviders();
+        return;
+      }
+      const prev = get().providers;
+      const exists = prev.some((p) => p.id === updated.id);
+      const nextProviders = exists
+        ? prev.map((p) => (p.id === updated.id ? updated : p))
+        : [...prev, updated];
+      set({ providers: nextProviders });
+      const patch = computeConfigModelReconciliation(nextProviders, get().config);
+      if (patch) {
+        if (get().rootPath) {
+          await get().updateProjectConfig(patch);
+        } else if (get().config) {
+          set({ config: { ...get().config!, ...patch } });
+        }
+        void get().refreshQuotaUsage();
+      }
+    } catch (err) {
       get().showToast(formatIpcError(err), 'error');
     }
   },

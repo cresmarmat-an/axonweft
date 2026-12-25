@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -9,9 +10,12 @@ use crate::storage::atomic_write_bytes;
 use crate::types::{AgentEvent, ApprovalMode, DirectApiVendor};
 
 /*
-    Optional Direct API (BYOK) streaming adapter using keys stored strictly in
-    Windows Credential Manager. Supports Anthropic, OpenAI, and Gemini HTTPS SSE
-    endpoints plus path-jailed file writes gated by inline approval cards.
+    Direct API (BYOK) & Custom OpenAI/Anthropic/Gemini API provider streaming
+    adapter. Supports unlimited user-configured cloud gateways (OpenRouter,
+    Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Perplexity, GitHub
+    Models, Azure, LiteLLM, self-hosted endpoints) with optional custom HTTP
+    headers, Windows Credential Manager secrets, reasoning deltas, and
+    path-jailed file writes gated by inline approval cards.
 */
 pub async fn run(
     req: BackendRequest,
@@ -19,32 +23,90 @@ pub async fn run(
     approvals: ApprovalBroker,
     cancel: CancellationToken,
 ) -> AxonResult<String> {
-    let vendor_key = match req.direct_api_vendor {
-        DirectApiVendor::Anthropic => "anthropic",
-        DirectApiVendor::Openai => "openai",
-        DirectApiVendor::Gemini => "gemini",
-    };
-
-    let api_key = SecretVault::get_api_key(vendor_key)?.ok_or_else(|| {
-        AxonError::ProviderUnavailable(format!(
-            "No {vendor_key} API key found in Windows Credential Manager"
-        ))
-    })?;
+    let (provider_label, vendor, base_url, custom_headers, api_key) =
+        if let Some(ref custom) = req.custom_api_provider {
+            let stored = SecretVault::get_api_key(&custom.id)?;
+            let key = match stored {
+                Some(k) if !k.trim().is_empty() => Some(k),
+                _ if !custom.requires_api_key => None,
+                _ => {
+                    return Err(AxonError::ProviderUnavailable(format!(
+                        "No API key found in Windows Credential Manager for '{}'. Open Settings > Providers to add a key.",
+                        custom.name
+                    )));
+                }
+            };
+            (
+                custom.id.clone(),
+                custom.protocol,
+                Some(custom.base_url.clone()),
+                custom.custom_headers.clone(),
+                key,
+            )
+        } else {
+            let vendor_key = match req.direct_api_vendor {
+                DirectApiVendor::Anthropic => "anthropic",
+                DirectApiVendor::Openai => "openai",
+                DirectApiVendor::Gemini => "gemini",
+            };
+            let key = SecretVault::get_api_key(vendor_key)?.ok_or_else(|| {
+                AxonError::ProviderUnavailable(format!(
+                    "No {vendor_key} API key found in Windows Credential Manager"
+                ))
+            })?;
+            (
+                "direct_api".to_string(),
+                req.direct_api_vendor,
+                req.direct_api_base_url.clone(),
+                HashMap::new(),
+                Some(key),
+            )
+        };
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|err| AxonError::Http(err.to_string()))?;
 
-    let response_text = match req.direct_api_vendor {
+    let response_text = match vendor {
         DirectApiVendor::Anthropic => {
-            stream_anthropic(&client, &api_key, &req, &events_tx, &cancel).await?
+            stream_anthropic(
+                &client,
+                api_key.as_deref(),
+                base_url.as_deref(),
+                &custom_headers,
+                &provider_label,
+                &req,
+                &events_tx,
+                &cancel,
+            )
+            .await?
         }
         DirectApiVendor::Openai => {
-            stream_openai(&client, &api_key, &req, &events_tx, &cancel).await?
+            stream_openai(
+                &client,
+                api_key.as_deref(),
+                base_url.as_deref(),
+                &custom_headers,
+                &provider_label,
+                &req,
+                &events_tx,
+                &cancel,
+            )
+            .await?
         }
         DirectApiVendor::Gemini => {
-            call_gemini(&client, &api_key, &req, &events_tx, &cancel).await?
+            call_gemini(
+                &client,
+                api_key.as_deref(),
+                base_url.as_deref(),
+                &custom_headers,
+                &provider_label,
+                &req,
+                &events_tx,
+                &cancel,
+            )
+            .await?
         }
     };
 
@@ -54,29 +116,69 @@ pub async fn run(
         gate each write through the interactive ApprovalBroker.
     */
     if !req.plan_only && req.approval_mode != ApprovalMode::Plan {
-        apply_gated_file_blocks(&response_text, &req, &events_tx, &approvals, &cancel).await?;
+        apply_gated_file_blocks(&provider_label, &response_text, &req, &events_tx, &approvals, &cancel).await?;
     }
 
     let _ = events_tx.send(AgentEvent::TurnComplete {
-        provider: "direct_api".to_string(),
+        provider: provider_label,
         usage: None,
         status: "success".to_string(),
     });
     Ok(response_text)
 }
 
+fn resolve_anthropic_messages_url(custom_base: Option<&str>) -> String {
+    let Some(raw) = custom_base.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "https://api.anthropic.com/v1/messages".to_string();
+    };
+    let clean = raw.trim_end_matches('/');
+    if clean.ends_with("/messages") {
+        clean.to_string()
+    } else if clean.ends_with("/v1") {
+        format!("{clean}/messages")
+    } else {
+        format!("{clean}/v1/messages")
+    }
+}
+
+fn resolve_openai_chat_url(custom_base: Option<&str>) -> String {
+    let Some(raw) = custom_base.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "https://api.openai.com/v1/chat/completions".to_string();
+    };
+    let clean = raw.trim_end_matches('/');
+    if clean.ends_with("/chat/completions") {
+        clean.to_string()
+    } else {
+        format!("{clean}/chat/completions")
+    }
+}
+
+fn apply_custom_headers(
+    mut rb: reqwest::RequestBuilder,
+    headers: &HashMap<String, String>,
+) -> reqwest::RequestBuilder {
+    for (k, v) in headers {
+        let name = k.trim();
+        let val = v.trim();
+        if !name.is_empty() && !val.is_empty() {
+            rb = rb.header(name, val);
+        }
+    }
+    rb
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn stream_anthropic(
     client: &reqwest::Client,
-    api_key: &str,
+    api_key: Option<&str>,
+    base_url: Option<&str>,
+    custom_headers: &HashMap<String, String>,
+    provider_label: &str,
     req: &BackendRequest,
     events_tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: &CancellationToken,
 ) -> AxonResult<String> {
-    let url = req
-        .direct_api_base_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("https://api.anthropic.com/v1/messages");
+    let url = resolve_anthropic_messages_url(base_url);
 
     let mut content: Vec<serde_json::Value> = Vec::new();
     for att in &req.attachments {
@@ -93,7 +195,7 @@ async fn stream_anthropic(
 
     let mut body = serde_json::json!({
         "model": req.model,
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "temperature": 0.0,
         "stream": true,
         "messages": [{ "role": "user", "content": content }]
@@ -102,18 +204,24 @@ async fn stream_anthropic(
         body["system"] = serde_json::Value::String(sys.to_string());
     }
 
-    let resp = client
-        .post(url)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", "2023-06-01")
+    let mut rb = client
+        .post(&url)
+        .header("anthropic-version", "2023-06-01");
+    if let Some(key) = api_key {
+        rb = rb.header("x-api-key", key);
+    }
+    rb = apply_custom_headers(rb, custom_headers);
+
+    let resp = rb
         .json(&body)
         .send()
         .await
         .map_err(|err| AxonError::Http(err.to_string()))?;
 
     if !resp.status().is_success() {
+        let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
-        return Err(AxonError::Http(format!("Anthropic API error: {err_body}")));
+        return Err(AxonError::Http(format!("Anthropic API error ({status}): {err_body}")));
     }
 
     let mut stream = resp.bytes_stream();
@@ -138,10 +246,18 @@ async fn stream_anthropic(
                 continue;
             }
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if let Some(thinking) = val.pointer("/delta/thinking").and_then(|v| v.as_str()) {
+                    if !thinking.is_empty() {
+                        let _ = events_tx.send(AgentEvent::ReasoningDelta {
+                            provider: provider_label.to_string(),
+                            text: thinking.to_string(),
+                        });
+                    }
+                }
                 if let Some(text) = val.pointer("/delta/text").and_then(|v| v.as_str()) {
                     accumulated.push_str(text);
                     let _ = events_tx.send(AgentEvent::TextDelta {
-                        provider: "direct_api".to_string(),
+                        provider: provider_label.to_string(),
                         text: text.to_string(),
                     });
                 }
@@ -152,18 +268,18 @@ async fn stream_anthropic(
     Ok(accumulated)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_openai(
     client: &reqwest::Client,
-    api_key: &str,
+    api_key: Option<&str>,
+    base_url: Option<&str>,
+    custom_headers: &HashMap<String, String>,
+    provider_label: &str,
     req: &BackendRequest,
     events_tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: &CancellationToken,
 ) -> AxonResult<String> {
-    let url = req
-        .direct_api_base_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("https://api.openai.com/v1/chat/completions");
+    let url = resolve_openai_chat_url(base_url);
 
     let mut content: Vec<serde_json::Value> = Vec::new();
     for att in &req.attachments {
@@ -186,22 +302,31 @@ async fn stream_openai(
 
     let body = serde_json::json!({
         "model": req.model,
-        "temperature": 0.0,
         "stream": true,
         "messages": messages
     });
 
-    let resp = client
-        .post(url)
-        .bearer_auth(api_key)
+    let mut rb = client.post(&url);
+    if let Some(key) = api_key {
+        rb = rb.bearer_auth(key);
+    }
+    if url.contains("openrouter.ai") && !custom_headers.keys().any(|k| k.eq_ignore_ascii_case("HTTP-Referer")) {
+        rb = rb
+            .header("HTTP-Referer", "https://github.com/cresmarmat-an/axonweft")
+            .header("X-Title", "Axonweft");
+    }
+    rb = apply_custom_headers(rb, custom_headers);
+
+    let resp = rb
         .json(&body)
         .send()
         .await
         .map_err(|err| AxonError::Http(err.to_string()))?;
 
     if !resp.status().is_success() {
+        let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
-        return Err(AxonError::Http(format!("OpenAI API error: {err_body}")));
+        return Err(AxonError::Http(format!("API error ({status}): {err_body}")));
     }
 
     let mut stream = resp.bytes_stream();
@@ -226,13 +351,25 @@ async fn stream_openai(
                 continue;
             }
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if let Some(reasoning) = val
+                    .pointer("/choices/0/delta/reasoning_content")
+                    .or_else(|| val.pointer("/choices/0/delta/reasoning"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !reasoning.is_empty() {
+                        let _ = events_tx.send(AgentEvent::ReasoningDelta {
+                            provider: provider_label.to_string(),
+                            text: reasoning.to_string(),
+                        });
+                    }
+                }
                 if let Some(text) = val
                     .pointer("/choices/0/delta/content")
                     .and_then(|v| v.as_str())
                 {
                     accumulated.push_str(text);
                     let _ = events_tx.send(AgentEvent::TextDelta {
-                        provider: "direct_api".to_string(),
+                        provider: provider_label.to_string(),
                         text: text.to_string(),
                     });
                 }
@@ -243,19 +380,27 @@ async fn stream_openai(
     Ok(accumulated)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_gemini(
     client: &reqwest::Client,
-    api_key: &str,
+    api_key: Option<&str>,
+    base_url: Option<&str>,
+    custom_headers: &HashMap<String, String>,
+    provider_label: &str,
     req: &BackendRequest,
     events_tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: &CancellationToken,
 ) -> AxonResult<String> {
-    let base = req
-        .direct_api_base_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
+    let base = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| u.trim_end_matches('/'))
         .unwrap_or("https://generativelanguage.googleapis.com/v1beta");
-    let url = format!("{base}/models/{}:generateContent?key={api_key}", req.model);
+    let url = if let Some(key) = api_key {
+        format!("{base}/models/{}:generateContent?key={key}", req.model)
+    } else {
+        format!("{base}/models/{}:generateContent", req.model)
+    };
 
     let mut parts: Vec<serde_json::Value> = Vec::new();
     for att in &req.attachments {
@@ -279,14 +424,16 @@ async fn call_gemini(
         });
     }
 
+    let rb = apply_custom_headers(client.post(&url), custom_headers);
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(AxonError::Canceled),
-        res = client.post(&url).json(&body).send() => res.map_err(|e| AxonError::Http(e.to_string()))?,
+        res = rb.json(&body).send() => res.map_err(|e| AxonError::Http(e.to_string()))?,
     };
 
     if !resp.status().is_success() {
+        let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
-        return Err(AxonError::Http(format!("Gemini API error: {err_body}")));
+        return Err(AxonError::Http(format!("Gemini API error ({status}): {err_body}")));
     }
 
     let val: serde_json::Value = resp
@@ -301,7 +448,7 @@ async fn call_gemini(
 
     if !text.is_empty() {
         let _ = events_tx.send(AgentEvent::TextDelta {
-            provider: "direct_api".to_string(),
+            provider: provider_label.to_string(),
             text: text.clone(),
         });
     }
@@ -309,6 +456,7 @@ async fn call_gemini(
 }
 
 async fn apply_gated_file_blocks(
+    provider_label: &str,
     response_text: &str,
     req: &BackendRequest,
     events_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -343,7 +491,7 @@ async fn apply_gated_file_blocks(
             let req_id = format!("direct-write-{}", Uuid::new_v4());
             let rx = approvals.register(req_id.clone());
             let _ = events_tx.send(AgentEvent::ApprovalRequest {
-                provider: "direct_api".to_string(),
+                provider: provider_label.to_string(),
                 request_id: req_id,
                 tool: "WriteFile".to_string(),
                 file_path: rel_path.to_string(),

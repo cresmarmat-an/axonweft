@@ -1,26 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   Download,
-  Eye,
-  EyeOff,
   FolderCog,
-  KeyRound,
   Loader2,
   Minus,
   Palette,
-  Play,
   Plus,
   Puzzle,
   RefreshCw,
   RotateCcw,
-  Server,
   Settings,
   Shield,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -41,19 +33,15 @@ import {
   ZOOM_MIN,
 } from '../../lib/appearance';
 import { formatIpcError, pickSaveDiagnosticsDialog, tauriApi } from '../../lib/tauriApi';
-import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore, type SettingsTab } from '../../store/workspaceStore';
 import type {
   ApprovalMode,
-  CustomCliProtocol,
-  DirectApiVendor,
   HookEvent,
-  LocalAiEndpointStatus,
   MonoFontId,
   UiFontId,
 } from '../../types/domain';
 import { LiquidSlider } from '../ui/LiquidSlider';
-import { ProviderIcon } from '../ui/ProviderIcon';
+import { ProvidersSettingsSection } from './ProvidersSettingsSection';
 
 const TABS: { id: SettingsTab; label: string; Icon: typeof Cpu }[] = [
   { id: 'providers', label: 'Providers', Icon: Cpu },
@@ -133,13 +121,10 @@ function ToggleCard({
 export function SettingsModal() {
   const open = useWorkspaceStore((s) => s.settingsOpen);
   const tab = useWorkspaceStore((s) => s.settingsTab);
-  const providers = useWorkspaceStore((s) => s.providers);
-  const detecting = useWorkspaceStore((s) => s.detectingProviders);
   const globalConfig = useWorkspaceStore((s) => s.globalConfig);
   const appearance = useWorkspaceStore((s) => s.appearance);
   const config = useWorkspaceStore((s) => s.config);
   const trustedFolders = useWorkspaceStore((s) => s.trustedFolders);
-  const rootPath = useWorkspaceStore((s) => s.rootPath);
   const skills = useWorkspaceStore((s) => s.skills);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
   const updateState = useWorkspaceStore((s) => s.updateState);
@@ -149,7 +134,6 @@ export function SettingsModal() {
 
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const closeSettings = useWorkspaceStore((s) => s.closeSettings);
-  const refreshProviders = useWorkspaceStore((s) => s.refreshProviders);
   const refreshSkills = useWorkspaceStore((s) => s.refreshSkills);
   const createSkill = useWorkspaceStore((s) => s.createSkill);
   const installSkillFromGit = useWorkspaceStore((s) => s.installSkillFromGit);
@@ -166,19 +150,7 @@ export function SettingsModal() {
   const updateProjectConfig = useWorkspaceStore((s) => s.updateProjectConfig);
   const revokeFolderTrust = useWorkspaceStore((s) => s.revokeFolderTrust);
   const resetWorkspaceClean = useWorkspaceStore((s) => s.resetWorkspaceClean);
-  const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
   const showToast = useWorkspaceStore((s) => s.showToast);
-  const openPanel = useLayoutStore((s) => s.openPanel);
-
-  const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
-  const [showAddCustom, setShowAddCustom] = useState(false);
-  const [customName, setCustomName] = useState('');
-  const [customBin, setCustomBin] = useState('');
-  const [customArgs, setCustomArgs] = useState('--model {model}');
-  const [customModels, setCustomModels] = useState('default');
-  const [customProto, setCustomProto] = useState<CustomCliProtocol>('ndjson');
-  const [apiKeyDraft, setApiKeyDraft] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
 
   const [newRule, setNewRule] = useState('');
   const [hookEvent, setHookEvent] = useState<HookEvent>('PreToolUse');
@@ -197,194 +169,7 @@ export function SettingsModal() {
   const [newSkillBody, setNewSkillBody] = useState('');
   const [installingSkill, setInstallingSkill] = useState(false);
 
-  const [localEndpoints, setLocalEndpoints] = useState<LocalAiEndpointStatus[]>([]);
-  const [loadingLocal, setLoadingLocal] = useState(false);
-  const [startingLocalId, setStartingLocalId] = useState<string | null>(null);
-  const [customLocalUrl, setCustomLocalUrl] = useState('');
-  const [localStatusNote, setLocalStatusNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    setCustomLocalUrl(globalConfig?.localAiBaseUrl ?? '');
-  }, [globalConfig?.localAiBaseUrl]);
-
-  useEffect(() => {
-    if (!open || tab !== 'providers') return;
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
-      setLocalEndpoints([
-        {
-          id: 'lmstudio',
-          name: 'LM Studio',
-          baseUrl: 'http://127.0.0.1:1234/v1',
-          reachable: false,
-          cliInstalled: true,
-          cliPath: 'lms',
-          runningModels: [],
-          downloadedModels: ['gemma-4-E2B-it-Q8_0'],
-          canStart: true,
-          detail: 'Installed (1 GGUF model on disk; click Start Server)',
-        },
-        {
-          id: 'ollama',
-          name: 'Ollama',
-          baseUrl: 'http://127.0.0.1:11434/v1',
-          reachable: false,
-          cliInstalled: false,
-          cliPath: null,
-          runningModels: [],
-          downloadedModels: [],
-          canStart: false,
-          detail: 'Install from ollama.com for 1-click local models',
-        },
-        {
-          id: 'llamacpp',
-          name: 'llama.cpp Server',
-          baseUrl: 'http://127.0.0.1:8080/v1',
-          reachable: false,
-          cliInstalled: false,
-          cliPath: null,
-          runningModels: [],
-          downloadedModels: [],
-          canStart: false,
-          detail: 'Run llama-server --port 8080',
-        },
-      ]);
-      return;
-    }
-    let active = true;
-    setLoadingLocal(true);
-    void tauriApi
-      .discoverLocalAi()
-      .then((list) => {
-        if (active) setLocalEndpoints(list);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingLocal(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open, tab]);
-
   if (!open) return null;
-
-  const refreshLocalEndpoints = async () => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
-    setLoadingLocal(true);
-    try {
-      const list = await tauriApi.discoverLocalAi();
-      setLocalEndpoints(list);
-    } catch {
-      /* ignore probe errors */
-    } finally {
-      setLoadingLocal(false);
-    }
-  };
-
-  const handleStartOrTestLocal = async (backendId: string, urlOverride?: string) => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
-      showToast('Local server controls run inside the Axonweft desktop app.', 'info');
-      return;
-    }
-    setStartingLocalId(backendId);
-    setLocalStatusNote(null);
-    try {
-      const res = await tauriApi.startLocalAiServer(backendId, urlOverride ?? null);
-      setLocalStatusNote(res.message);
-      if (globalConfig) {
-        await updateGlobalConfig({
-          localAiBackend: backendId,
-          localAiBaseUrl: urlOverride?.trim() || null,
-          enabledProviders: { ...globalConfig.enabledProviders, local_ai: true },
-        });
-      }
-      await Promise.all([refreshLocalEndpoints(), refreshProviders()]);
-      showToast(res.message, res.ok ? 'success' : 'info');
-    } catch (err) {
-      showToast(formatIpcError(err), 'error');
-    } finally {
-      setStartingLocalId(null);
-    }
-  };
-
-  const toggleProviderEnabled = async (providerId: string, nextVal: boolean) => {
-    if (!globalConfig) return;
-    if (globalConfig.customClis.some((c) => c.id === providerId)) {
-      await updateGlobalConfig({
-        customClis: globalConfig.customClis.map((c) =>
-          c.id === providerId ? { ...c, enabled: nextVal } : c
-        ),
-      });
-    } else {
-      await updateGlobalConfig({
-        enabledProviders: { ...globalConfig.enabledProviders, [providerId]: nextVal },
-      });
-    }
-    await refreshProviders();
-  };
-
-  const handleAddCustomCli = async () => {
-    if (!globalConfig || !customName.trim() || !customBin.trim()) return;
-    const id = `custom-${Date.now().toString(36)}`;
-    const parsedModels = customModels
-      .split(',')
-      .map((m) => m.trim())
-      .filter(Boolean);
-    await updateGlobalConfig({
-      customClis: [
-        ...globalConfig.customClis,
-        {
-          id,
-          name: customName.trim(),
-          binary: customBin.trim(),
-          argsTemplate: customArgs
-            .split(/\s+/)
-            .map((s) => s.trim())
-            .filter(Boolean),
-          statusArgs: ['--version'],
-          protocol: customProto,
-          models: parsedModels.length > 0 ? parsedModels : ['default'],
-          enabled: true,
-        },
-      ],
-    });
-    setCustomName('');
-    setCustomBin('');
-    setCustomModels('default');
-    setShowAddCustom(false);
-    await refreshProviders();
-    showToast('Added custom CLI adapter');
-  };
-
-  const handleSaveApiKey = async () => {
-    if (!globalConfig || !apiKeyDraft.trim()) return;
-    try {
-      await tauriApi.setDirectApiKey(globalConfig.directApiVendor, apiKeyDraft.trim());
-      setApiKeyDraft('');
-      await refreshProviders();
-      showToast(`Saved ${globalConfig.directApiVendor} key and refreshed live models`);
-    } catch (err) {
-      showToast(formatIpcError(err), 'error');
-    }
-  };
-
-  const handleDeleteApiKey = async () => {
-    if (!globalConfig) return;
-    try {
-      await tauriApi.deleteDirectApiKey(globalConfig.directApiVendor);
-      await refreshProviders();
-      showToast('Removed key from Windows Credential Manager');
-    } catch (err) {
-      showToast(formatIpcError(err), 'error');
-    }
-  };
-
-  const launchSignInInTerminal = (loginCmd: string) => {
-    closeSettings();
-    openPanel('terminal');
-    queueTerminalCommand(loginCmd);
-    showToast(`Sent "${loginCmd}" to Terminal`);
-  };
 
   const handleExportLogs = async () => {
     const dest = await pickSaveDiagnosticsDialog();
@@ -424,7 +209,7 @@ export function SettingsModal() {
       className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[10px] flex items-center justify-center p-4"
     >
       <div className="w-full max-w-4xl h-[650px] max-h-[90vh] rounded-2xl glass-modal flex flex-col overflow-hidden">
-        <div className="h-12 px-5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.68)] bg-white/[0.02] flex items-center justify-between shrink-0">
+        <div className="h-12 px-5 shadow-[0_3px_10px_-6px_rgba(0,2,12,0.46)] bg-white/[0.02] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 text-sm font-medium text-[var(--foreground)]">
             <Settings size={15} strokeWidth={1.75} className="text-[var(--accent)]" />
             <span>Settings</span>
@@ -442,7 +227,7 @@ export function SettingsModal() {
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           <nav
             aria-label="Settings Categories"
-            className="sm:w-[196px] shrink-0 shadow-[6px_0_20px_-8px_rgba(0,2,12,0.65)] p-3 flex sm:flex-col gap-1.5 overflow-x-auto whitespace-nowrap hairline-scroll bg-black/[0.10]"
+            className="sm:w-[196px] shrink-0 shadow-[4px_0_12px_-6px_rgba(0,2,12,0.44)] p-3 flex sm:flex-col gap-1.5 overflow-x-auto whitespace-nowrap hairline-scroll bg-black/[0.10]"
           >
             {TABS.map(({ id, label, Icon }) => {
               const active = tab === id;
@@ -876,548 +661,19 @@ export function SettingsModal() {
             )}
 
             {tab === 'providers' && (
-              <>
-                <div className="rounded-2xl glass-card p-4 space-y-3.5">
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-9 h-9 rounded-full glass-pill flex items-center justify-center shrink-0">
-                        <Server size={15} strokeWidth={1.75} className="text-[var(--accent)]" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--foreground)]">
-                          Easy Local AI Setup (Offline · Zero API Key)
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)]">
-                          Run local models with full workspace tools via LM Studio, Ollama, llama.cpp, or any OpenAI-compatible server.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={loadingLocal || detecting}
-                      onClick={() => void Promise.all([refreshLocalEndpoints(), refreshProviders()])}
-                      className="h-7 px-3 rounded-full glass-pill text-xs text-[var(--foreground)] flex items-center gap-1.5 shrink-0"
-                    >
-                      <RefreshCw
-                        size={11}
-                        strokeWidth={1.75}
-                        className={loadingLocal || detecting ? 'animate-spin' : ''}
-                      />
-                      <span>Scan Local</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                    {localEndpoints
-                      .filter((ep) => ep.id !== 'custom')
-                      .map((ep) => {
-                        const busy = startingLocalId === ep.id;
-                        return (
-                          <div
-                            key={ep.id}
-                            className={`rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-all ${
-                              ep.reachable
-                                ? 'glass-card shadow-[0_14px_34px_-8px_rgba(0,1,10,0.88),0_0_22px_-10px_var(--success)]'
-                                : 'glass-well'
-                            }`}
-                          >
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-medium text-[var(--foreground)]">
-                                  {ep.name}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] ${
-                                    ep.reachable
-                                      ? 'bg-success/15 text-[var(--success)]'
-                                      : ep.cliInstalled
-                                        ? 'bg-warning/15 text-[var(--warning)]'
-                                        : 'bg-[var(--background)] text-[var(--muted-foreground)]'
-                                  }`}
-                                >
-                                  {ep.reachable ? 'Running' : ep.cliInstalled ? 'Off' : 'Not Found'}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
-                                {ep.detail}
-                              </div>
-                              {ep.runningModels.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {ep.runningModels.slice(0, 3).map((m) => (
-                                    <span
-                                      key={m}
-                                      className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[10px] text-[var(--foreground)] truncate max-w-full"
-                                    >
-                                      {m}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                              {ep.runningModels.length === 0 && ep.downloadedModels.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {ep.downloadedModels.slice(0, 2).map((m) => (
-                                    <span
-                                      key={m}
-                                      className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-full"
-                                    >
-                                      {m}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {ep.reachable ? (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleStartOrTestLocal(ep.id, ep.baseUrl)}
-                                  className="flex-1 h-7 px-3 rounded-lg glass-pill text-[11px] text-[var(--foreground)] font-medium"
-                                >
-                                  {busy ? 'Checking...' : 'Use Endpoint'}
-                                </button>
-                              ) : ep.canStart ? (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleStartOrTestLocal(ep.id, ep.baseUrl)}
-                                  className="flex-1 h-7 px-3 rounded-full glass-gem text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                                >
-                                  {busy ? (
-                                    <Loader2 size={11} strokeWidth={2} className="animate-spin" />
-                                  ) : (
-                                    <Play size={11} strokeWidth={2.2} />
-                                  )}
-                                  <span>{busy ? 'Starting...' : 'Start Server'}</span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleStartOrTestLocal(ep.id, ep.baseUrl)}
-                                  className="flex-1 h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                                >
-                                  {busy ? 'Testing...' : 'Test Port'}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                    <input
-                      value={customLocalUrl}
-                      onChange={(ev) => setCustomLocalUrl(ev.target.value)}
-                      placeholder="Custom OpenAI-compatible URL (e.g. http://127.0.0.1:1234/v1 or LAN GPU server)"
-                      className="flex-1 min-w-[220px] h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={startingLocalId === 'custom'}
-                      onClick={() =>
-                        void handleStartOrTestLocal(
-                          'custom',
-                          customLocalUrl.trim() || 'http://127.0.0.1:1234/v1'
-                        )
-                      }
-                      className="h-8 px-3.5 rounded-xl glass-pill text-xs font-medium text-[var(--foreground)] shrink-0"
-                    >
-                      {startingLocalId === 'custom' ? 'Connecting...' : 'Connect & Test'}
-                    </button>
-                  </div>
-
-                  {localStatusNote && (
-                    <div className="text-[11px] font-mono text-[var(--accent)] px-1">
-                      {localStatusNote}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div>
-                    <div className="text-xs font-medium text-[var(--foreground)]">
-                      Connected AI CLIs, Local Engines &amp; APIs
-                    </div>
-                    <div className="text-xs text-[var(--muted-foreground)]">
-                      All enabled providers automatically expose their live models in Chat, Subagents, and Workflows.
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={detecting}
-                      onClick={() => void refreshProviders()}
-                      className="h-7 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1.5"
-                    >
-                      <RefreshCw size={12} strokeWidth={1.75} className={detecting ? 'animate-spin' : ''} />
-                      <span>Detect All</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddCustom((v) => !v)}
-                      className="h-7 px-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold flex items-center gap-1 hover:opacity-90"
-                    >
-                      <Plus size={12} strokeWidth={2} />
-                      <span>Custom CLI</span>
-                    </button>
-                  </div>
-                </div>
-
-                {showAddCustom && (
-                  <div className="rounded-2xl glass-card p-4 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-[var(--foreground)]">
-                        Add Custom Local CLI / ACP
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowAddCustom(false)}
-                        className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        value={customName}
-                        onChange={(e) => setCustomName(e.target.value)}
-                        placeholder="Name (e.g. Aider CLI)"
-                        className="h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
-                      />
-                      <input
-                        value={customBin}
-                        onChange={(e) => setCustomBin(e.target.value)}
-                        placeholder="Binary (e.g. aider)"
-                        className="h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <select
-                        value={customProto}
-                        onChange={(e) => setCustomProto(e.target.value as CustomCliProtocol)}
-                        className="h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
-                      >
-                        <option value="acp">ACP JSON-RPC</option>
-                        <option value="ndjson">NDJSON stream-json</option>
-                        <option value="plain">Plain stdout</option>
-                      </select>
-                      <input
-                        value={customArgs}
-                        onChange={(e) => setCustomArgs(e.target.value)}
-                        placeholder="Args (--model {model})"
-                        className="sm:col-span-2 h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={customModels}
-                        onChange={(e) => setCustomModels(e.target.value)}
-                        placeholder="Models (comma-separated)"
-                        className="flex-1 h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleAddCustomCli()}
-                        className="h-8 px-3.5 rounded-xl glass-gem text-xs font-medium shrink-0"
-                      >
-                        Add
-                      </button>
-                    </div>
-                  </div>
+              <ProvidersSettingsSection
+                onCloseSettings={closeSettings}
+                renderSwitch={(checked, onChange, title) => (
+                  <PillSwitch checked={checked} onChange={onChange} title={title} />
                 )}
-
-                <div className="space-y-2">
-                  {providers.map((p) => {
-                    const expanded = expandedProvider === p.id;
-                    const ready = p.installed && p.authenticated;
-                    return (
-                      <div
-                        key={p.id}
-                        className="rounded-2xl glass-card px-4 py-3"
-                      >
-                        <div className="flex items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="h-7 w-7 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-center text-[var(--foreground)] shrink-0">
-                              <ProviderIcon providerId={p.id} size={14} />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-medium text-[var(--foreground)]">
-                                  {p.name}
-                                </span>
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${
-                                    ready
-                                      ? 'bg-[var(--success)]'
-                                      : p.installed
-                                        ? 'bg-[var(--warning)]'
-                                        : 'bg-muted-foreground/40'
-                                  }`}
-                                />
-                                <span className="font-mono text-xs text-[var(--muted-foreground)]">
-                                  {ready && p.models.length > 0
-                                    ? `${p.models.length} live models`
-                                    : ready
-                                      ? '0 models'
-                                      : 'Not connected'}
-                                </span>
-                              </div>
-                              <div className="text-xs text-[var(--muted-foreground)] truncate">
-                                {p.statusDetail}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            {p.installed && !p.authenticated && p.loginCommand && rootPath && (
-                              <button
-                                type="button"
-                                onClick={() => launchSignInInTerminal(p.loginCommand!)}
-                                className="h-7 px-2.5 rounded-lg bg-[var(--foreground)] text-[var(--background)] text-xs font-medium flex items-center gap-1 hover:opacity-90"
-                              >
-                                <Terminal size={11} strokeWidth={1.75} />
-                                <span>Sign In</span>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => setExpandedProvider(expanded ? null : p.id)}
-                              className="h-7 px-2 rounded-lg text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] flex items-center gap-1"
-                            >
-                              {expanded ? (
-                                <ChevronDown size={12} strokeWidth={1.75} />
-                              ) : (
-                                <ChevronRight size={12} strokeWidth={1.75} />
-                              )}
-                              <span>Options</span>
-                            </button>
-
-                            <PillSwitch
-                              checked={p.enabled}
-                              title="Expose models in Chat & Canvas"
-                              onChange={(next) => void toggleProviderEnabled(p.id, next)}
-                            />
-                          </div>
-                        </div>
-
-                        {expanded && (
-                          <div className="pt-3 mt-2.5 border-t border-[var(--card-border)] space-y-2.5 text-xs">
-                            {p.id === 'direct_api' && globalConfig ? (
-                              <div className="space-y-2.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-[11px] text-[var(--muted-foreground)] mr-1">
-                                    Quick Presets:
-                                  </span>
-                                  {[
-                                    { label: 'Anthropic', vendor: 'anthropic' as DirectApiVendor, url: null },
-                                    { label: 'OpenAI', vendor: 'openai' as DirectApiVendor, url: null },
-                                    {
-                                      label: 'OpenRouter',
-                                      vendor: 'openai' as DirectApiVendor,
-                                      url: 'https://openrouter.ai/api/v1/chat/completions',
-                                    },
-                                    { label: 'Gemini API', vendor: 'gemini' as DirectApiVendor, url: null },
-                                  ].map((preset) => (
-                                    <button
-                                      key={preset.label}
-                                      type="button"
-                                      onClick={() =>
-                                        void updateGlobalConfig({
-                                          directApiVendor: preset.vendor,
-                                          directApiBaseUrl: preset.url,
-                                          enabledProviders: {
-                                            ...globalConfig.enabledProviders,
-                                            direct_api: true,
-                                          },
-                                        }).then(() => refreshProviders())
-                                      }
-                                      className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
-                                    >
-                                      {preset.label}
-                                    </button>
-                                  ))}
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                                  <select
-                                    value={globalConfig.directApiVendor}
-                                    onChange={(ev) =>
-                                      void updateGlobalConfig({
-                                        directApiVendor: ev.target.value as DirectApiVendor,
-                                      }).then(() => refreshProviders())
-                                    }
-                                    className="h-8 px-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
-                                  >
-                                    <option value="anthropic">Anthropic</option>
-                                    <option value="openai">OpenAI</option>
-                                    <option value="gemini">Gemini</option>
-                                  </select>
-                                  <input
-                                    value={globalConfig.directApiBaseUrl ?? ''}
-                                    onChange={(ev) =>
-                                      void updateGlobalConfig({
-                                        directApiBaseUrl: ev.target.value.trim() || null,
-                                      })
-                                    }
-                                    placeholder="Optional custom endpoint URL"
-                                    className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                                  />
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type={showApiKey ? 'text' : 'password'}
-                                    value={apiKeyDraft}
-                                    onChange={(ev) => setApiKeyDraft(ev.target.value)}
-                                    placeholder="Paste API key (Windows Credential Manager)..."
-                                    className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowApiKey((v) => !v)}
-                                    className="h-8 w-8 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                                  >
-                                    {showApiKey ? <EyeOff size={13} /> : <Eye size={13} />}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSaveApiKey()}
-                                    className="h-8 px-3 rounded-lg bg-[var(--foreground)] text-[var(--background)] text-xs font-medium flex items-center gap-1"
-                                  >
-                                    <KeyRound size={12} strokeWidth={1.75} />
-                                    <span>Save</span>
-                                  </button>
-                                  {p.authenticated && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteApiKey()}
-                                      className="h-8 px-3 rounded-lg bg-error/15 hover:bg-error/25 text-xs text-[var(--error)] transition-colors"
-                                    >
-                                      Clear
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <>
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    value={globalConfig?.customBinaryPaths[p.id] ?? ''}
-                                    onChange={(ev) => {
-                                      if (!globalConfig) return;
-                                      void updateGlobalConfig({
-                                        customBinaryPaths: {
-                                          ...globalConfig.customBinaryPaths,
-                                          [p.id]: ev.target.value,
-                                        },
-                                      });
-                                    }}
-                                    placeholder={p.binaryPath ?? `Auto-detect ${p.id} on PATH`}
-                                    className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void refreshProviders()}
-                                    className="h-8 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)]"
-                                  >
-                                    Detect
-                                  </button>
-                                </div>
-
-                                {p.id === 'antigravity' && config && (
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[var(--muted-foreground)]">
-                                      Stdio Transport
-                                    </span>
-                                    <div className="inline-flex p-0.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] gap-0.5">
-                                      {(['acp', 'stream-json'] as const).map((t) => (
-                                        <button
-                                          key={t}
-                                          type="button"
-                                          onClick={() =>
-                                            void updateProjectConfig({ antigravityTransport: t })
-                                          }
-                                          className={`h-6 px-2.5 rounded text-xs ${
-                                            config.antigravityTransport === t
-                                              ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                                              : 'text-[var(--muted-foreground)]'
-                                          }`}
-                                        >
-                                          {t === 'acp' ? 'ACP' : 'stream-json'}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {(p.id === 'claude' || p.id === 'codex') && config && (
-                                  <label className="flex items-center gap-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={config.stripApiKeys}
-                                      onChange={(ev) =>
-                                        void updateProjectConfig({
-                                          stripApiKeys: ev.target.checked,
-                                        })
-                                      }
-                                      className="accent-[var(--foreground)]"
-                                    />
-                                    <span>
-                                      Strip conflicting API key env vars (prefer CLI subscription login)
-                                    </span>
-                                  </label>
-                                )}
-
-                                <div className="text-xs text-[var(--muted-foreground)]">
-                                  {p.models.length > 0 ? (
-                                    <>
-                                      Offered models:{' '}
-                                      <span className="font-mono text-foreground/85">
-                                        {p.models.slice(0, 6).join(', ')}
-                                        {p.models.length > 6 ? ` +${p.models.length - 6} more` : ''}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <span>
-                                      Sign in and click Detect to load models offered by this CLI.
-                                    </span>
-                                  )}
-                                </div>
-
-                                {p.kind === 'custom_cli' && globalConfig && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void updateGlobalConfig({
-                                        customClis: globalConfig.customClis.filter(
-                                          (c) => c.id !== p.id
-                                        ),
-                                      }).then(() => refreshProviders())
-                                    }
-                                    className="h-7 px-2.5 rounded-lg border border-[var(--card-border)] text-xs text-[var(--error)] flex items-center gap-1"
-                                  >
-                                    <Trash2 size={11} strokeWidth={1.75} />
-                                    <span>Remove</span>
-                                  </button>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
+              />
             )}
 
             {tab === 'safety' && (
               <div className="space-y-3.5">
                 {config && (
                   <>
-                    <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2.5">
+                    <div className="rounded-2xl glass-card p-4 space-y-2.5">
                       <div className="text-xs font-medium text-[var(--foreground)]">
                         Tool Approval Mode
                       </div>
@@ -1428,14 +684,14 @@ export function SettingsModal() {
                             approvalMode: ev.target.value as ApprovalMode,
                           })
                         }
-                        className="w-full h-9 px-3 rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                        className="w-full h-9 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                       >
                         <option value="default">Ask before edits and shell commands</option>
                         <option value="acceptEdits">Accept file edits automatically</option>
                         <option value="plan">Plan (read-only audit mode)</option>
                         <option value="auto">Auto (sandboxed execution)</option>
                       </select>
-                      <div className="px-2.5 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--muted-foreground)]">
+                      <div className="px-3 py-2 rounded-xl glass-well font-mono text-xs text-[var(--muted-foreground)]">
                         {activeFlagPreview()}
                       </div>
                     </div>

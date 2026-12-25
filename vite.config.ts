@@ -6,6 +6,9 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  worker: {
+    format: 'es',
+  },
   build: {
     rollupOptions: {
       output: {

@@ -55,7 +55,7 @@ export function LiquidSlider({
           transform: `translate(-50%, -50%) scale(${dragging ? 1.1 : hovered ? 1.05 : 1})`,
         }}
         className={`pointer-events-none absolute top-1/2 w-[28px] h-[18px] rounded-full glass-slider-knob transition-transform duration-150 ${
-          focused ? 'shadow-[0_0_20px_-2px_var(--accent)]' : ''
+          focused ? 'shadow-[0_0_10px_-2px_var(--accent)]' : ''
         }`}
       />
 

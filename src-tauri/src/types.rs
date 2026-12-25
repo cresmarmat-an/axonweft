@@ -380,6 +380,14 @@ pub enum DirectApiVendor {
     Gemini,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_prompt_mode() -> String {
+    "stdin".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomCliConfig {
@@ -388,9 +396,65 @@ pub struct CustomCliConfig {
     pub binary: String,
     pub args_template: Vec<String>,
     pub status_args: Vec<String>,
+    #[serde(default)]
+    pub models_args: Vec<String>,
+    #[serde(default)]
+    pub env_vars: HashMap<String, String>,
+    #[serde(default = "default_prompt_mode")]
+    pub prompt_mode: String,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
     pub protocol: CustomCliProtocol,
     pub models: Vec<String>,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomApiProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub protocol: DirectApiVendor,
+    pub base_url: String,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default)]
+    pub custom_models: Vec<String>,
+    #[serde(default)]
+    pub custom_headers: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub requires_api_key: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiProviderTestResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub models: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomCliTestResult {
+    pub ok: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub models: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceRecordingResult {
+    pub sample_rate: u32,
+    pub duration_ms: u64,
+    pub pcm_base64: String,
+    pub wav_base64: String,
+    pub peak_level: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -556,6 +620,8 @@ pub struct GlobalConfig {
     pub enabled_providers: HashMap<String, bool>,
     pub custom_binary_paths: HashMap<String, String>,
     pub custom_clis: Vec<CustomCliConfig>,
+    #[serde(default)]
+    pub custom_api_providers: Vec<CustomApiProviderConfig>,
     pub direct_api_vendor: DirectApiVendor,
     pub direct_api_model: String,
     pub direct_api_base_url: Option<String>,
@@ -588,6 +654,7 @@ impl Default for GlobalConfig {
             enabled_providers,
             custom_binary_paths: HashMap::new(),
             custom_clis: Vec::new(),
+            custom_api_providers: Vec::new(),
             direct_api_vendor: DirectApiVendor::Anthropic,
             direct_api_model: String::new(),
             direct_api_base_url: None,
