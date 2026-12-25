@@ -47,6 +47,7 @@ export function App() {
   const setProjectMemory = useWorkspaceStore((s) => s.setProjectMemory);
   const setFlowContinuation = useWorkspaceStore((s) => s.setFlowContinuation);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
   const zoomInApp = useWorkspaceStore((s) => s.zoomInApp);
@@ -245,6 +246,9 @@ export function App() {
       } else if (mod && ev.shiftKey && ev.key.toLowerCase() === 'b' && rootPath) {
         ev.preventDefault();
         togglePanel('browser');
+      } else if (mod && ev.key === ',') {
+        ev.preventDefault();
+        openSettings('providers');
       } else if (mod && ev.key.toLowerCase() === 'o') {
         ev.preventDefault();
         void openFolderPicker();
@@ -274,6 +278,7 @@ export function App() {
     setPaletteOpen,
     setShortcutsOpen,
     openFolderPicker,
+    openSettings,
     togglePanel,
     openPanel,
     undo,
@@ -306,12 +311,12 @@ export function App() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
+    <div className="h-screen w-screen flex flex-col overflow-hidden glass-stage text-[var(--foreground)]">
       <TitleBar />
       <UpdateBanner />
       <TrustBanner />
       {rootPath ? <DockWorkspace renderPanel={renderPanel} /> : <StartScreen />}
-      <StatusBar />
+      {rootPath && <StatusBar />}
 
       <TrustModal />
       <SettingsModal />

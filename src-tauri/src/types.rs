@@ -497,6 +497,10 @@ impl Default for ProjectConfig {
     }
 }
 
+fn default_corner_radius_px() -> u8 {
+    14
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceConfig {
@@ -508,6 +512,8 @@ pub struct AppearanceConfig {
     pub editor_font_size: u8,
     pub zoom_pct: u16,
     pub border_radius: String,
+    #[serde(default = "default_corner_radius_px")]
+    pub corner_radius_px: u8,
     pub ui_density: String,
     pub terminal_cursor_blink: bool,
     #[serde(default)]
@@ -519,21 +525,26 @@ impl Default for AppearanceConfig {
         Self {
             theme: "axon".to_string(),
             accent_color: "default".to_string(),
-            ui_font: "inter".to_string(),
+            ui_font: "space-grotesk".to_string(),
             mono_font: "jetbrains".to_string(),
             ui_font_size: 13,
             editor_font_size: 13,
             zoom_pct: 100,
             border_radius: "default".to_string(),
+            corner_radius_px: default_corner_radius_px(),
             ui_density: "default".to_string(),
             terminal_cursor_blink: true,
-            theme_version: 2,
+            theme_version: 3,
         }
     }
 }
 
 fn default_auto_update() -> bool {
     true
+}
+
+fn default_local_ai_backend() -> String {
+    "auto".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,6 +559,12 @@ pub struct GlobalConfig {
     pub direct_api_vendor: DirectApiVendor,
     pub direct_api_model: String,
     pub direct_api_base_url: Option<String>,
+    #[serde(default = "default_local_ai_backend")]
+    pub local_ai_backend: String,
+    #[serde(default)]
+    pub local_ai_base_url: Option<String>,
+    #[serde(default)]
+    pub local_ai_model: String,
     pub update_channel: String,
     #[serde(default = "default_auto_update")]
     pub auto_update: bool,
@@ -562,6 +579,7 @@ impl Default for GlobalConfig {
         enabled_providers.insert("claude".to_string(), true);
         enabled_providers.insert("antigravity".to_string(), true);
         enabled_providers.insert("codex".to_string(), true);
+        enabled_providers.insert("local_ai".to_string(), true);
         enabled_providers.insert("direct_api".to_string(), false);
 
         Self {
@@ -573,12 +591,40 @@ impl Default for GlobalConfig {
             direct_api_vendor: DirectApiVendor::Anthropic,
             direct_api_model: String::new(),
             direct_api_base_url: None,
+            local_ai_backend: default_local_ai_backend(),
+            local_ai_base_url: None,
+            local_ai_model: String::new(),
             update_channel: "stable".to_string(),
             auto_update: true,
             layout_json: None,
             appearance: AppearanceConfig::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAiEndpointStatus {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub reachable: bool,
+    pub cli_installed: bool,
+    pub cli_path: Option<String>,
+    pub running_models: Vec<String>,
+    pub downloaded_models: Vec<String>,
+    pub can_start: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAiActionResult {
+    pub ok: bool,
+    pub backend: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -858,6 +904,8 @@ pub struct VoiceDictationEvent {
     pub text: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub level: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

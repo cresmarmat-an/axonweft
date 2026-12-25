@@ -376,7 +376,7 @@ export function EditorPanel() {
 
   if (openFilePaths.length === 0 || !selectedFilePath) {
     return (
-      <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--background)] p-6 overflow-y-auto hairline-scroll">
+      <div className="flex-1 min-h-0 flex items-center justify-center bg-transparent p-6 overflow-y-auto hairline-scroll">
         <div className="w-full max-w-xl space-y-5">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {[
@@ -415,7 +415,7 @@ export function EditorPanel() {
                 key={label}
                 type="button"
                 onClick={onClick}
-                className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] hover:border-accent/50 surface-card-shadow p-3 text-left space-y-2 transition-all btn-tactile"
+                className="rounded-2xl glass-card glass-card-interactive p-3.5 text-left space-y-2"
               >
                 <Icon size={15} strokeWidth={1.75} className="text-[var(--accent)]" />
                 <div>
@@ -429,8 +429,8 @@ export function EditorPanel() {
           </div>
 
           {quickFiles.length > 0 && (
-            <div className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-card-shadow overflow-hidden">
-              <div className="px-3.5 py-2 border-b border-[var(--border)] flex items-center justify-between text-[11px] font-medium text-[var(--muted-foreground)]">
+            <div className="rounded-2xl glass-panel overflow-hidden">
+              <div className="px-4 py-2.5 bg-white/[0.02] flex items-center justify-between text-[11px] font-medium text-[var(--muted-foreground)]">
                 <span>
                   {gitStatus && gitStatus.changes.length > 0
                     ? `Modified Files (${gitStatus.changes.length})`
@@ -444,13 +444,13 @@ export function EditorPanel() {
                   Browse all (Ctrl+P)
                 </button>
               </div>
-              <div className="divide-y divide-border/50">
+              <div className="p-1.5 space-y-0.5">
                 {quickFiles.map((item) => (
                   <button
                     key={item.path}
                     type="button"
                     onClick={() => void openMediaOrFile(item.path, false)}
-                    className="w-full px-3.5 py-2 hover:bg-card/65 flex items-center justify-between gap-2 text-left transition-colors"
+                    className="w-full px-3 py-2 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2 text-left transition-colors"
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <FileCode2
@@ -463,7 +463,7 @@ export function EditorPanel() {
                       </span>
                     </span>
                     {item.badge && (
-                      <span className="px-1.5 py-0.5 rounded bg-warning/12 border border-warning/35 font-mono text-[10px] text-[var(--warning)] shrink-0">
+                      <span className="px-1.5 py-0.5 rounded-md bg-warning/15 font-mono text-[10px] text-[var(--warning)] shrink-0">
                         {item.badge}
                       </span>
                     )}
@@ -485,8 +485,8 @@ export function EditorPanel() {
       : [];
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--background)] overflow-hidden">
-      <div className="h-8 px-1.5 border-b border-[var(--border)] bg-[var(--sidebar)] chrome-bar flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
+    <div className="flex-1 min-h-0 flex flex-col bg-black/20 overflow-hidden">
+      <div className="h-9 px-2 border-b border-[var(--border)] bg-white/[0.025] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
         {openFilePaths.map((path) => {
           const active = path === selectedFilePath;
           const dirty = isTabDirty(path);
@@ -496,10 +496,10 @@ export function EditorPanel() {
               key={path}
               title={path}
               onClick={() => void openMediaOrFile(path, false)}
-              className={`h-6 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
+              className={`h-6 pl-2.5 pr-1 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
                 active
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40 tab-elevated'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
+                  ? 'glass-neu-tile-active text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
               }`}
             >
               <MediaTabIcon kind={tabKind} />
@@ -593,7 +593,7 @@ export function EditorPanel() {
                   type="button"
                   title="Send selected lines or file to AI Chat (Ctrl+L)"
                   onClick={sendSelectionToChat}
-                  className="h-6 px-2 rounded-md bg-accent/12 border border-accent/35 hover:bg-accent/20 text-[11px] font-medium text-[var(--accent)] flex items-center gap-1 transition-colors"
+                  className="h-6 px-2.5 rounded-lg glass-pill text-[11px] font-medium text-[var(--accent)] flex items-center gap-1"
                 >
                   <MessageSquarePlus size={11} strokeWidth={1.75} />
                   <span className="hidden sm:inline">
@@ -608,10 +608,10 @@ export function EditorPanel() {
                     setFindOpen((o) => !o);
                     window.setTimeout(() => findInputRef.current?.focus(), 20);
                   }}
-                  className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
+                  className={`h-6 w-6 rounded-lg flex items-center justify-center transition-all ${
                     findOpen
-                      ? 'bg-[var(--card)] text-[var(--accent)] border border-accent/40'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
+                      ? 'glass-neu-tile-active'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]'
                   }`}
                 >
                   <Search size={11} strokeWidth={1.75} />
@@ -631,10 +631,10 @@ export function EditorPanel() {
                     void loadInlineDiff();
                   }
                 }}
-                className={`h-6 px-2 rounded-md border text-[11px] font-mono flex items-center gap-1 transition-colors ${
+                className={`h-6 px-2.5 rounded-lg text-[11px] font-mono flex items-center gap-1 transition-all ${
                   diffMode
-                    ? 'bg-warning/15 border-warning/45 text-[var(--warning)]'
-                    : 'bg-[var(--card)] border-[var(--card-border)] hover:border-warning/45 text-[var(--foreground)]'
+                    ? 'bg-warning/20 shadow-[0_0_16px_-4px_var(--warning)] text-[var(--warning)] font-medium'
+                    : 'glass-pill text-[var(--foreground)]'
                 }`}
               >
                 <GitCompare size={11} strokeWidth={1.75} />
@@ -799,10 +799,10 @@ export function EditorPanel() {
             type="button"
             title="Match Case"
             onClick={() => setMatchCase((c) => !c)}
-            className={`h-7 px-1.5 rounded-md border font-mono text-[11px] ${
+            className={`h-7 px-2 rounded-lg font-mono text-[11px] transition-all ${
               matchCase
-                ? 'bg-accent/15 border-accent/45 text-[var(--accent)]'
-                : 'bg-[var(--background)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                ? 'glass-neu-tile-active'
+                : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             Aa
@@ -832,10 +832,10 @@ export function EditorPanel() {
               type="button"
               title="Toggle Replace"
               onClick={() => setReplaceOpen((r) => !r)}
-              className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 ${
+              className={`h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 transition-all ${
                 replaceOpen
-                  ? 'bg-accent/15 border-accent/45 text-[var(--accent)]'
-                  : 'bg-[var(--background)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  ? 'glass-neu-tile-active'
+                  : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
               <Replace size={11} strokeWidth={1.75} />
@@ -917,7 +917,7 @@ export function EditorPanel() {
       )}
 
       {confirmDelete && !isExternal && (
-        <div className="px-2.5 py-2 border-b border-error/35 bg-error/10 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="mx-2.5 my-1.5 px-3 py-2 rounded-xl bg-error/15 shadow-[0_6px_16px_-6px_rgba(0,1,10,0.7)] flex items-center justify-between gap-2 text-xs shrink-0">
           <span className="truncate text-[var(--foreground)]">
             Delete file <span className="font-mono text-[var(--error)]">{selectedFilePath}</span>?
           </span>
@@ -981,7 +981,7 @@ export function EditorPanel() {
               <button
                 type="button"
                 onClick={askAiReviewFileDiff}
-                className="h-6 px-2 rounded-md bg-accent/12 border border-accent/35 text-[11px] text-[var(--accent)] hover:bg-accent/20 inline-flex items-center gap-1"
+                className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--accent)] inline-flex items-center gap-1"
               >
                 <Sparkles size={11} strokeWidth={1.75} />
                 <span>Review with AI</span>
@@ -989,7 +989,7 @@ export function EditorPanel() {
               <button
                 type="button"
                 onClick={() => void gitStageFile(selectedFilePath)}
-                className="h-6 px-2 rounded-md bg-success/15 border border-success/35 text-[11px] text-[var(--success)] hover:bg-success/25 inline-flex items-center gap-1"
+                className="h-6 px-2.5 rounded-lg bg-success/15 hover:bg-success/25 text-[11px] text-[var(--success)] inline-flex items-center gap-1 transition-colors"
               >
                 <Check size={11} strokeWidth={2} />
                 <span>Stage</span>
@@ -1000,7 +1000,7 @@ export function EditorPanel() {
                   void discardGitFile(selectedFilePath);
                   setDiffMode(false);
                 }}
-                className="h-6 px-2 rounded-md border border-error/35 text-[11px] text-[var(--error)] hover:bg-error/12 inline-flex items-center gap-1"
+                className="h-6 px-2.5 rounded-lg bg-error/15 hover:bg-error/25 text-[11px] text-[var(--error)] inline-flex items-center gap-1 transition-colors"
               >
                 <Undo2 size={11} strokeWidth={1.75} />
                 <span>Discard</span>
@@ -1011,19 +1011,19 @@ export function EditorPanel() {
           {diffLayout === 'split' ? (
             <div
               style={{ fontSize: 'var(--editor-font-size)' }}
-              className="flex-1 min-h-0 overflow-auto hairline-scroll bg-[var(--background)] font-mono leading-relaxed select-text"
+              className="flex-1 min-h-0 overflow-auto hairline-scroll bg-black/20 font-mono leading-relaxed select-text"
             >
-              <div className="min-w-[680px] divide-y divide-border/35">
+              <div className="min-w-[680px] space-y-px">
                 {splitRows.map((row, idx) =>
                   row.leftKind === 'hunk' ? (
                     <div
                       key={idx}
-                      className="px-3 py-1 bg-card/55 text-[11px] text-[var(--accent)]"
+                      className="px-3 py-1 bg-white/[0.04] text-[11px] text-[var(--accent)]"
                     >
                       {row.leftText}
                     </div>
                   ) : (
-                    <div key={idx} className="grid grid-cols-2 divide-x divide-[var(--border)]">
+                    <div key={idx} className="grid grid-cols-2 gap-1">
                       <div
                         className={`flex gap-2 px-2 py-0.5 ${
                           row.leftKind === 'del'
@@ -1154,19 +1154,19 @@ export function EditorPanel() {
       ) : (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {activePreview.truncated && (
-            <div className="px-2.5 py-1 bg-warning/15 border-b border-warning/30 text-[11px] text-[var(--warning)] shrink-0">
+            <div className="px-3 py-1.5 bg-warning/15 text-[11px] text-[var(--warning)] shrink-0">
               File exceeds inline text preview limit; editing disabled to prevent truncation.
             </div>
           )}
 
           {activeKind === 'markdown' && mdViewMode === 'preview' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll bg-[var(--background)] px-6 py-5">
+            <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll bg-transparent px-6 py-5">
               <div className="max-w-3xl mx-auto">
                 <MarkdownView content={activeDraft} />
               </div>
             </div>
           ) : activeKind === 'markdown' && mdViewMode === 'split' ? (
-            <div className="flex-1 min-h-0 grid grid-cols-2 divide-x divide-[var(--border)] overflow-hidden">
+            <div className="flex-1 min-h-0 grid grid-cols-2 gap-1 overflow-hidden">
               <textarea
                 ref={textareaRef}
                 spellCheck={false}

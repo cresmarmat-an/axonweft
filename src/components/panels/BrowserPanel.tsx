@@ -21,15 +21,6 @@ import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
-const BOOKMARKS = [
-  { label: 'Google', url: 'https://www.google.com' },
-  { label: 'GitHub', url: 'https://github.com' },
-  { label: 'MDN', url: 'https://developer.mozilla.org' },
-  { label: 'localhost:5173', url: 'http://localhost:5173' },
-  { label: 'localhost:3000', url: 'http://localhost:3000' },
-  { label: 'localhost:8080', url: 'http://localhost:8080' },
-];
-
 type ViewportPreset = 'full' | 'desktop' | 'tablet' | 'mobile' | 'custom';
 
 function isTauriRuntime(): boolean {
@@ -256,9 +247,9 @@ export function BrowserPanel() {
   return (
     <div
       onWheel={handleWheelZoom}
-      className="flex-1 min-h-0 flex flex-col bg-[var(--background)] overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden"
     >
-      <div className="h-8 px-1.5 border-b border-[var(--card-border)] bg-background/85 flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
+      <div className="h-9 px-2 bg-white/[0.02] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll shrink-0">
         {browserTabs.map((tab) => {
           const isActive = tab.id === activeTab.id;
           return (
@@ -266,10 +257,10 @@ export function BrowserPanel() {
               key={tab.id}
               onClick={() => selectBrowserTab(tab.id)}
               title={tab.url}
-              className={`group h-6 pl-2 pr-1 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 max-w-[176px] ${
+              className={`group h-6 pl-2.5 pr-1 rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[176px] ${
                 isActive
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)]'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/50'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
               }`}
             >
               {tab.loading ? (
@@ -285,7 +276,7 @@ export function BrowserPanel() {
                   ev.stopPropagation();
                   closeBrowserTab(tab.id);
                 }}
-                className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] opacity-60 group-hover:opacity-100 shrink-0"
+                className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] opacity-60 group-hover:opacity-100 shrink-0"
               >
                 <X size={10} strokeWidth={1.75} />
               </button>
@@ -296,18 +287,18 @@ export function BrowserPanel() {
           type="button"
           title="New Browser Tab"
           onClick={() => createBrowserTab('https://www.google.com', true)}
-          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
+          className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
         >
           <Plus size={12} strokeWidth={2} />
         </button>
       </div>
 
-      <div className="px-2 py-1.5 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center gap-1.5 shrink-0">
+      <div className="px-2.5 py-2 bg-white/[0.015] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           title="Back"
           onClick={() => void browserAction('back')}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
         >
           <ArrowLeft size={13} strokeWidth={1.75} />
         </button>
@@ -315,7 +306,7 @@ export function BrowserPanel() {
           type="button"
           title="Forward"
           onClick={() => void browserAction('forward')}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
         >
           <ArrowRight size={13} strokeWidth={1.75} />
         </button>
@@ -323,7 +314,7 @@ export function BrowserPanel() {
           type="button"
           title="Reload"
           onClick={() => void browserAction('reload')}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
         >
           {activeTab.loading ? (
             <Loader2 size={13} strokeWidth={1.75} className="animate-spin text-[var(--success)]" />
@@ -337,7 +328,7 @@ export function BrowserPanel() {
             ev.preventDefault();
             void navigateBrowser(urlDraft, false, activeTab.id);
           }}
-          className="flex-1 min-w-0 flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] focus-within:border-[var(--muted-foreground)] surface-well"
+          className="flex-1 min-w-0 flex items-center gap-1.5 h-7 px-3 rounded-xl glass-well"
         >
           <Globe size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
           <input
@@ -361,13 +352,13 @@ export function BrowserPanel() {
           )}
         </form>
 
-        <div className="h-7 p-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] flex items-center gap-0.5 shrink-0">
+        <div className="h-7 p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             title="Zoom Out Browser Page"
             disabled={tabZoomPct <= 25}
             onClick={() => stepBrowserTabZoom(activeTab.id, 'out')}
-            className="h-6 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] disabled:opacity-35 transition-colors"
+            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] disabled:opacity-35 transition-colors"
           >
             <ZoomOut size={12} strokeWidth={1.75} />
           </button>
@@ -375,10 +366,10 @@ export function BrowserPanel() {
             type="button"
             title="Reset Browser Page Zoom to 100%"
             onClick={() => stepBrowserTabZoom(activeTab.id, 'reset')}
-            className={`h-6 px-1.5 rounded font-mono text-[11px] tabular-nums transition-colors ${
+            className={`h-6 px-1.5 rounded-md font-mono text-[11px] tabular-nums transition-all ${
               tabZoomPct !== 100
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]'
             }`}
           >
             {tabZoomPct}%
@@ -388,19 +379,19 @@ export function BrowserPanel() {
             title="Zoom In Browser Page"
             disabled={tabZoomPct >= 300}
             onClick={() => stepBrowserTabZoom(activeTab.id, 'in')}
-            className="h-6 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] disabled:opacity-35 transition-colors"
+            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] disabled:opacity-35 transition-colors"
           >
             <ZoomIn size={12} strokeWidth={1.75} />
           </button>
         </div>
 
-        <div className="h-7 p-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] flex items-center shrink-0">
+        <div className="h-7 p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => setBrowserTabMode(activeTab.id, 'preview')}
-            className={`h-6 px-2 rounded text-[11px] flex items-center gap-1 ${
+            className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
               activeTab.mode === 'preview'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
@@ -410,9 +401,9 @@ export function BrowserPanel() {
           <button
             type="button"
             onClick={() => setBrowserTabMode(activeTab.id, 'inspector')}
-            className={`h-6 px-2 rounded text-[11px] flex items-center gap-1 ${
+            className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
               activeTab.mode === 'inspector'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
@@ -434,10 +425,10 @@ export function BrowserPanel() {
               type="button"
               title={title}
               onClick={() => setViewport(id)}
-              className={`h-7 w-7 rounded-md flex items-center justify-center transition-colors ${
+              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all ${
                 viewport === id
-                  ? 'bg-[var(--card)] text-[var(--foreground)]'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  ? 'glass-neu-tile-active'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
               }`}
             >
               <Icon size={13} strokeWidth={1.75} />
@@ -449,42 +440,27 @@ export function BrowserPanel() {
           type="button"
           title="Open in System Browser"
           onClick={openExternal}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
         >
           <ExternalLink size={13} strokeWidth={1.75} />
         </button>
       </div>
 
-      <div className="px-2.5 py-1 border-b border-card-border/70 bg-[var(--background)] flex items-center justify-between gap-2 shrink-0 text-[11px]">
-        <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap hairline-scroll min-w-0">
-          <span className="text-[var(--muted-foreground)]">Quick:</span>
-          {BOOKMARKS.map((bm) => (
-            <button
-              key={bm.url}
-              type="button"
-              onClick={() => void navigateBrowser(bm.url, false, activeTab.id)}
-              className="px-2 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-foreground/85 transition-colors"
-            >
-              {bm.label}
-            </button>
-          ))}
+      {resolvedFrameWidth !== null && (
+        <div className="px-2.5 py-1 bg-black/15 flex items-center justify-end gap-1.5 shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+          <span className="tabular-nums">{resolvedFrameWidth}px</span>
+          <button
+            type="button"
+            onClick={() => setViewport('full')}
+            className="px-2 py-0.5 rounded-md glass-pill text-[var(--foreground)]"
+          >
+            Fit
+          </button>
         </div>
-        {resolvedFrameWidth !== null && (
-          <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
-            <span className="tabular-nums">{resolvedFrameWidth}px</span>
-            <button
-              type="button"
-              onClick={() => setViewport('full')}
-              className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)]"
-            >
-              Fit
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {activeTab.loading && (
-        <div className="h-[2px] w-full bg-[var(--card-border)] overflow-hidden shrink-0">
+        <div className="h-[2px] w-full bg-white/[0.06] overflow-hidden shrink-0">
           <div className="h-full w-1/3 bg-[var(--success)] animate-pulse" />
         </div>
       )}
@@ -492,7 +468,7 @@ export function BrowserPanel() {
       {activeTab.mode === 'preview' ? (
         <div
           ref={stageRef}
-          className="flex-1 min-h-0 flex items-stretch justify-center bg-[var(--surface-well)] overflow-hidden"
+          className="flex-1 min-h-0 flex items-stretch justify-center bg-transparent overflow-hidden"
         >
           {resolvedFrameWidth !== null && (
             <div
@@ -500,17 +476,15 @@ export function BrowserPanel() {
               onMouseDown={(ev) => startViewportWidthDrag('left', ev.clientX)}
               className="w-2.5 cursor-col-resize flex items-center justify-center group shrink-0"
             >
-              <div className="w-1 h-12 rounded-full bg-[var(--card-border)] group-hover:bg-[var(--accent)] transition-colors" />
+              <div className="w-1 h-12 rounded-full bg-white/15 group-hover:bg-[var(--accent)] transition-colors" />
             </div>
           )}
 
           <div
             ref={viewportRef}
             style={{ width: resolvedFrameWidth !== null ? `${resolvedFrameWidth}px` : '100%' }}
-            className={`relative h-full max-w-full bg-[var(--background)] ${
-              resolvedFrameWidth !== null
-                ? 'border-x border-[var(--card-border)] surface-card-shadow'
-                : ''
+            className={`relative h-full max-w-full bg-transparent ${
+              resolvedFrameWidth !== null ? 'shadow-[0_14px_40px_-8px_rgba(0,1,10,0.85)]' : ''
             }`}
           >
             {isTauriRuntime() ? (
@@ -531,7 +505,9 @@ export function BrowserPanel() {
                 title={activeTab.title}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
                 style={{ zoom: `${tabZoomPct}%` }}
-                className="w-full h-full border-0 bg-white"
+                className={`w-full h-full border-0 bg-white ${
+                  overlayBlocked ? 'hidden' : ''
+                }`}
               />
             )}
           </div>
@@ -542,7 +518,7 @@ export function BrowserPanel() {
               onMouseDown={(ev) => startViewportWidthDrag('right', ev.clientX)}
               className="w-2.5 cursor-col-resize flex items-center justify-center group shrink-0"
             >
-              <div className="w-1 h-12 rounded-full bg-[var(--card-border)] group-hover:bg-[var(--accent)] transition-colors" />
+              <div className="w-1 h-12 rounded-full bg-white/15 group-hover:bg-[var(--accent)] transition-colors" />
             </div>
           )}
         </div>
@@ -553,12 +529,12 @@ export function BrowserPanel() {
         >
           {activeTab.fetchResult ? (
             <div className="w-full max-w-[880px] mx-auto space-y-3">
-              <div className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-card-shadow p-3 space-y-1.5">
+              <div className="rounded-2xl glass-card p-3.5 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-[var(--foreground)] truncate">
                     {activeTab.fetchResult.title}
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-[var(--card)] font-mono text-[11px] text-[var(--foreground)] shrink-0">
+                  <span className="px-2 py-0.5 rounded-md glass-well font-mono text-[11px] text-[var(--foreground)] shrink-0">
                     HTTP {activeTab.fetchResult.status}
                   </span>
                 </div>
@@ -567,15 +543,15 @@ export function BrowserPanel() {
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-card-shadow p-3 space-y-1.5">
+              <div className="rounded-2xl glass-card p-3.5 space-y-2">
                 <div className="text-xs font-medium text-[var(--foreground)]">Page Content</div>
-                <pre className="text-xs font-mono text-foreground/85 whitespace-pre-wrap leading-relaxed m-0 max-h-[340px] overflow-y-auto hairline-scroll">
+                <pre className="p-3 rounded-xl glass-well text-xs font-mono text-foreground/85 whitespace-pre-wrap leading-relaxed m-0 max-h-[340px] overflow-y-auto hairline-scroll">
                   {activeTab.fetchResult.textExcerpt || '(empty response body)'}
                 </pre>
               </div>
 
               {activeTab.fetchResult.links.length > 0 && (
-                <div className="rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-card-shadow p-3 space-y-1.5">
+                <div className="rounded-2xl glass-card p-3.5 space-y-2">
                   <div className="text-xs font-medium text-[var(--foreground)]">
                     Discovered Links ({activeTab.fetchResult.links.length})
                   </div>
@@ -585,7 +561,7 @@ export function BrowserPanel() {
                         key={idx}
                         type="button"
                         onClick={() => void navigateBrowser(link.href, false, activeTab.id)}
-                        className="w-full text-left px-2 py-1 rounded hover:bg-[var(--background)] flex items-center justify-between gap-2 text-xs transition-colors"
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2 text-xs transition-colors"
                       >
                         <span className="text-[var(--foreground)] truncate">{link.label}</span>
                         <span className="font-mono text-[11px] text-[var(--link)] truncate max-w-[55%]">
@@ -598,7 +574,7 @@ export function BrowserPanel() {
               )}
             </div>
           ) : (
-            <div className="w-full max-w-[880px] mx-auto rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] p-4 text-xs text-[var(--muted-foreground)] space-y-1.5">
+            <div className="w-full max-w-[880px] mx-auto rounded-2xl glass-card p-4 text-xs text-[var(--muted-foreground)] space-y-1.5">
               <div className="font-medium text-[var(--foreground)]">Page Inspector</div>
               <p>
                 Loading HTTP headers, readable text, and discovered links for{' '}

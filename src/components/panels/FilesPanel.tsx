@@ -430,7 +430,7 @@ export function FilesPanel() {
                 ? `New folder in ${inlineCreate.parentDir}...`
                 : 'New folder (e.g. src/utils)...'
           }
-          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+          className="flex-1 min-w-0 h-6 px-2 rounded-md glass-well shadow-[0_0_12px_-3px_var(--accent)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
         />
         <button
           type="button"
@@ -495,7 +495,7 @@ export function FilesPanel() {
                         setRenamingItem(null);
                       }
                     }}
-                    className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                    className="flex-1 min-w-0 h-5 px-1.5 rounded-md glass-well shadow-[0_0_12px_-3px_var(--accent)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
                   />
                 </div>
               ) : (
@@ -639,7 +639,7 @@ export function FilesPanel() {
                     setRenamingItem(null);
                   }
                 }}
-                className="flex-1 min-w-0 h-5 px-1.5 rounded bg-[var(--background)] border border-accent/60 font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                className="flex-1 min-w-0 h-5 px-1.5 rounded-md glass-well shadow-[0_0_12px_-3px_var(--accent)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
               />
             </div>
           ) : (
@@ -723,16 +723,16 @@ export function FilesPanel() {
     });
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-2 border-b border-[var(--card-border)] chrome-bar flex items-center justify-between gap-1.5 shrink-0">
+    <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
+      <div className="h-9 px-2.5 border-b border-[var(--border)] bg-white/[0.02] flex items-center justify-between gap-1.5 shrink-0">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setTab('explorer')}
-            className={`h-6 px-2 rounded-md text-xs transition-all ${
+            className={`h-6 px-2.5 rounded-lg text-xs transition-all ${
               tab === 'explorer'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
             }`}
           >
             Explorer
@@ -740,10 +740,10 @@ export function FilesPanel() {
           <button
             type="button"
             onClick={() => setTab('search')}
-            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-all ${
+            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
               tab === 'search'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
             }`}
           >
             <Search size={11} strokeWidth={1.75} />
@@ -755,10 +755,10 @@ export function FilesPanel() {
               setTab('changes');
               void refreshGitStatus();
             }}
-            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-all ${
+            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
               tab === 'changes'
-                ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
+                ? 'glass-pill text-[var(--foreground)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
             }`}
           >
             <GitBranch size={11} strokeWidth={1.75} />
@@ -974,8 +974,8 @@ export function FilesPanel() {
                 })}
               </div>
 
-              <div className="border-t border-[var(--card-border)] flex-1 min-h-0 flex flex-col bg-[var(--background)]">
-                <div className="h-8 px-2.5 border-b border-[var(--card-border)] flex items-center justify-between gap-1.5 shrink-0">
+              <div className="flex-1 min-h-0 flex flex-col m-1.5 rounded-xl glass-well overflow-hidden">
+                <div className="h-8 px-2.5 bg-white/[0.025] flex items-center justify-between gap-1.5 shrink-0">
                   <span className="text-xs font-mono text-[var(--muted-foreground)] truncate">
                     {selectedGitDiff?.path ?? 'Select a changed file to view diff'}
                   </span>
@@ -993,7 +993,7 @@ export function FilesPanel() {
                             },
                           })
                         }
-                        className="h-6 w-6 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] flex items-center justify-center"
+                        className="h-6 w-6 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] flex items-center justify-center"
                       >
                         <Maximize2 size={11} strokeWidth={1.75} />
                       </button>
@@ -1001,7 +1001,7 @@ export function FilesPanel() {
                         type="button"
                         title="Open in Editor panel"
                         onClick={() => void selectFile(selectedGitDiff.path, true)}
-                        className="h-6 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
+                        className="h-6 px-2.5 rounded-md glass-pill text-xs text-[var(--foreground)]"
                       >
                         Edit
                       </button>
@@ -1009,7 +1009,7 @@ export function FilesPanel() {
                         type="button"
                         title="Discard working tree changes for this file"
                         onClick={() => void discardGitFile(selectedGitDiff.path)}
-                        className="h-6 px-2 rounded-md border border-error/40 text-[var(--error)] hover:bg-error/10 text-xs flex items-center gap-1"
+                        className="h-6 px-2 rounded-md bg-error/15 hover:bg-error/25 text-[var(--error)] text-xs flex items-center gap-1 transition-colors"
                       >
                         <Undo2 size={11} strokeWidth={1.75} />
                         <span>Revert</span>
@@ -1103,7 +1103,7 @@ export function FilesPanel() {
           </div>
 
           {confirmDelete && (
-            <div className="px-2.5 py-2 border-b border-error/35 bg-error/10 flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="mx-2 mt-1.5 px-2.5 py-2 rounded-xl bg-error/15 shadow-[0_6px_16px_-6px_rgba(0,1,10,0.7)] flex items-center justify-between gap-2 text-xs shrink-0">
               <span className="truncate text-[var(--foreground)]">
                 Delete {confirmDelete.isDir ? 'folder' : 'file'}{' '}
                 <span className="font-mono text-[var(--error)]">{confirmDelete.path}</span>?
@@ -1120,14 +1120,14 @@ export function FilesPanel() {
                       await deleteWorkspaceFile(target.path);
                     }
                   }}
-                  className="h-6 px-2 rounded bg-[var(--error)] text-white text-[11px] font-medium"
+                  className="h-6 px-2.5 rounded-lg bg-[var(--error)] text-white text-[11px] font-medium"
                 >
                   Delete
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(null)}
-                  className="h-6 px-2 rounded border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  className="h-6 px-2 rounded-lg glass-pill text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
                   Cancel
                 </button>

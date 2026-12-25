@@ -466,10 +466,10 @@ function CanvasInner() {
 
   return (
     <div
-      className="relative flex-1 min-h-0 flex flex-col bg-[var(--content)] overflow-hidden"
+      className="relative flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden"
       onClick={() => setContextMenu(null)}
     >
-      <div className="h-9 px-2 border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 shrink-0 select-none">
+      <div className="h-9 px-2.5 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0 select-none">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
           {workflows.map((wf) => {
             const active = wf.id === activeWorkflowId;
@@ -647,10 +647,10 @@ function CanvasInner() {
             onClick={() =>
               setCanvasDrawerTab(canvasDrawerTab === 'inspector' ? null : 'inspector')
             }
-            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1 transition-colors btn-tactile ${
+            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
               canvasDrawerTab === 'inspector'
-                ? 'bg-[var(--card)] border-accent/55 text-[var(--accent)] font-medium'
-                : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
+                ? 'glass-neu-tile-active font-medium'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             <SlidersHorizontal size={11} strokeWidth={1.75} />
@@ -661,10 +661,10 @@ function CanvasInner() {
             type="button"
             title="Toggle Compiled Spec Drawer"
             onClick={() => setCanvasDrawerTab(canvasDrawerTab === 'spec' ? null : 'spec')}
-            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1 transition-colors btn-tactile ${
+            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
               canvasDrawerTab === 'spec'
-                ? 'bg-[var(--card)] border-accent/55 text-[var(--accent)] font-medium'
-                : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
+                ? 'glass-neu-tile-active font-medium'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             <FileCode2 size={11} strokeWidth={1.75} />
@@ -676,7 +676,7 @@ function CanvasInner() {
             disabled={isRunning || isEmpty}
             title="Audit Flow (Read-only Plan)"
             onClick={() => void runFlow(true)}
-            className="h-6 px-2 rounded-md text-xs text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1 transition-colors disabled:opacity-35 btn-tactile"
+            className="h-6 px-2.5 rounded-lg text-xs text-[var(--foreground)] glass-pill flex items-center gap-1 disabled:opacity-35"
           >
             <Compass size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
             <span>Plan</span>
@@ -687,10 +687,10 @@ function CanvasInner() {
             type="button"
             title="Configure Bounded Verify-Until-Pass Loop"
             onClick={() => setVerifyOpen((o) => !o)}
-            className={`h-6 px-2 rounded-md text-xs border flex items-center gap-1.5 transition-colors btn-tactile ${
+            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
               verifyLoopEnabled
-                ? 'bg-[var(--card)] border-success/60 text-[var(--foreground)]'
-                : 'bg-[var(--card)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--muted-foreground)]'
+                ? 'glass-pill text-[var(--success)] shadow-[0_0_16px_-6px_var(--success)]'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             <Repeat
@@ -708,7 +708,7 @@ function CanvasInner() {
               type="button"
               title="Stop Active Run"
               onClick={() => void stopRun()}
-              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--card)] border border-[var(--error)] text-[var(--error)] hover:bg-[var(--background)] flex items-center gap-1 transition-colors btn-tactile"
+              className="h-6 px-2.5 rounded-lg text-xs font-medium bg-error/20 shadow-[0_0_16px_-4px_var(--error)] text-[var(--error)] hover:bg-error/30 flex items-center gap-1 transition-colors"
             >
               <Square size={10} strokeWidth={2} />
               <span>Stop</span>
@@ -719,7 +719,7 @@ function CanvasInner() {
               disabled={isEmpty}
               title="Compile & Execute Flow"
               onClick={() => void runFlow(false)}
-              className="h-6 px-2.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center gap-1 transition-all disabled:opacity-35 btn-tactile btn-primary-depth"
+              className="h-6 px-3 rounded-lg text-xs font-medium glass-gem flex items-center gap-1 disabled:opacity-35"
             >
               <Play size={11} strokeWidth={2} />
               <span>Run</span>
@@ -746,12 +746,12 @@ function CanvasInner() {
               activeSelection.model !== flowContinuation.model)
         );
         const bannerTone = isQuota
-          ? 'bg-warning/10 border-warning/35'
+          ? 'bg-warning/12'
           : isPowerLoss
-            ? 'bg-accent/10 border-accent/35'
+            ? 'bg-accent/12'
             : isCanceled
-              ? 'bg-[var(--card)] border-[var(--card-border)]'
-              : 'bg-error/10 border-error/35';
+              ? 'bg-white/[0.04]'
+              : 'bg-error/12';
         const titleTone = isQuota
           ? 'text-[var(--warning)]'
           : isPowerLoss
@@ -892,7 +892,7 @@ function CanvasInner() {
 
         {isEmpty && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 z-10">
-            <div className="pointer-events-auto max-w-sm rounded-xl bg-sidebar/95 border border-[var(--card-border)] p-5 text-center space-y-3 surface-card-shadow">
+            <div className="pointer-events-auto max-w-sm rounded-2xl glass-panel p-5 text-center space-y-3">
               <div className="text-xs font-medium text-[var(--foreground)]">Clean Canvas</div>
               <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
                 Click Add Node, double-click anywhere, or right-click to create a customizable node
@@ -902,7 +902,7 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={() => openCreateDialog({ x: 120, y: 144 })}
-                  className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-95 flex items-center gap-1 btn-tactile btn-primary-depth"
+                  className="h-7 px-3.5 rounded-xl glass-gem text-xs font-medium flex items-center gap-1"
                 >
                   <Plus size={12} strokeWidth={2} />
                   <span>Add Node</span>
@@ -910,7 +910,7 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={loadStarterFlow}
-                  className="h-7 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
+                  className="h-7 px-3.5 rounded-xl glass-pill text-xs text-[var(--foreground)]"
                 >
                   Starter Template
                 </button>
@@ -953,11 +953,11 @@ function CanvasInner() {
         )}
 
         <div className="pointer-events-none absolute bottom-3.5 inset-x-0 flex justify-center z-20 px-3">
-          <div className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-xl bg-sidebar/92 backdrop-blur-md border border-[var(--card-border)] surface-popover-shadow">
+          <div className="pointer-events-auto inline-flex items-center gap-1 p-1.5 rounded-2xl glass-popover">
             <button
               type="button"
               onClick={() => openCreateDialog()}
-              className="h-7 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5 transition-colors"
+              className="h-7 px-3 rounded-xl glass-pill text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5"
             >
               <Plus size={13} strokeWidth={1.75} />
               <span>Add Node</span>
@@ -1030,16 +1030,16 @@ function CanvasInner() {
         </div>
 
         {canvasDrawerTab && (
-          <aside className="w-[320px] max-w-[44%] shrink-0 border-l border-[var(--border)] bg-[var(--sidebar)] flex flex-col overflow-hidden">
-            <div className="h-8 px-2 border-b border-[var(--border)] bg-background/40 flex items-center justify-between gap-1 shrink-0">
+          <aside className="w-[320px] max-w-[44%] shrink-0 glass-dock-pane shadow-[-12px_0_32px_-8px_rgba(0,1,10,0.72)] flex flex-col overflow-hidden">
+            <div className="h-9 px-2.5 bg-white/[0.02] flex items-center justify-between gap-1 shrink-0">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setCanvasDrawerTab('inspector')}
-                  className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                  className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
                     canvasDrawerTab === 'inspector'
-                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      ? 'glass-neu-tile-active font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
                   }`}
                 >
                   <SlidersHorizontal size={11} strokeWidth={1.75} />
@@ -1048,10 +1048,10 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={() => setCanvasDrawerTab('spec')}
-                  className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                  className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
                     canvasDrawerTab === 'spec'
-                      ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-accent/40'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      ? 'glass-neu-tile-active font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
                   }`}
                 >
                   <FileCode2 size={11} strokeWidth={1.75} />
@@ -1062,7 +1062,7 @@ function CanvasInner() {
                 type="button"
                 title="Close drawer"
                 onClick={() => setCanvasDrawerTab(null)}
-                className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]"
               >
                 <X size={12} strokeWidth={1.75} />
               </button>
@@ -1257,30 +1257,30 @@ function CanvasInner() {
             onClick={(ev) => {
               if (ev.target === ev.currentTarget) setCreateDialog(null);
             }}
-            className="fixed inset-0 z-[90] bg-[var(--backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4"
+            className="fixed inset-0 z-[90] bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
           >
             <form
               onSubmit={(ev) => {
                 ev.preventDefault();
                 submitCreateDialog();
               }}
-              className="w-full max-w-lg rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden flex flex-col"
+              className="w-full max-w-lg rounded-2xl glass-modal overflow-hidden flex flex-col"
             >
-              <div className="h-11 px-4 border-b border-[var(--card-border)] chrome-bar flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-medium text-[var(--foreground)]">
+              <div className="h-12 px-5 bg-white/[0.025] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--foreground)]">
                   <Box size={14} strokeWidth={1.75} className="text-[var(--accent)]" />
                   <span>Create Node</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCreateDialog(null)}
-                  className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+                  className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
                 >
                   <X size={14} strokeWidth={1.75} />
                 </button>
               </div>
 
-              <div className="p-4 space-y-3.5 max-h-[75vh] overflow-y-auto hairline-scroll">
+              <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto hairline-scroll">
                 <div className="grid grid-cols-[1fr_96px] gap-2.5">
                   <div className="space-y-1">
                     <label className="text-xs text-[var(--muted-foreground)]">Node Name</label>
@@ -1290,7 +1290,7 @@ function CanvasInner() {
                       value={draftTitle}
                       onChange={(ev) => setDraftTitle(ev.target.value)}
                       placeholder="e.g. Validate Auth, Fetch User, Run Tests"
-                      className="w-full h-8 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                      className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
                     />
                   </div>
                   <div className="space-y-1">
@@ -1302,7 +1302,7 @@ function CanvasInner() {
                         setDraftTag(ev.target.value.toUpperCase().slice(0, 12))
                       }
                       placeholder="NODE"
-                      className="w-full h-8 px-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                      className="w-full h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1316,12 +1316,12 @@ function CanvasInner() {
                     value={draftContract}
                     onChange={(ev) => setDraftContract(ev.target.value)}
                     placeholder="Describe the behavior, rule, branch condition, or task for this node..."
-                    className="w-full p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] leading-relaxed focus:border-[var(--muted-foreground)] focus:outline-none resize-none"
+                    className="w-full p-3 rounded-xl glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] leading-relaxed focus:outline-none resize-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2.5 space-y-2">
+                  <div className="rounded-xl glass-card p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[var(--foreground)]">
                         Input Plugs
@@ -1336,7 +1336,7 @@ function CanvasInner() {
                               buildPortList('in', prev.length - 1, prev)
                             )
                           }
-                          className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                          className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
                         >
                           <Minus size={11} strokeWidth={2} />
                         </button>
@@ -1352,7 +1352,7 @@ function CanvasInner() {
                               buildPortList('in', prev.length + 1, prev)
                             )
                           }
-                          className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                          className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
                         >
                           <Plus size={11} strokeWidth={2} />
                         </button>
@@ -1377,7 +1377,7 @@ function CanvasInner() {
                                 );
                               }}
                               placeholder={`In ${idx + 1}`}
-                              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                              className="flex-1 min-w-0 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1385,7 +1385,7 @@ function CanvasInner() {
                               onClick={() =>
                                 setDraftInputs((prev) => prev.filter((_, i) => i !== idx))
                               }
-                              className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] shrink-0"
+                              className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] shrink-0"
                             >
                               <X size={11} strokeWidth={1.75} />
                             </button>
@@ -1395,7 +1395,7 @@ function CanvasInner() {
                     )}
                   </div>
 
-                  <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2.5 space-y-2">
+                  <div className="rounded-xl glass-card p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[var(--foreground)]">
                         Output Plugs
@@ -1410,7 +1410,7 @@ function CanvasInner() {
                               buildPortList('out', prev.length - 1, prev)
                             )
                           }
-                          className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                          className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
                         >
                           <Minus size={11} strokeWidth={2} />
                         </button>
@@ -1426,7 +1426,7 @@ function CanvasInner() {
                               buildPortList('out', prev.length + 1, prev)
                             )
                           }
-                          className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                          className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
                         >
                           <Plus size={11} strokeWidth={2} />
                         </button>
@@ -1451,7 +1451,7 @@ function CanvasInner() {
                                 );
                               }}
                               placeholder={`Out ${idx + 1}`}
-                              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                              className="flex-1 min-w-0 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1459,7 +1459,7 @@ function CanvasInner() {
                               onClick={() =>
                                 setDraftOutputs((prev) => prev.filter((_, i) => i !== idx))
                               }
-                              className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] shrink-0"
+                              className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] shrink-0"
                             >
                               <X size={11} strokeWidth={1.75} />
                             </button>
@@ -1470,7 +1470,7 @@ function CanvasInner() {
                   </div>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <label className="text-xs text-[var(--muted-foreground)]">Accent Color</label>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {CREATE_ACCENT_SWATCHES.map((swatch) => {
@@ -1481,10 +1481,10 @@ function CanvasInner() {
                           type="button"
                           title={swatch.label}
                           onClick={() => setDraftAccent(swatch.value)}
-                          className={`h-6 px-2 rounded-md border text-xs flex items-center gap-1.5 transition-colors ${
+                          className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
                             active
-                              ? 'border-[var(--foreground)] bg-[var(--sidebar)] text-[var(--foreground)]'
-                              : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:border-[var(--muted-foreground)]'
+                              ? 'glass-neu-tile-active text-[var(--foreground)]'
+                              : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                           }`}
                         >
                           {swatch.value ? (
@@ -1510,12 +1510,12 @@ function CanvasInner() {
                     value={draftVerifyCmd}
                     onChange={(ev) => setDraftVerifyCmd(ev.target.value)}
                     placeholder="e.g. npm test or cargo test"
-                    className="w-full h-8 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                    className="w-full h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="px-4 py-2.5 border-t border-[var(--card-border)] bg-[var(--sidebar)] flex items-center justify-between gap-2">
+              <div className="px-5 py-3 bg-white/[0.02] flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--muted-foreground)]">
                   Plugs can also be edited directly on the node or in Inspector.
                 </span>
@@ -1523,13 +1523,13 @@ function CanvasInner() {
                   <button
                     type="button"
                     onClick={() => setCreateDialog(null)}
-                    className="h-7 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] transition-colors"
+                    className="h-8 px-3.5 rounded-xl glass-pill text-xs text-[var(--foreground)]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-95 flex items-center gap-1 transition-all btn-tactile btn-primary-depth"
+                    className="h-8 px-4 rounded-xl glass-gem text-xs font-medium flex items-center gap-1"
                   >
                     <Plus size={12} strokeWidth={2} />
                     <span>Create Node</span>
@@ -1545,8 +1545,8 @@ function CanvasInner() {
         createPortal(
           <div
             ref={verifyPopRef}
-            style={{ top: verifyPos.top, left: verifyPos.left, width: 296 }}
-            className="fixed z-[80] rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow p-3 space-y-3"
+            style={{ top: verifyPos.top, left: verifyPos.left, width: 304 }}
+            className="fixed z-[80] rounded-2xl glass-popover p-3.5 space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -1565,10 +1565,10 @@ function CanvasInner() {
                     verifyCommand: verifyCmdDraft.trim(),
                   })
                 }
-                className={`h-6 px-2.5 rounded-md text-xs font-medium border transition-colors ${
+                className={`h-6 px-2.5 rounded-lg text-xs font-medium transition-all ${
                   verifyLoopEnabled
-                    ? 'bg-success/15 border-success/50 text-[var(--success)]'
-                    : 'bg-[var(--background)] border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'bg-success/20 shadow-[0_0_14px_-4px_var(--success)] text-[var(--success)]'
+                    : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >
                 {verifyLoopEnabled ? 'Enabled' : 'Off'}
@@ -1593,7 +1593,7 @@ function CanvasInner() {
                   }
                 }}
                 placeholder="e.g. npm test, cargo test, npx tsc --noEmit"
-                className="w-full h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
               />
               {nodeVerifyCount > 0 && (
                 <div className="text-[11px] text-[var(--success)]">
@@ -1611,10 +1611,10 @@ function CanvasInner() {
                     key={count}
                     type="button"
                     onClick={() => void updateProjectConfig({ verifyMaxIterations: count })}
-                    className={`h-7 rounded-md border text-xs font-mono transition-colors ${
+                    className={`h-7 rounded-lg text-xs font-mono transition-all ${
                       verifyMaxIterations === count
-                        ? 'bg-[var(--foreground)] text-[var(--background)] border-[var(--foreground)] font-medium'
-                        : 'bg-[var(--background)] text-[var(--muted-foreground)] border-[var(--card-border)] hover:text-[var(--foreground)]'
+                        ? 'glass-gem font-medium'
+                        : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
                     {count}x

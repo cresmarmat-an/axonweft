@@ -43,7 +43,7 @@ export interface PanelPlacement {
   zone: ZoneId;
 }
 
-export const CURRENT_LAYOUT_VERSION = 3;
+export const CURRENT_LAYOUT_VERSION = 5;
 
 export interface DockLayoutSnapshot {
   layoutVersion?: number;
@@ -155,28 +155,29 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
     };
   }
   /*
-      Default Coding Studio layout: Files & Git on the left, live code Editor
-      in the center, and the multi-CLI AI Chat agent on the right, with
-      Terminal & Runs docked to the bottom drawer on demand (Ctrl+`).
+      Default Minimal Liquid Glass Studio layout: full, airy, uncluttered AI
+      Chat centerpiece beside the floating glass navigation rail. Files & Git
+      opens cleanly from the rail (Ctrl+2), and clicking any file or tagged
+      file chip slides open the live Editor alongside Chat.
   */
   return {
     layoutVersion: CURRENT_LAYOUT_VERSION,
     panels: {
-      chat: { open: true, zone: 'right' },
-      files: { open: true, zone: 'left' },
-      editor: { open: true, zone: 'center' },
+      chat: { open: true, zone: 'center' },
+      files: { open: false, zone: 'left' },
+      editor: { open: false, zone: 'right' },
       terminal: { open: false, zone: 'bottom' },
       runs: { open: false, zone: 'bottom' },
-      browser: { open: false, zone: 'center' },
+      browser: { open: false, zone: 'right' },
       canvas: { open: false, zone: 'center' },
       memory: { open: false, zone: 'right' },
       inspector: { open: false, zone: 'right' },
       spec: { open: false, zone: 'right' },
     },
-    activeTab: { left: 'files', center: 'editor', right: 'chat', bottom: null },
+    activeTab: { left: null, center: 'chat', right: null, bottom: null },
     zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-    leftWidth: 264,
-    rightWidth: 460,
+    leftWidth: 256,
+    rightWidth: 540,
     bottomHeight: 230,
   };
 }

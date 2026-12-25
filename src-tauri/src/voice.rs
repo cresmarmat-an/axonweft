@@ -55,11 +55,13 @@ struct ActiveVoiceSession {
 
 /*
     Manages native Windows speech-to-text dictation sessions on a dedicated
-    panic-safe OS worker thread (no Tokio runtime required). Uses in-process
-    WinRT Windows.Media.SpeechRecognition.SpeechRecognizer with continuous
-    recognition and real-time HypothesisGenerated interim streaming, falling
-    back cleanly to offline System.Speech via UTF-16LE -EncodedCommand when
-    Windows Online Speech privacy consent is disabled or offline.
+    panic-safe OS worker thread (no Tokio runtime required). Uses Windows
+    offline System.Speech.Recognition.SpeechRecognitionEngine (SAPI desktop
+    recognizer) as the primary engine because unpackaged Win32 executables
+    reliably capture live microphone audio, emit real-time AudioLevel meter
+    telemetry (0..100), interim hypotheses, and final transcripts without
+    Online Speech privacy consent blocks. Automatically falls back to WinRT
+    SpeechRecognizer when no desktop SAPI recognizer pack is installed.
 */
 #[derive(Clone)]
 pub struct VoiceDictationManager {
@@ -94,6 +96,7 @@ impl VoiceDictationManager {
                         status: "stopped".to_string(),
                         text: None,
                         detail: None,
+                        level: None,
                     },
                 );
             }
@@ -148,6 +151,7 @@ impl VoiceDictationManager {
                         detail: Some(
                             "Voice recognition worker encountered an unexpected error.".to_string(),
                         ),
+                        level: None,
                     });
                 }
                 clear_session_if_matching(&active_ref, session_id);
@@ -182,9 +186,15 @@ fn clear_session_if_matching(active: &Arc<Mutex<Option<ActiveVoiceSession>>>, se
 }
 
 #[cfg(windows)]
+enum SystemSpeechOutcome {
+    StoppedCleanly,
+    FallbackWinRt,
+    FatalError(String),
+}
+
+#[cfg(windows)]
 enum WinRtOutcome {
     StoppedCleanly,
-    FallbackOffline,
     FatalMicError(String),
 }
 
@@ -195,31 +205,150 @@ fn run_windows_voice_worker(
     job: &JobProcessHandle,
     emit: &VoiceEventSink,
 ) {
-    match run_winrt_continuous_dictation(clean_lang, signal, emit) {
-        WinRtOutcome::StoppedCleanly => {
+    match run_system_speech_primary(clean_lang, signal, job, emit) {
+        SystemSpeechOutcome::StoppedCleanly => {
             if !signal.is_cancelled() {
                 emit(VoiceDictationEvent {
                     status: "stopped".to_string(),
                     text: None,
                     detail: None,
+                    level: None,
                 });
             }
         }
-        WinRtOutcome::FatalMicError(msg) => {
+        SystemSpeechOutcome::FatalError(msg) => {
             if !signal.is_cancelled() {
                 emit(VoiceDictationEvent {
                     status: "error".to_string(),
                     text: None,
                     detail: Some(msg),
+                    level: None,
                 });
             }
         }
-        WinRtOutcome::FallbackOffline => {
+        SystemSpeechOutcome::FallbackWinRt => {
             if !signal.is_cancelled() {
-                run_offline_system_speech_fallback(clean_lang, signal, job, emit);
+                match run_winrt_continuous_dictation(clean_lang, signal, emit) {
+                    WinRtOutcome::StoppedCleanly => {
+                        if !signal.is_cancelled() {
+                            emit(VoiceDictationEvent {
+                                status: "stopped".to_string(),
+                                text: None,
+                                detail: None,
+                                level: None,
+                            });
+                        }
+                    }
+                    WinRtOutcome::FatalMicError(msg) => {
+                        if !signal.is_cancelled() {
+                            emit(VoiceDictationEvent {
+                                status: "error".to_string(),
+                                text: None,
+                                detail: Some(msg),
+                                level: None,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn run_system_speech_primary(
+    clean_lang: &str,
+    signal: &Arc<VoiceStopSignal>,
+    job: &JobProcessHandle,
+    emit: &VoiceEventSink,
+) -> SystemSpeechOutcome {
+    let script = build_offline_speech_script(clean_lang);
+    let encoded = encode_powershell_utf16le_base64(&script);
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        &encoded,
+    ]);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::null());
+    configure_std_command(&mut cmd);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return SystemSpeechOutcome::FallbackWinRt;
+    };
+
+    job.assign_pid(child.id());
+
+    let mut fallback_requested = false;
+    let mut fatal_error: Option<String> = None;
+    let mut emitted_listening = false;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            if signal.is_cancelled() {
+                break;
+            }
+            let Ok(raw) = line else {
+                break;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(ev) = serde_json::from_str::<VoiceDictationEvent>(trimmed) {
+                match ev.status.as_str() {
+                    "fallback_winrt" => {
+                        fallback_requested = true;
+                        break;
+                    }
+                    "listening" => {
+                        emitted_listening = true;
+                        if !signal.is_cancelled() {
+                            emit(ev);
+                        }
+                    }
+                    "error" => {
+                        fatal_error = ev.detail.clone();
+                        break;
+                    }
+                    "stopped" => {
+                        break;
+                    }
+                    _ => {
+                        if !signal.is_cancelled() {
+                            emit(ev);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    job.terminate_tree();
+    let _ = child.kill();
+    let _ = child.wait();
+
+    if signal.is_cancelled() {
+        return SystemSpeechOutcome::StoppedCleanly;
+    }
+    if fallback_requested {
+        return SystemSpeechOutcome::FallbackWinRt;
+    }
+    if let Some(err) = fatal_error {
+        return SystemSpeechOutcome::FatalError(err);
+    }
+    if !emitted_listening {
+        return SystemSpeechOutcome::FallbackWinRt;
+    }
+    SystemSpeechOutcome::StoppedCleanly
 }
 
 #[cfg(windows)]
@@ -235,7 +364,7 @@ fn run_winrt_continuous_dictation(
         SpeechContinuousRecognitionCompletedEventArgs,
         SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
         SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
-        SpeechRecognizer,
+        SpeechRecognitionScenario, SpeechRecognitionTopicConstraint, SpeechRecognizer,
     };
 
     let rec = if !clean_lang.is_empty() {
@@ -248,8 +377,20 @@ fn run_winrt_continuous_dictation(
     };
 
     let Ok(rec) = rec else {
-        return WinRtOutcome::FallbackOffline;
+        return WinRtOutcome::FatalMicError(
+            "Windows Speech Recognizer is unavailable. Install an English speech pack in Windows Settings > Time & Language > Speech.".to_string(),
+        );
     };
+
+    if let Ok(constraints) = rec.Constraints() {
+        let topic = SpeechRecognitionTopicConstraint::Create(
+            SpeechRecognitionScenario::Dictation,
+            &HSTRING::from("dictation"),
+        );
+        if let Ok(tc) = topic {
+            let _ = constraints.Append(&tc);
+        }
+    }
 
     let compile_ok = rec
         .CompileConstraintsAsync()
@@ -258,19 +399,21 @@ fn run_winrt_continuous_dictation(
         .is_ok_and(|st| st == SpeechRecognitionResultStatus::Success);
     if !compile_ok {
         let _ = rec.Close();
-        return WinRtOutcome::FallbackOffline;
+        return WinRtOutcome::FatalMicError(
+            "Failed to compile Windows Speech dictation grammar. Verify a Speech language pack is installed.".to_string(),
+        );
     }
 
     let Ok(cont) = rec.ContinuousRecognitionSession() else {
         let _ = rec.Close();
-        return WinRtOutcome::FallbackOffline;
+        return WinRtOutcome::FatalMicError(
+            "Windows Continuous Speech Recognition session could not be created.".to_string(),
+        );
     };
 
     let _ = cont.SetAutoStopSilenceTimeout(TimeSpan {
         Duration: 180 * 10_000_000,
     });
-
-    let recognized_any = Arc::new(AtomicBool::new(false));
 
     let hyp_signal = signal.clone();
     let hyp_emit = emit.clone();
@@ -291,6 +434,7 @@ fn run_winrt_continuous_dictation(
                             status: "interim".to_string(),
                             text: Some(trimmed.to_string()),
                             detail: None,
+                            level: None,
                         });
                     }
                 }
@@ -301,7 +445,6 @@ fn run_winrt_continuous_dictation(
 
     let res_signal = signal.clone();
     let res_emit = emit.clone();
-    let res_flag = recognized_any.clone();
     let res_token = cont.ResultGenerated(&TypedEventHandler::<
         SpeechContinuousRecognitionSession,
         SpeechContinuousRecognitionResultGeneratedEventArgs,
@@ -315,11 +458,11 @@ fn run_winrt_continuous_dictation(
                     let text = raw.to_string_lossy();
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
-                        res_flag.store(true, Ordering::Relaxed);
                         res_emit(VoiceDictationEvent {
                             status: "final".to_string(),
                             text: Some(trimmed.to_string()),
                             detail: None,
+                            level: None,
                         });
                     }
                 }
@@ -351,17 +494,14 @@ fn run_winrt_continuous_dictation(
     if let Err(err) = start_res {
         let hr = err.code().0 as u32;
         cleanup_winrt(&rec, &cont, hyp_token.ok(), res_token.ok(), comp_token.ok());
-        /*
-            0x80045509 (SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED) and network
-            or topic errors fall back cleanly to offline System.Speech.
-            0x80045501 / 0x80070490 (audio device unavailable) reports directly.
-        */
         if hr == 0x8007_0490 {
             return WinRtOutcome::FatalMicError(
                 "No active microphone detected. Connect a microphone and verify Windows Microphone access is enabled.".to_string(),
             );
         }
-        return WinRtOutcome::FallbackOffline;
+        return WinRtOutcome::FatalMicError(format!(
+            "Windows Speech dictation could not start (0x{hr:08X}). Check Windows Microphone and Speech settings."
+        ));
     }
 
     if !signal.is_cancelled() {
@@ -369,6 +509,7 @@ fn run_winrt_continuous_dictation(
             status: "listening".to_string(),
             text: None,
             detail: Some("Windows Speech dictation active".to_string()),
+            level: Some(0),
         });
     }
 
@@ -413,13 +554,6 @@ fn run_winrt_continuous_dictation(
                 "Audio signal error while listening. Verify your default Windows recording device.".to_string(),
             );
         }
-        if !recognized_any.load(Ordering::Relaxed)
-            && (st == SpeechRecognitionResultStatus::NetworkFailure
-                || st == SpeechRecognitionResultStatus::TopicLanguageNotSupported
-                || st == SpeechRecognitionResultStatus::GrammarCompilationFailure)
-        {
-            return WinRtOutcome::FallbackOffline;
-        }
     }
 
     WinRtOutcome::StoppedCleanly
@@ -445,82 +579,6 @@ fn cleanup_winrt(
     let _ = rec.Close();
 }
 
-#[cfg(windows)]
-fn run_offline_system_speech_fallback(
-    clean_lang: &str,
-    signal: &Arc<VoiceStopSignal>,
-    job: &JobProcessHandle,
-    emit: &VoiceEventSink,
-) {
-    let script = build_offline_speech_script(clean_lang);
-    let encoded = encode_powershell_utf16le_base64(&script);
-
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-EncodedCommand",
-        &encoded,
-    ]);
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::null());
-    configure_std_command(&mut cmd);
-
-    let Ok(mut child) = cmd.spawn() else {
-        if !signal.is_cancelled() {
-            emit(VoiceDictationEvent {
-                status: "error".to_string(),
-                text: None,
-                detail: Some("Failed to launch offline Windows Speech engine.".to_string()),
-            });
-        }
-        return;
-    };
-
-    job.assign_pid(child.id());
-
-    let mut emitted_terminal = false;
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            if signal.is_cancelled() {
-                break;
-            }
-            let Ok(raw) = line else {
-                break;
-            };
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(ev) = serde_json::from_str::<VoiceDictationEvent>(trimmed) {
-                if matches!(ev.status.as_str(), "stopped" | "error") {
-                    emitted_terminal = true;
-                }
-                if !signal.is_cancelled() {
-                    emit(ev);
-                }
-            }
-        }
-    }
-
-    job.terminate_tree();
-    let _ = child.kill();
-    let _ = child.wait();
-
-    if !emitted_terminal && !signal.is_cancelled() {
-        emit(VoiceDictationEvent {
-            status: "stopped".to_string(),
-            text: None,
-            detail: None,
-        });
-    }
-}
-
 /*
     Encode a PowerShell script to UTF-16LE Base64 for `-EncodedCommand`,
     preventing Win32 CommandLineToArgvW quote stripping.
@@ -534,8 +592,10 @@ pub fn encode_powershell_utf16le_base64(script: &str) -> String {
 }
 
 /*
-    Offline System.Speech PowerShell worker used automatically when WinRT
-    Online Speech privacy consent is disabled or network is unavailable.
+    Primary Windows SAPI desktop speech-to-text worker (System.Speech).
+    Captures live audio from the default Windows recording device, streams
+    throttled microphone audio levels (0..100), live interim hypotheses,
+    and finalized recognized phrases with zero Online Speech consent issues.
 */
 pub fn build_offline_speech_script(language: &str) -> String {
     let lang_literal = language.replace('\'', "");
@@ -544,10 +604,11 @@ pub fn build_offline_speech_script(language: &str) -> String {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-function Emit-Voice([string]$status, [string]$text = $null, [string]$detail = $null) {{
+function Emit-Voice([string]$status, [string]$text = $null, [string]$detail = $null, $level = $null) {{
   $obj = @{{ status = $status }}
   if ($null -ne $text) {{ $obj.text = $text }}
   if ($null -ne $detail) {{ $obj.detail = $detail }}
+  if ($null -ne $level) {{ $obj.level = [int]$level }}
   [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
 }}
@@ -556,41 +617,113 @@ $langTag = '{lang_literal}'
 Add-Type -AssemblyName System.Speech
 $sre = $null
 try {{
-  if (-not [string]::IsNullOrWhiteSpace($langTag)) {{
-    try {{
-      $ci = New-Object System.Globalization.CultureInfo($langTag)
-      $sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine($ci)
-    }} catch {{
-      $sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine
-    }}
-  }} else {{
-    $sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+  $installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())
+  if ($installed.Count -eq 0) {{
+    Emit-Voice 'fallback_winrt' $null 'No desktop SAPI recognizer installed'
+    exit 0
   }}
-  $sre.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+
+  $chosenInfo = $null
+  if (-not [string]::IsNullOrWhiteSpace($langTag)) {{
+    $chosenInfo = $installed | Where-Object {{ $_.Culture.Name -ieq $langTag }} | Select-Object -First 1
+    if ($null -eq $chosenInfo -and $langTag.Contains('-')) {{
+      $prefix = $langTag.Split('-')[0]
+      $chosenInfo = $installed | Where-Object {{ $_.Culture.TwoLetterISOLanguageName -ieq $prefix }} | Select-Object -First 1
+    }}
+  }}
+  if ($null -eq $chosenInfo) {{
+    $chosenInfo = $installed | Where-Object {{ $_.Culture.Name -ieq 'en-US' }} | Select-Object -First 1
+  }}
+  if ($null -eq $chosenInfo) {{
+    $chosenInfo = $installed[0]
+  }}
+
+  $sre = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosenInfo)
+  $sre.InitialSilenceTimeout = [TimeSpan]::Zero
+  $sre.BabbleTimeout = [TimeSpan]::Zero
+  $sre.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)
+  $sre.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(700)
+  try {{ $sre.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', 15) }} catch {{}}
+  try {{ $sre.UpdateRecognizerSetting('AdaptationOn', 1) }} catch {{}}
+
+  $grammar = New-Object System.Speech.Recognition.DictationGrammar
+  $grammar.Name = 'AxonweftDictation'
+  $sre.LoadGrammar($grammar)
   $sre.SetInputToDefaultAudioDevice()
+
   $null = Register-ObjectEvent -InputObject $sre -EventName SpeechHypothesized -SourceIdentifier 'AxonVoiceHyp'
   $null = Register-ObjectEvent -InputObject $sre -EventName SpeechRecognized -SourceIdentifier 'AxonVoiceRec'
+  $null = Register-ObjectEvent -InputObject $sre -EventName SpeechRecognitionRejected -SourceIdentifier 'AxonVoiceRej'
+  $null = Register-ObjectEvent -InputObject $sre -EventName RecognizeCompleted -SourceIdentifier 'AxonVoiceDone'
+
   $sre.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
-  Emit-Voice 'listening' $null 'Offline Windows Speech engine active'
-  $deadline = [DateTime]::UtcNow.AddSeconds(180)
-  while ([DateTime]::UtcNow -lt $deadline) {{
-    $ev = Wait-Event -Timeout 1
-    if ($null -eq $ev) {{ continue }}
-    try {{
-      if ($ev.SourceIdentifier -eq 'AxonVoiceHyp') {{
-        $t = $ev.SourceEventArgs.Result.Text
-        if (-not [string]::IsNullOrWhiteSpace($t)) {{
-          Emit-Voice 'interim' $t
+  $engineDesc = "Live mic active ($($chosenInfo.Culture.Name))"
+  Emit-Voice 'listening' $null $engineDesc 0
+
+  $deadline = [DateTime]::UtcNow.AddSeconds(240)
+  $lastLevel = -1
+  $lastLevelAt = [DateTime]::UtcNow
+  $lastHyp = ''
+  $completed = $false
+
+  while (-not $completed -and [DateTime]::UtcNow -lt $deadline) {{
+    $drained = $false
+    while ($true) {{
+      $ev = Get-Event -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($null -eq $ev) {{ break }}
+      $drained = $true
+      try {{
+        if ($ev.SourceIdentifier -eq 'AxonVoiceHyp') {{
+          $t = $ev.SourceEventArgs.Result.Text
+          if (-not [string]::IsNullOrWhiteSpace($t)) {{
+            $lastHyp = $t.Trim()
+            Emit-Voice 'interim' $lastHyp $null $sre.AudioLevel
+          }}
+        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceRec') {{
+          $t = $ev.SourceEventArgs.Result.Text
+          $lastHyp = ''
+          if (-not [string]::IsNullOrWhiteSpace($t)) {{
+            Emit-Voice 'final' $t.Trim() $null $sre.AudioLevel
+            $deadline = [DateTime]::UtcNow.AddSeconds(240)
+          }}
+        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceRej') {{
+          $res = $ev.SourceEventArgs.Result
+          $emitted = $false
+          if ($null -ne $res -and $res.Alternates.Count -gt 0) {{
+            $alt = $res.Alternates[0]
+            if ($alt.Confidence -ge 0.16 -and -not [string]::IsNullOrWhiteSpace($alt.Text)) {{
+              Emit-Voice 'final' $alt.Text.Trim() $null $sre.AudioLevel
+              $deadline = [DateTime]::UtcNow.AddSeconds(240)
+              $emitted = $true
+            }}
+          }}
+          if (-not $emitted -and -not [string]::IsNullOrWhiteSpace($lastHyp)) {{
+            Emit-Voice 'final' $lastHyp $null $sre.AudioLevel
+            $deadline = [DateTime]::UtcNow.AddSeconds(240)
+          }}
+          $lastHyp = ''
+        }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceDone') {{
+          $doneErr = $ev.SourceEventArgs.Error
+          if ($null -ne $doneErr) {{
+            Emit-Voice 'error' $null "Microphone capture stopped: $($doneErr.Message)"
+          }}
+          $completed = $true
         }}
-      }} elseif ($ev.SourceIdentifier -eq 'AxonVoiceRec') {{
-        $t = $ev.SourceEventArgs.Result.Text
-        if (-not [string]::IsNullOrWhiteSpace($t)) {{
-          Emit-Voice 'final' $t
-          $deadline = [DateTime]::UtcNow.AddSeconds(180)
-        }}
+      }} finally {{
+        Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
       }}
-    }} finally {{
-      Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
+    }}
+
+    $now = [DateTime]::UtcNow
+    $lvl = [int]$sre.AudioLevel
+    if ($lvl -ne $lastLevel -or ($now - $lastLevelAt).TotalMilliseconds -ge 220) {{
+      $lastLevel = $lvl
+      $lastLevelAt = $now
+      Emit-Voice 'level' $null $null $lvl
+    }}
+
+    if (-not $drained) {{
+      Start-Sleep -Milliseconds 95
     }}
   }}
 }} catch {{
@@ -599,6 +732,8 @@ try {{
 }} finally {{
   Unregister-Event -SourceIdentifier 'AxonVoiceHyp' -ErrorAction SilentlyContinue
   Unregister-Event -SourceIdentifier 'AxonVoiceRec' -ErrorAction SilentlyContinue
+  Unregister-Event -SourceIdentifier 'AxonVoiceRej' -ErrorAction SilentlyContinue
+  Unregister-Event -SourceIdentifier 'AxonVoiceDone' -ErrorAction SilentlyContinue
   if ($null -ne $sre) {{
     try {{ $sre.RecognizeAsyncCancel() }} catch {{}}
     try {{ $sre.Dispose() }} catch {{}}
@@ -614,9 +749,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_utf16le_powershell_fallback_script_cleanly() {
+    fn encodes_utf16le_powershell_script_with_level_telemetry() {
         let script = build_offline_speech_script("en-US");
         assert!(script.contains("System.Speech.Recognition.SpeechRecognitionEngine"));
+        assert!(script.contains("InstalledRecognizers"));
+        assert!(script.contains("AudioLevel"));
         assert!(script.contains("$langTag = 'en-US'"));
 
         let encoded = encode_powershell_utf16le_base64(&script);
@@ -633,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_and_stops_from_plain_non_tokio_thread_without_panic() {
+    fn starts_emits_listening_and_stops_cleanly_without_tokio_runtime() {
         let handle = std::thread::spawn(|| {
             let mgr = VoiceDictationManager::default();
             let events = Arc::new(Mutex::new(Vec::<VoiceDictationEvent>::new()));
@@ -645,8 +782,32 @@ mod tests {
             });
             mgr.start_with_sink(Some("en-US".to_string()), sink)
                 .expect("start voice without tokio runtime");
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(mgr.stop_internal());
+            let wait_until = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < wait_until {
+                let got_signal = events
+                    .lock()
+                    .ok()
+                    .is_some_and(|list| {
+                        list.iter()
+                            .any(|e| e.status == "listening" || e.status == "error")
+                    });
+                if got_signal {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            let captured = events.lock().expect("lock").clone();
+            assert!(
+                captured.iter().any(|e| e.status == "listening" || e.status == "error"),
+                "expected voice worker to report listening or explicit error, got: {captured:?}"
+            );
+            let still_listening = captured.iter().any(|e| e.status == "listening")
+                && !captured.iter().any(|e| e.status == "error" || e.status == "stopped");
+            if still_listening {
+                assert!(mgr.stop_internal());
+            } else {
+                let _ = mgr.stop_internal();
+            }
             assert!(!mgr.stop_internal());
         });
         handle.join().expect("voice lifecycle thread must not panic");

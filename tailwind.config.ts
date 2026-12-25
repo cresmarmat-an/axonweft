@@ -8,7 +8,7 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['var(--font-sans)', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
+        sans: ['var(--font-sans)', 'Space Grotesk Variable', 'Space Grotesk', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
         mono: ['var(--font-mono)', 'JetBrains Mono', 'Cascadia Code', 'Consolas', 'monospace'],
       },
       borderRadius: {

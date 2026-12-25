@@ -878,7 +878,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.1.4',
+  appVersion: '0.1.5',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -968,7 +968,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.4') : Promise.resolve('0.1.4'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.5') : Promise.resolve('0.1.5'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -2175,6 +2175,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!state.globalConfig) return;
     const next: GlobalConfig = { ...state.globalConfig, ...patch };
     set({ globalConfig: next });
+    if (!isTauriRuntime()) return;
     try {
       await tauriApi.updateGlobalConfig(next);
     } catch (err) {
@@ -2325,6 +2326,33 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (!clean) return;
     if (openEditorPanel) {
       useLayoutStore.getState().openPanel('editor');
+    }
+    if (!isTauriRuntime()) {
+      const existing = get().mediaPreviews[clean];
+      if (existing) {
+        const previewObj: FilePreview | null =
+          !isBinaryMediaKind(existing.kind) && existing.textContent !== null && existing.textContent !== undefined
+            ? {
+                path: clean,
+                content: existing.textContent,
+                truncated: existing.truncated,
+                byteSize: existing.byteSize,
+              }
+            : null;
+        set((s) => ({
+          selectedFilePath: clean,
+          loadingMediaPath: null,
+          filePreview: previewObj,
+          openFilePaths: s.openFilePaths.includes(clean)
+            ? s.openFilePaths
+            : [...s.openFilePaths, clean],
+          editorDrafts:
+            previewObj && s.editorDrafts[clean] === undefined
+              ? { ...s.editorDrafts, [clean]: previewObj.content }
+              : s.editorDrafts,
+        }));
+        return;
+      }
     }
     set((s) => ({
       selectedFilePath: clean,

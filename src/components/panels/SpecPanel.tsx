@@ -13,7 +13,7 @@ export function SpecPanel() {
 
   if (!spec) {
     return (
-      <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-[var(--muted-foreground)] bg-[var(--sidebar)]">
+      <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-[var(--muted-foreground)] bg-transparent">
         No specification compiled yet.
       </div>
     );
@@ -25,8 +25,8 @@ export function SpecPanel() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0 bg-background/40">
+    <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
+      <div className="h-9 px-3 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[var(--muted-foreground)] min-w-0">
           <span className="text-[var(--foreground)] truncate">
             {spec.hash.replace('sha256:', '')}
@@ -34,13 +34,13 @@ export function SpecPanel() {
           <span className="shrink-0">~{spec.estimatedTokens} tok</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="h-6 p-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] flex items-center">
+          <div className="h-6 p-0.5 rounded-lg glass-well flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => setViewMode('rendered')}
-              className={`h-5 px-1.5 rounded text-[11px] flex items-center gap-1 transition-colors ${
+              className={`h-5 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
                 viewMode === 'rendered'
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
@@ -50,9 +50,9 @@ export function SpecPanel() {
             <button
               type="button"
               onClick={() => setViewMode('raw')}
-              className={`h-5 px-1.5 rounded text-[11px] flex items-center gap-1 transition-colors ${
+              className={`h-5 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
                 viewMode === 'raw'
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
@@ -63,7 +63,7 @@ export function SpecPanel() {
           <button
             type="button"
             onClick={copySpec}
-            className="h-6 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1 transition-colors"
+            className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1"
           >
             <Copy size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
             <span>Copy</span>
@@ -72,7 +72,7 @@ export function SpecPanel() {
       </div>
 
       {spec.lintIssues.length > 0 && (
-        <div className="px-3 py-2 border-b border-[var(--card-border)] flex flex-wrap gap-1.5 shrink-0">
+        <div className="px-3 py-2 flex flex-wrap gap-1.5 shrink-0">
           {spec.lintIssues.map((issue, idx) => (
             <button
               key={`${issue.code}-${idx}`}
@@ -83,7 +83,7 @@ export function SpecPanel() {
                   openPanel('inspector');
                 }
               }}
-              className="px-2 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs flex items-center gap-1.5 transition-colors"
+              className="px-2 py-0.5 rounded-lg glass-pill text-xs flex items-center gap-1.5"
             >
               {issue.severity === 'error' ? (
                 <AlertCircle size={11} strokeWidth={1.75} className="text-[var(--error)] shrink-0" />
@@ -97,7 +97,7 @@ export function SpecPanel() {
       )}
 
       {viewMode === 'rendered' ? (
-        <div className="flex-1 min-h-0 overflow-auto hairline-scroll p-4 sm:p-6 select-text bg-[var(--background)]">
+        <div className="flex-1 min-h-0 overflow-auto hairline-scroll p-4 sm:p-6 select-text bg-transparent">
           <div className="w-full max-w-[860px] mx-auto">
             <MarkdownView content={spec.markdown} />
           </div>
@@ -105,7 +105,7 @@ export function SpecPanel() {
       ) : (
         <div
           style={{ fontSize: 'var(--editor-font-size)' }}
-          className="flex-1 min-h-0 overflow-auto hairline-scroll py-2 px-3 font-mono leading-relaxed select-text bg-[var(--background)]"
+          className="flex-1 min-h-0 overflow-auto hairline-scroll py-3 px-4 font-mono leading-relaxed select-text bg-transparent"
         >
           {spec.markdown.split('\n').map((line, idx) => (
             <div key={idx} className="flex gap-3">

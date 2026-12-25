@@ -338,6 +338,8 @@ impl ExecutionEngine {
             custom_cli,
             direct_api_vendor: global.direct_api_vendor,
             direct_api_base_url: global.direct_api_base_url.clone(),
+            local_ai_backend: global.local_ai_backend.clone(),
+            local_ai_base_url: global.local_ai_base_url.clone(),
             mcp_servers: Vec::new(),
         };
 
@@ -660,6 +662,8 @@ impl ExecutionEngine {
             custom_cli,
             direct_api_vendor: global.direct_api_vendor,
             direct_api_base_url: global.direct_api_base_url.clone(),
+            local_ai_backend: global.local_ai_backend.clone(),
+            local_ai_base_url: global.local_ai_base_url.clone(),
             mcp_servers: self.effective_mcp_servers(&config),
         };
 
@@ -2328,6 +2332,8 @@ fn build_backend_request(
         custom_cli,
         direct_api_vendor: global.direct_api_vendor,
         direct_api_base_url: global.direct_api_base_url.clone(),
+        local_ai_backend: global.local_ai_backend.clone(),
+        local_ai_base_url: global.local_ai_base_url.clone(),
         mcp_servers,
     }
 }

@@ -15,7 +15,6 @@ import {
   Minimize2,
   Move,
   Network,
-  RefreshCw,
   Settings,
   SlidersHorizontal,
   Terminal,
@@ -28,6 +27,7 @@ import {
 } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { PanelId, ZoneId } from '../../types/domain';
+import { ActivityUpdateButton } from '../ui/ActivityUpdateButton';
 import { PopoverMenu } from '../ui/PopoverMenu';
 
 interface DockWorkspaceProps {
@@ -48,14 +48,11 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
 };
 
 const ACTIVITY_RAIL_ITEMS: { id: PanelId; label: string; shortcut: string }[] = [
-  { id: 'chat', label: 'Chats', shortcut: 'Ctrl+1' },
-  { id: 'files', label: 'Files & Git', shortcut: 'Ctrl+2' },
-  { id: 'editor', label: 'Editor', shortcut: 'Ctrl+3' },
+  { id: 'chat', label: 'AI Chat', shortcut: 'Ctrl+1' },
+  { id: 'files', label: 'Files', shortcut: 'Ctrl+2' },
   { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+`' },
   { id: 'browser', label: 'Browser', shortcut: 'Ctrl+5' },
   { id: 'canvas', label: 'Workflows', shortcut: 'Ctrl+6' },
-  { id: 'memory', label: 'Project Memory', shortcut: 'Ctrl+7' },
-  { id: 'runs', label: 'Runs & Tasks', shortcut: 'Ctrl+8' },
 ];
 
 /*
@@ -141,7 +138,8 @@ function PanelHeader({
   const [moveOpen, setMoveOpen] = useState(false);
   const moveBtnRef = useRef<HTMLButtonElement>(null);
 
-  const isMultiTabs = !singlePanelId && panelIds.length > 1 && zoneMode === 'tabs' && maximizedPanel === null;
+  const isMultiTabs =
+    !singlePanelId && panelIds.length > 1 && zoneMode === 'tabs' && maximizedPanel === null;
   const targetId = singlePanelId ?? activeId;
   const SingleIcon = PANEL_ICON_MAP[targetId];
 
@@ -150,7 +148,7 @@ function PanelHeader({
       onPointerDown={(ev) => {
         if (!isMultiTabs) startPanelPointerDrag(ev, targetId);
       }}
-      className={`group/pheader h-[36px] shrink-0 px-2 bg-[var(--sidebar)] border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 select-none ${
+      className={`group/pheader h-[36px] shrink-0 px-3 bg-white/[0.025] border-b border-[var(--border)] flex items-center justify-between gap-2 select-none ${
         !isMultiTabs ? 'cursor-grab active:cursor-grabbing' : ''
       }`}
     >
@@ -165,13 +163,17 @@ function PanelHeader({
                 onPointerDown={(ev) => startPanelPointerDrag(ev, pid)}
                 onClick={() => setActiveTab(zone, pid)}
                 title={`Click to focus, drag to dock ${PANEL_LABELS[pid]}`}
-                className={`group/ptab h-7 pl-2 pr-1 rounded-md text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
+                className={`group/ptab h-7 pl-2.5 pr-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
                   selected
-                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)] tab-elevated'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-background/70 border border-transparent'
+                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)]'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/50 border border-transparent'
                 }`}
               >
-                <Icon size={13} strokeWidth={1.75} className="opacity-85 shrink-0" />
+                <Icon
+                  size={12}
+                  strokeWidth={1.75}
+                  className={selected ? 'text-[var(--accent)] shrink-0' : 'opacity-70 shrink-0'}
+                />
                 <span>{PANEL_LABELS[pid]}</span>
                 <button
                   type="button"
@@ -180,29 +182,29 @@ function PanelHeader({
                     ev.stopPropagation();
                     closePanel(pid);
                   }}
-                  className={`h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] transition-opacity ${
-                    selected ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover/ptab:opacity-100'
+                  className={`h-4 w-4 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] transition-opacity ${
+                    selected ? 'opacity-60 hover:opacity-100' : 'opacity-0 group-hover/ptab:opacity-100'
                   }`}
                 >
-                  <X size={11} strokeWidth={1.75} />
+                  <X size={10} strokeWidth={1.75} />
                 </button>
               </div>
             );
           })}
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 min-w-0 text-xs font-medium text-[var(--foreground)]">
+        <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-[var(--foreground)]">
           <GripVertical
-            size={12}
+            size={11}
             strokeWidth={1.75}
-            className="text-[var(--muted-foreground)] opacity-25 group-hover/pheader:opacity-70 transition-opacity shrink-0"
+            className="text-[var(--muted-foreground)] opacity-0 group-hover/pheader:opacity-60 transition-opacity shrink-0 -ml-1"
           />
-          <SingleIcon size={13} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
+          <SingleIcon size={13} strokeWidth={1.75} className="text-[var(--accent)] opacity-85 shrink-0" />
           <span className="tracking-[-0.01em] truncate">{PANEL_LABELS[targetId]}</span>
         </div>
       )}
 
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover/pheader:opacity-100 transition-opacity">
         {panelIds.length > 1 && maximizedPanel === null && (
           <button
             type="button"
@@ -211,9 +213,9 @@ function PanelHeader({
               ev.stopPropagation();
               toggleZoneMode(zone);
             }}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
           >
-            <Columns2 size={13} strokeWidth={1.75} />
+            <Columns2 size={12} strokeWidth={1.75} />
           </button>
         )}
 
@@ -228,9 +230,9 @@ function PanelHeader({
             ev.stopPropagation();
             toggleMaximizePanel(targetId);
           }}
-          className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
+          className={`h-6 w-6 rounded-lg flex items-center justify-center transition-colors ${
             maximizedPanel === targetId
-              ? 'bg-[var(--card)] text-[var(--foreground)]'
+              ? 'bg-[var(--card)] text-[var(--accent)]'
               : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
           }`}
         >
@@ -249,9 +251,9 @@ function PanelHeader({
             ev.stopPropagation();
             setMoveOpen((o) => !o);
           }}
-          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+          className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
         >
-          <Move size={13} strokeWidth={1.75} />
+          <Move size={12} strokeWidth={1.75} />
         </button>
 
         {!isMultiTabs && (
@@ -262,9 +264,9 @@ function PanelHeader({
               ev.stopPropagation();
               closePanel(targetId);
             }}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
           >
-            <X size={13} strokeWidth={1.75} />
+            <X size={12} strokeWidth={1.75} />
           </button>
         )}
       </div>
@@ -303,6 +305,7 @@ function DockZone({
   panelIds,
   renderPanel,
   maximizedPanel,
+  totalOpenPanels,
   style,
   className,
 }: {
@@ -310,6 +313,7 @@ function DockZone({
   panelIds: PanelId[];
   renderPanel: (id: PanelId) => ReactNode;
   maximizedPanel: PanelId | null;
+  totalOpenPanels: number;
   style?: React.CSSProperties;
   className?: string;
 }) {
@@ -324,48 +328,64 @@ function DockZone({
     return (
       <section
         style={style}
-        className={`flex min-w-0 min-h-0 gap-2 ${
+        className={`flex min-w-0 min-h-0 ${
           zone === 'bottom' ? 'flex-row' : 'flex-col'
         } ${className ?? ''}`}
       >
-        {panelIds.map((pid) => {
-          const surfaceBg = pid === 'canvas' ? 'bg-[var(--content)]' : 'bg-[var(--sidebar)]';
-          return (
-            <div
-              key={pid}
-              className={`flex-1 min-h-0 min-w-0 flex flex-col rounded-xl border border-[var(--card-border)] surface-panel overflow-hidden ${surfaceBg}`}
-            >
-              <PanelHeader
-                zone={zone}
-                panelIds={panelIds}
-                activeId={pid}
-                singlePanelId={pid}
-              />
-              <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-                {renderPanel(pid)}
-              </div>
+        {panelIds.map((pid) => (
+          <div
+            key={pid}
+            className="flex-1 min-h-0 min-w-0 flex flex-col glass-dock-pane overflow-hidden"
+          >
+            <PanelHeader
+              zone={zone}
+              panelIds={panelIds}
+              activeId={pid}
+              singlePanelId={pid}
+            />
+            <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+              {renderPanel(pid)}
             </div>
-          );
-        })}
+          </div>
+        ))}
       </section>
     );
   }
 
-  const surfaceBg = activeId === 'canvas' ? 'bg-[var(--content)]' : 'bg-[var(--sidebar)]';
+  /*
+      Eliminate redundant stacked double headers when a single self-contained
+      panel like AI Chat fills the workspace cleanly. Multi-panel tab groups
+      and split secondary panes retain their sleek docking header bar.
+  */
+  const hideRedundantHeader =
+    panelIds.length === 1 &&
+    (activeId === 'chat' || totalOpenPanels === 1) &&
+    maximizedPanel === null;
+
+  const zoneDepthClass =
+    zone === 'left'
+      ? 'z-[2] shadow-[10px_0_28px_-10px_rgba(0,1,10,0.68)]'
+      : zone === 'right'
+        ? 'z-[2] shadow-[-10px_0_28px_-10px_rgba(0,1,10,0.68)]'
+        : zone === 'bottom'
+          ? 'z-[2] shadow-[0_-10px_28px_-10px_rgba(0,1,10,0.68)]'
+          : 'z-[1]';
 
   return (
     <section
       style={style}
-      className={`relative flex flex-col min-w-0 min-h-0 rounded-xl border border-[var(--card-border)] surface-panel overflow-hidden ${surfaceBg} ${
+      className={`relative flex flex-col min-w-0 min-h-0 glass-dock-pane overflow-hidden ${zoneDepthClass} ${
         className ?? ''
       }`}
     >
-      <PanelHeader
-        zone={zone}
-        panelIds={panelIds}
-        activeId={activeId}
-        singlePanelId={maxHere ?? undefined}
-      />
+      {!hideRedundantHeader && (
+        <PanelHeader
+          zone={zone}
+          panelIds={panelIds}
+          activeId={activeId}
+          singlePanelId={maxHere ?? undefined}
+        />
+      )}
       {panelIds.map((pid) => (
         <div
           key={pid}
@@ -397,14 +417,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
-  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const gitChangedCount = useWorkspaceStore((s) => s.gitStatus?.changes.length ?? 0);
-  const pendingTasksCount = useWorkspaceStore(
-    (s) => s.projectMemory?.tasks.filter((t) => t.status !== 'done').length ?? 0
-  );
-  const runningTasksCount = useWorkspaceStore(
-    (s) => s.tasks.filter((t) => t.status === 'running').length
-  );
 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverDropZone, setHoverDropZone] = useState<ZoneId | null>(null);
@@ -522,39 +535,31 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
   const hasCenterOrBottom = centerPanels.length > 0 || bottomPanels.length > 0;
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-row overflow-hidden bg-[var(--surface-well)]">
+    <div className="relative flex-1 min-h-0 flex flex-row overflow-hidden glass-stage">
       <aside
-        aria-label="Workbench Activity Rail"
-        style={{ boxShadow: 'inset -1px 0 0 0 var(--border), 4px 0 18px -6px rgba(0, 0, 0, 0.45)' }}
-        className="w-[44px] shrink-0 bg-[var(--sidebar)] flex flex-col items-center justify-between py-2 select-none z-10"
+        aria-label="Primary Activity Bar"
+        className="w-[48px] shrink-0 z-10 select-none glass-activity-bar flex flex-col items-center justify-between py-2.5"
       >
-        <div className="flex flex-col items-center gap-1 w-full">
+        <div className="flex flex-col items-center gap-1.5 w-full">
           {ACTIVITY_RAIL_ITEMS.map(({ id, label, shortcut }) => {
             const Icon = PANEL_ICON_MAP[id];
             const isOpen = panels[id]?.open;
-            const badgeCount =
-              id === 'files'
-                ? gitChangedCount
-                : id === 'memory'
-                  ? pendingTasksCount
-                  : id === 'runs'
-                    ? runningTasksCount
-                    : 0;
+            const badgeCount = id === 'files' ? gitChangedCount : 0;
             return (
               <button
                 key={id}
                 type="button"
                 title={`${label} (${shortcut})`}
                 onClick={() => togglePanel(id)}
-                className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
+                className={`group/rail relative w-9 h-9 rounded-lg flex items-center justify-center transition-all duration-150 ${
                   isOpen
-                    ? 'text-[var(--accent)] bg-[var(--card)] border border-accent/40 tab-elevated'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/55 border border-transparent'
+                    ? 'glass-neu-tile-active'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
                 }`}
               >
-                <Icon size={15} strokeWidth={1.75} />
+                <Icon size={17} strokeWidth={isOpen ? 2 : 1.7} />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none shadow-sm">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--accent)] text-[var(--accent-foreground)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none">
                     {badgeCount > 9 ? '9+' : badgeCount}
                   </span>
                 )}
@@ -563,59 +568,42 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
           })}
         </div>
 
-        <div className="flex flex-col items-center gap-1 w-full pt-1">
+        <div className="flex flex-col items-center gap-1.5 w-full pt-2">
+          <ActivityUpdateButton />
           <button
             type="button"
-            title="Check for Updates"
-            onClick={() => void checkForUpdates({ silent: false })}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/60 transition-colors"
-          >
-            <RefreshCw size={14} strokeWidth={1.75} />
-          </button>
-          <button
-            type="button"
-            title="Settings"
+            title="Settings (Models, Appearance & Workspace)"
             onClick={() => openSettings('providers')}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/60 transition-colors"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07] transition-colors"
           >
-            <Settings size={14} strokeWidth={1.75} />
+            <Settings size={16} strokeWidth={1.7} />
           </button>
         </div>
       </aside>
 
-      <main
-        style={{ padding: 'var(--dock-pad, 8px)' }}
-        className="relative flex-1 min-w-0 min-h-0 flex flex-row overflow-hidden bg-[var(--surface-well)]"
-      >
+      <main className="relative flex-1 min-w-0 min-h-0 flex flex-row overflow-hidden bg-transparent">
         {totalOpen === 0 ? (
           <div className="flex-1 min-h-0 flex items-center justify-center p-6">
-            <div className="w-full max-w-sm rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] p-6 text-center space-y-3 surface-elevated">
-              <LayoutPanelLeft size={20} strokeWidth={1.75} className="mx-auto text-[var(--muted-foreground)]" />
-              <div className="text-xs font-medium text-[var(--foreground)]">No panels open</div>
-              <p className="text-xs text-[var(--muted-foreground)]">
-                Pick any tool from the left rail or restore the default studio layout.
+            <div className="w-full max-w-sm rounded-2xl bg-[var(--sidebar)] border border-[var(--card-border)] p-7 text-center space-y-3.5 surface-elevated">
+              <LayoutPanelLeft size={22} strokeWidth={1.75} className="mx-auto text-[var(--accent)]" />
+              <div className="text-sm font-medium text-[var(--foreground)]">Workspace Clear</div>
+              <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                Pick any tool from the left navigation rail or restore the studio layout.
               </p>
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => openPanel('chat')}
-                  className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
+                  className="h-8 px-3.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90"
                 >
-                  Open Chats
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPanel('canvas')}
-                  className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] btn-tactile"
-                >
-                  Open Canvas
+                  Open AI Chat
                 </button>
                 <button
                   type="button"
                   onClick={() => applyPreset('default')}
-                  className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 btn-primary-depth"
+                  className="h-8 px-3.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
                 >
-                  Restore
+                  Restore Studio
                 </button>
               </div>
             </div>
@@ -629,6 +617,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                   panelIds={leftPanels}
                   renderPanel={renderPanel}
                   maximizedPanel={activeMaximized}
+                  totalOpenPanels={totalOpen}
                   style={
                     maxZone === 'left' || onlyLeftOpen
                       ? undefined
@@ -665,6 +654,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                     panelIds={centerPanels}
                     renderPanel={renderPanel}
                     maximizedPanel={activeMaximized}
+                    totalOpenPanels={totalOpen}
                     className={
                       maxZone && maxZone !== 'center' ? 'hidden' : 'flex-1'
                     }
@@ -684,6 +674,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                     panelIds={bottomPanels}
                     renderPanel={renderPanel}
                     maximizedPanel={activeMaximized}
+                    totalOpenPanels={totalOpen}
                     style={
                       maxZone === 'bottom' || centerPanels.length === 0
                         ? undefined
@@ -714,6 +705,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                   panelIds={rightPanels}
                   renderPanel={renderPanel}
                   maximizedPanel={activeMaximized}
+                  totalOpenPanels={totalOpen}
                   style={
                     maxZone === 'right' || (leftPanels.length === 0 && !hasCenterOrBottom)
                       ? undefined
@@ -733,7 +725,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
         )}
 
         {draggingPanel && (
-          <div className="absolute inset-0 z-40 bg-background/75 backdrop-blur-[1px] p-3 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-2.5">
+          <div className="absolute inset-0 z-40 bg-[var(--backdrop)] backdrop-blur-md p-4 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-3">
             {(
               [
                 { z: 'left', label: 'Dock Left Pane', cls: 'row-span-2' },
@@ -749,15 +741,15 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
                   ref={(el) => {
                     zoneRefs.current[target.z] = el;
                   }}
-                  className={`rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 text-xs font-medium transition-colors ${target.cls} ${
+                  className={`rounded-2xl flex flex-col items-center justify-center gap-1 text-xs font-medium transition-all ${target.cls} ${
                     active
-                      ? 'border-[var(--foreground)] bg-card/90 text-[var(--foreground)]'
-                      : 'border-muted-foreground/50 bg-sidebar/80 text-[var(--muted-foreground)]'
+                      ? 'glass-neu-tile-active text-[var(--foreground)]'
+                      : 'glass-panel text-[var(--muted-foreground)]'
                   }`}
                 >
                   <span>{target.label}</span>
                   {active && (
-                    <span className="text-[11px] text-[var(--success)]">
+                    <span className="text-[11px] text-[var(--accent)]">
                       Release to dock {PANEL_LABELS[draggingPanel]}
                     </span>
                   )}
@@ -773,9 +765,9 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
           createPortal(
             <div
               style={{ top: dragPos.y + 12, left: dragPos.x + 12 }}
-              className="fixed z-[95] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-foreground/60 surface-popover-shadow flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+              className="fixed z-[95] pointer-events-none px-3 py-1.5 rounded-xl glass-popover shadow-[0_0_24px_-6px_var(--accent)] flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
             >
-              <DragIcon size={12} strokeWidth={1.75} />
+              <DragIcon size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
               <span>{PANEL_LABELS[draggingPanel]}</span>
             </div>,
             document.body

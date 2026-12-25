@@ -16,6 +16,8 @@ import type {
   FlowNode,
   GitWorkspaceStatus,
   GlobalConfig,
+  LocalAiActionResult,
+  LocalAiEndpointStatus,
   McpProbeResult,
   McpServerConfig,
   MediaFilePayload,
@@ -369,6 +371,14 @@ export const tauriApi = {
   detectProviders: (folderPath?: string | null) =>
     invoke<ProviderDetection[]>('detect_providers', {
       folderPath: folderPath ?? null,
+    }),
+
+  discoverLocalAi: () => invoke<LocalAiEndpointStatus[]>('discover_local_ai'),
+
+  startLocalAiServer: (backend: string, baseUrl?: string | null) =>
+    invoke<LocalAiActionResult>('start_local_ai_server', {
+      backend,
+      baseUrl: baseUrl ?? null,
     }),
 
   getProviderQuotaUsage: (providerId: string, model: string) =>

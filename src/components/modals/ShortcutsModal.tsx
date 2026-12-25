@@ -69,37 +69,37 @@ export function ShortcutsModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) setShortcutsOpen(false);
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-xl rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden">
-        <div className="h-11 px-4 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--foreground)]">
+      <div className="w-full max-w-xl rounded-2xl glass-modal overflow-hidden">
+        <div className="h-12 px-5 bg-white/[0.02] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--foreground)]">
             <Keyboard size={14} strokeWidth={1.75} className="text-[var(--accent)]" />
             <span>Keyboard Shortcuts</span>
           </div>
           <button
             type="button"
             onClick={() => setShortcutsOpen(false)}
-            className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+            className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
           >
             <X size={14} strokeWidth={1.75} />
           </button>
         </div>
 
-        <div className="p-4 max-h-[72vh] overflow-y-auto hairline-scroll space-y-4">
+        <div className="p-5 max-h-[72vh] overflow-y-auto hairline-scroll space-y-4">
           {SHORTCUT_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-1.5">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+            <div key={group.title} className="space-y-2">
+              <div className="px-1 text-[11px] font-mono uppercase tracking-wider text-muted-foreground/80">
                 {group.title}
               </div>
-              <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] divide-y divide-card-border/70">
+              <div className="rounded-xl glass-well p-1.5 space-y-1">
                 {group.items.map((item) => (
                   <div
                     key={item.keys}
-                    className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+                    className="px-3 py-2 rounded-lg hover:bg-white/[0.04] flex items-center justify-between gap-3 text-xs transition-colors"
                   >
                     <span className="text-foreground/90">{item.desc}</span>
-                    <kbd className="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] font-mono text-[11px] text-[var(--foreground)] shrink-0">
+                    <kbd className="glass-keycap shrink-0">
                       {item.keys}
                     </kbd>
                   </div>

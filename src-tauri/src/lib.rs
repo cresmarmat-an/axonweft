@@ -22,6 +22,7 @@ pub mod voice;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use crate::backends::local_ai::{discover_local_ai_endpoints, start_or_test_local_ai};
 use crate::backends::detect_all_providers_async;
 use crate::browser::{
     action_browser_webview, close_all_browser_webviews, close_browser_webview, fetch_url_preview,
@@ -76,7 +77,8 @@ use crate::terminal::TerminalManager;
 use crate::types::{
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession, CompiledSpec,
     FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode, GitWorkspaceStatus,
-    GlobalConfig, McpProbeResult, McpServerConfig, MediaFilePayload, ProjectConfig, ProjectMemory,
+    GlobalConfig, LocalAiActionResult, LocalAiEndpointStatus, McpProbeResult, McpServerConfig,
+    MediaFilePayload, ProjectConfig, ProjectMemory,
     ProviderDetection, ProviderQuotaUsage, RunRecord, SearchMatch, SkillInfo, SnapshotMeta,
     StagedUpdateInfo, SubagentRunSummary, SubagentSpec, TurnRevertResult, UpdateCheckResult,
     WorkflowCanvas, WorkspaceLoadResult,
@@ -757,6 +759,20 @@ async fn detect_providers(folder_path: Option<String>) -> AxonResult<Vec<Provide
 }
 
 #[tauri::command]
+async fn discover_local_ai() -> AxonResult<Vec<LocalAiEndpointStatus>> {
+    let global = load_global_config()?;
+    Ok(discover_local_ai_endpoints(&global).await)
+}
+
+#[tauri::command]
+async fn start_local_ai_server(
+    backend: String,
+    base_url: Option<String>,
+) -> AxonResult<LocalAiActionResult> {
+    start_or_test_local_ai(&backend, base_url.as_deref()).await
+}
+
+#[tauri::command]
 async fn get_provider_quota_usage(
     provider_id: String,
     model: String,
@@ -1108,6 +1124,8 @@ pub fn run() {
             delete_skill,
             probe_mcp_server,
             detect_providers,
+            discover_local_ai,
+            start_local_ai_server,
             get_provider_quota_usage,
             set_direct_api_key,
             delete_direct_api_key,

@@ -9,6 +9,7 @@ export interface PopoverItem {
   hint?: string;
   icon?: ReactNode;
   active?: boolean;
+  disabled?: boolean;
   statusDot?: 'ready' | 'warn' | 'muted';
   onSelect: () => void;
 }
@@ -147,10 +148,10 @@ export function PopoverMenu({
         top: coords ? `${coords.top}px` : '-9999px',
         minWidth: `${minWidth}px`,
       }}
-      className="fixed z-[80] max-w-[300px] rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden"
+      className="fixed z-[80] max-w-[300px] rounded-2xl glass-popover overflow-hidden"
     >
       {searchable && (
-        <div className="px-2.5 py-2 border-b border-[var(--card-border)] flex items-center gap-2 bg-sidebar/70">
+        <div className="px-3 py-2 flex items-center gap-2 bg-white/[0.03]">
           <Search size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
           <input
             ref={inputRef}
@@ -170,10 +171,10 @@ export function PopoverMenu({
         </div>
       )}
 
-      <div className="p-1 max-h-64 overflow-y-auto hairline-scroll space-y-0.5">
+      <div className="p-1.5 max-h-[min(420px,70vh)] overflow-y-auto hairline-scroll space-y-1">
         {filteredSections.map((sec, secIdx) => (
           <div key={sec.title ?? secIdx}>
-            {secIdx > 0 && <div className="my-1 border-t border-[var(--card-border)]" />}
+            {secIdx > 0 && <div className="my-1 h-px bg-white/[0.04]" />}
             {sec.title && (
               <div className="px-2.5 pt-1.5 pb-1 text-xs font-medium text-[var(--muted-foreground)]">
                 {sec.title}
@@ -183,15 +184,17 @@ export function PopoverMenu({
               <button
                 key={item.id}
                 type="button"
+                disabled={item.disabled}
                 onClick={(ev) => {
                   ev.stopPropagation();
+                  if (item.disabled) return;
                   onClose();
                   item.onSelect();
                 }}
-                className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
+                className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-40 disabled:pointer-events-none ${
                   item.active
-                    ? 'bg-[var(--sidebar)] text-[var(--foreground)] font-medium'
-                    : 'text-foreground/85 hover:bg-[var(--sidebar)] hover:text-[var(--foreground)]'
+                    ? 'bg-white/[0.09] text-[var(--foreground)] font-medium'
+                    : 'text-foreground/85 hover:bg-white/[0.06] hover:text-[var(--foreground)]'
                 }`}
               >
                 <span className="flex items-center gap-2 min-w-0">
@@ -229,7 +232,7 @@ export function PopoverMenu({
         ))}
 
         {trimmedQuery && onSelectCustom && !exactMatchExists && (
-          <div className={filteredSections.length > 0 ? 'pt-1 mt-1 border-t border-[var(--card-border)]' : ''}>
+          <div className={filteredSections.length > 0 ? 'pt-1 mt-1' : ''}>
             <button
               type="button"
               onClick={(ev) => {
@@ -237,7 +240,7 @@ export function PopoverMenu({
                 onClose();
                 onSelectCustom(trimmedQuery);
               }}
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs text-left text-[var(--foreground)] hover:bg-[var(--sidebar)] flex items-center gap-2 transition-colors"
+              className="w-full px-2.5 py-1.5 rounded-lg text-xs text-left text-[var(--foreground)] hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
             >
               <Plus size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
               <span className="truncate">

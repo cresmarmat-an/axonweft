@@ -48,18 +48,18 @@ export type LogicFlowNode = Node<LogicNodeData, 'logic'>;
 
 const RUN_BADGE: Record<NodeRunState, { label: string; cls: string } | null> = {
   idle: null,
-  queued: { label: 'QUEUE', cls: 'bg-[var(--background)] text-[var(--muted-foreground)]' },
-  running: { label: 'RUN', cls: 'bg-[var(--foreground)] text-[var(--background)] font-medium' },
+  queued: { label: 'QUEUE', cls: 'glass-well text-[var(--muted-foreground)]' },
+  running: { label: 'RUN', cls: 'glass-gem font-medium' },
   waiting_approval: {
     label: 'WAIT',
-    cls: 'bg-[var(--background)] border border-warning/50 text-[var(--warning)] font-medium',
+    cls: 'bg-warning/20 text-[var(--warning)] font-medium',
   },
-  verified: { label: 'OK', cls: 'bg-[var(--background)] text-[var(--success)]' },
+  verified: { label: 'OK', cls: 'bg-success/15 text-[var(--success)]' },
   failed: {
     label: 'FAIL',
-    cls: 'bg-[var(--background)] border border-error/50 text-[var(--error)] font-medium',
+    cls: 'bg-error/20 text-[var(--error)] font-medium',
   },
-  canceled: { label: 'STOP', cls: 'bg-[var(--background)] text-[var(--warning)]' },
+  canceled: { label: 'STOP', cls: 'bg-warning/15 text-[var(--warning)]' },
 };
 
 export const LogicNodeCard = memo(function LogicNodeCard({
@@ -224,16 +224,16 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     })),
   ];
 
-  const borderTone =
+  const depthTone =
     node.runState === 'failed'
-      ? 'border-[var(--error)] ring-1 ring-error/40'
+      ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_28px_-6px_var(--error)]'
       : node.runState === 'waiting_approval'
-        ? 'border-[var(--warning)] ring-1 ring-warning/40'
+        ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_28px_-6px_var(--warning)]'
         : node.runState === 'running'
-          ? 'border-[var(--accent)] ring-1 ring-accent/45'
+          ? 'shadow-[0_18px_40px_-8px_rgba(0,1,10,0.92),0_0_32px_-6px_var(--accent)]'
           : selected
-            ? 'border-[var(--accent)] ring-1 ring-accent/35'
-            : 'border-[var(--card-border)] hover:border-[var(--muted-foreground)]';
+            ? 'shadow-[0_20px_44px_-8px_rgba(0,1,10,0.94),0_0_28px_-8px_var(--accent)]'
+            : '';
 
   const activeProviderId = node.provider ?? resolvedDefault.providerId;
   const activeModelLabel = node.model
@@ -247,7 +247,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
       {selected && selectedCount <= 1 && (
         <div
           onMouseDown={(ev) => ev.stopPropagation()}
-          className="absolute -top-9 left-0 z-30 h-7 px-1 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] surface-popover-shadow flex items-center gap-0.5"
+          className="absolute -top-9 left-0 z-30 h-7 px-1 rounded-xl glass-popover flex items-center gap-0.5"
         >
           <button
             type="button"
@@ -256,7 +256,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
               setScopedNode(node.id);
               openPanel('chat');
             }}
-            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
           >
             <MessageSquare size={12} strokeWidth={1.75} />
           </button>
@@ -267,7 +267,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
               selectNode(node.id);
               openPanel('inspector');
             }}
-            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
           >
             <SlidersHorizontal size={12} strokeWidth={1.75} />
           </button>
@@ -275,7 +275,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             type="button"
             title="Tag & Attach Files (.md, .pdf, images, videos, code)"
             onClick={() => void attachExternalFilesToNode(node.id)}
-            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
           >
             <Paperclip size={12} strokeWidth={1.75} />
           </button>
@@ -283,16 +283,15 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             type="button"
             title="Duplicate Node"
             onClick={() => duplicateNode(node.id)}
-            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
           >
             <Copy size={12} strokeWidth={1.75} />
           </button>
-          <div className="h-3 w-px bg-[var(--card-border)] mx-0.5" />
           <button
             type="button"
             title="Delete Node"
             onClick={() => deleteNode(node.id)}
-            className="h-5 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] transition-colors"
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] transition-colors"
           >
             <Trash2 size={12} strokeWidth={1.75} />
           </button>
@@ -300,20 +299,17 @@ export const LogicNodeCard = memo(function LogicNodeCard({
       )}
 
       <div
-        className={`relative rounded-xl bg-[var(--card)] border surface-elevated transition-shadow ${borderTone}`}
+        className={`relative rounded-2xl glass-card transition-shadow ${depthTone}`}
       >
         <div
           style={{
-            borderTopLeftRadius: 'max(0px, calc(var(--radius-xl, 10px) - 1px))',
-            borderTopRightRadius: 'max(0px, calc(var(--radius-xl, 10px) - 1px))',
+            borderTopLeftRadius: 'var(--radius-2xl, 18px)',
+            borderTopRightRadius: 'var(--radius-2xl, 18px)',
             background: headerTint
-              ? `linear-gradient(180deg, color-mix(in srgb, ${headerTint} 26%, var(--card)) 0%, color-mix(in srgb, ${headerTint} 16%, var(--card)) 100%)`
-              : 'color-mix(in srgb, var(--foreground) 4%, var(--card))',
-            borderBottomColor: headerTint
-              ? `color-mix(in srgb, ${headerTint} 34%, var(--border))`
-              : 'var(--border)',
+              ? `linear-gradient(180deg, color-mix(in srgb, ${headerTint} 26%, transparent) 0%, color-mix(in srgb, ${headerTint} 10%, transparent) 100%)`
+              : 'rgba(255, 255, 255, 0.04)',
           }}
-          className="px-3 py-2 border-b flex items-center justify-between gap-2"
+          className="px-3.5 py-2.5 flex items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-semibold tracking-[-0.01em] text-[var(--foreground)]">
             <span className="shrink-0 flex items-center">
@@ -333,7 +329,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                     setEditingField(null);
                   }
                 }}
-                className="w-full px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-xs font-medium text-[var(--foreground)] focus:outline-none"
+                className="w-full px-1.5 py-0.5 rounded-md glass-well text-xs font-medium text-[var(--foreground)] focus:outline-none"
               />
             ) : (
               <span
@@ -351,7 +347,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {badge && (
-              <span className={`px-1.5 py-0.5 rounded font-mono text-xs leading-none ${badge.cls}`}>
+              <span className={`px-1.5 py-0.5 rounded-md font-mono text-xs leading-none ${badge.cls}`}>
                 {badge.label}
               </span>
             )}
@@ -370,7 +366,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                   }
                 }}
                 placeholder="TAG"
-                className="w-16 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                className="w-16 px-1.5 py-0.5 rounded-md glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
               />
             ) : node.tag || selected ? (
               <span
@@ -379,7 +375,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                   startEdit('tag');
                 }}
                 title="Double-click to edit tag"
-                className={`px-1.5 py-0.5 rounded bg-background/55 border border-border/70 font-mono text-[10px] leading-none cursor-text ${
+                className={`px-1.5 py-0.5 rounded-md glass-well font-mono text-[10px] leading-none cursor-text ${
                   node.tag
                     ? 'text-foreground/85'
                     : 'text-muted-foreground/45'
@@ -391,7 +387,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </div>
         </div>
 
-        <div className="px-3 py-2.5 min-h-[46px] text-xs text-[var(--muted-foreground)] leading-relaxed">
+        <div className="px-3.5 py-2.5 min-h-[46px] text-xs text-[var(--muted-foreground)] leading-relaxed">
           {editingField === 'contract' ? (
             <textarea
               autoFocus
@@ -411,7 +407,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                 }
               }}
               placeholder="Describe what this node does..."
-              className="w-full p-1.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-xs text-[var(--foreground)] focus:outline-none resize-none"
+              className="w-full p-2 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none resize-none"
             />
           ) : (
             <div
@@ -443,7 +439,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                       ev.stopPropagation();
                       void openMediaOrFile(fp, true);
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] hover:text-[var(--foreground)] text-xs font-mono text-[var(--muted-foreground)] max-w-[185px] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg glass-well hover:text-[var(--foreground)] text-xs font-mono text-[var(--muted-foreground)] max-w-[185px] transition-colors cursor-pointer"
                   >
                     {kind === 'image' ? (
                       <ImageIcon size={11} strokeWidth={1.75} className="text-sky-400 shrink-0" />
@@ -470,7 +466,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                     selectNode(node.id);
                     openPanel('inspector');
                   }}
-                  className="px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                  className="px-2 py-0.5 rounded-lg glass-well font-mono text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
                 >
                   +{attachedFiles.length - 3}
                 </button>
@@ -481,7 +477,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           {node.verifyCommand?.trim() && (
             <div
               title={`Verify command: ${node.verifyCommand}`}
-              className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-[11px] font-mono text-[var(--success)] max-w-full"
+              className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg glass-well text-[11px] font-mono text-[var(--success)] max-w-full"
             >
               <Terminal size={10} strokeWidth={1.75} className="shrink-0" />
               <span className="truncate">{node.verifyCommand}</span>
@@ -490,7 +486,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         </div>
 
         {showPlugsSection && (
-          <div className="border-t border-[var(--border)] py-1.5 grid grid-cols-2 gap-x-2">
+          <div className="py-1.5 bg-black/10 grid grid-cols-2 gap-x-2">
             <div className="space-y-0.5 min-w-0">
               {inputs.map((port) => {
                 const tone = portSemanticColor(port.label, node.accentColor);
@@ -509,7 +505,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                       type="target"
                       position={Position.Left}
                       style={{ top: '50%', backgroundColor: tone }}
-                      className="!w-3 !h-3 !border-2 !border-[var(--card)]"
+                      className="!w-3 !h-3 !border-0 shadow-[0_0_10px_rgba(0,0,0,0.75)]"
                     />
                     {isEditing ? (
                       <input
@@ -525,7 +521,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                             setEditingPort(null);
                           }
                         }}
-                        className="w-full min-w-0 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)] focus:outline-none"
+                        className="w-full min-w-0 px-1.5 py-0.5 rounded-md glass-well text-[11px] text-[var(--foreground)] focus:outline-none"
                       />
                     ) : (
                       <span
@@ -555,7 +551,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                             inputs.filter((p) => p.id !== port.id)
                           );
                         }}
-                        className={`ml-auto h-4 w-4 rounded flex items-center justify-center shrink-0 text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)] transition-opacity ${
+                        className={`ml-auto h-4 w-4 rounded flex items-center justify-center shrink-0 text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] transition-opacity ${
                           selected
                             ? 'opacity-65 hover:opacity-100'
                             : 'opacity-0 group-hover/port:opacity-80'
@@ -578,7 +574,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                       ev.stopPropagation();
                       setNodePorts(node.id, 'inputs', appendPort('in', inputs));
                     }}
-                    className="h-5 px-1.5 rounded text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] flex items-center gap-1 transition-colors"
+                    className="h-5 px-1.5 rounded text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06] flex items-center gap-1 transition-colors"
                   >
                     <Plus size={10} strokeWidth={2} />
                     <span>Input</span>
@@ -613,7 +609,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                             outputs.filter((p) => p.id !== port.id)
                           );
                         }}
-                        className={`mr-auto h-4 w-4 rounded flex items-center justify-center shrink-0 text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)] transition-opacity ${
+                        className={`mr-auto h-4 w-4 rounded flex items-center justify-center shrink-0 text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] transition-opacity ${
                           selected
                             ? 'opacity-65 hover:opacity-100'
                             : 'opacity-0 group-hover/port:opacity-80'
@@ -636,7 +632,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                             setEditingPort(null);
                           }
                         }}
-                        className="w-full min-w-0 px-1 py-0.5 rounded bg-[var(--background)] border border-[var(--muted-foreground)] text-[11px] text-right text-[var(--foreground)] focus:outline-none"
+                        className="w-full min-w-0 px-1.5 py-0.5 rounded-md glass-well text-[11px] text-right text-[var(--foreground)] focus:outline-none"
                       />
                     ) : (
                       <span
@@ -658,7 +654,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                       type="source"
                       position={Position.Right}
                       style={{ top: '50%', backgroundColor: tone }}
-                      className="!w-3 !h-3 !border-2 !border-[var(--card)]"
+                      className="!w-3 !h-3 !border-0 shadow-[0_0_10px_rgba(0,0,0,0.75)]"
                     />
                   </div>
                 );
@@ -674,7 +670,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
                       ev.stopPropagation();
                       setNodePorts(node.id, 'outputs', appendPort('out', outputs));
                     }}
-                    className="h-5 px-1.5 rounded text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] flex items-center gap-1 transition-colors"
+                    className="h-5 px-1.5 rounded text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06] flex items-center gap-1 transition-colors"
                   >
                     <Plus size={10} strokeWidth={2} />
                     <span>Output</span>
@@ -693,7 +689,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             ev.stopPropagation();
             setModelPopOpen((o) => !o);
           }}
-          className="w-full rounded-b-xl pl-3.5 pr-2.5 py-1.5 border-t border-[var(--border)] bg-background/35 hover:bg-background/70 flex items-center justify-between gap-1.5 text-left transition-colors"
+          className="w-full rounded-b-2xl pl-3.5 pr-2.5 py-2 bg-black/15 hover:bg-white/[0.05] flex items-center justify-between gap-1.5 text-left transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-[var(--muted-foreground)]">
             <span className="shrink-0 flex items-center">

@@ -91,20 +91,20 @@ export function PanelOrganizerPopover({
     <div
       ref={popRef}
       style={{ top: coords.top, left: coords.left }}
-      className="fixed z-[85] w-80 rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden"
+      className="fixed z-[85] w-80 rounded-2xl glass-popover overflow-hidden"
     >
-      <div className="px-3 py-2 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center justify-between">
+      <div className="px-3.5 py-2.5 bg-white/[0.025] flex items-center justify-between">
         <span className="text-xs font-medium text-[var(--foreground)]">Organize Panels</span>
         <button
           type="button"
           onClick={onClose}
-          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+          className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] transition-colors"
         >
           <X size={13} strokeWidth={1.75} />
         </button>
       </div>
 
-      <div className="p-3 space-y-3">
+      <div className="p-3.5 space-y-3.5">
         <div className="space-y-1.5">
           <div className="text-xs text-[var(--muted-foreground)] font-medium">Presets</div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -113,10 +113,10 @@ export function PanelOrganizerPopover({
                 key={p.key}
                 type="button"
                 onClick={() => applyPreset(p.key)}
-                className={`h-7 px-2.5 rounded-md text-xs border transition-colors ${
+                className={`h-7 px-2.5 rounded-lg text-xs transition-all ${
                   activePreset === p.key
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-medium'
-                    : 'bg-[var(--sidebar)] text-[var(--foreground)] border-[var(--card-border)] hover:border-[var(--muted-foreground)]'
+                    ? 'glass-gem font-medium'
+                    : 'glass-pill text-[var(--foreground)]'
                 }`}
               >
                 {p.label}
@@ -126,10 +126,10 @@ export function PanelOrganizerPopover({
               <button
                 type="button"
                 onClick={() => applyPreset('custom')}
-                className={`col-span-2 h-7 px-2.5 rounded-md text-xs border transition-colors ${
+                className={`col-span-2 h-7 px-2.5 rounded-lg text-xs transition-all ${
                   activePreset === 'custom'
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-medium'
-                    : 'bg-[var(--sidebar)] text-[var(--foreground)] border-[var(--card-border)]'
+                    ? 'glass-gem font-medium'
+                    : 'glass-pill text-[var(--foreground)]'
                 }`}
               >
                 Saved Custom Layout
@@ -138,24 +138,24 @@ export function PanelOrganizerPopover({
           </div>
         </div>
 
-        <div className="space-y-1.5 pt-2 border-t border-[var(--card-border)]">
+        <div className="space-y-1.5 pt-1">
           <div className="text-xs text-[var(--muted-foreground)] font-medium">
-            Panels & Dock Zones
+            Panels &amp; Dock Zones
           </div>
-          <div className="space-y-1">
+          <div className="rounded-xl glass-well p-1.5 space-y-1">
             {CORE_PANEL_ORDER.map((id) => {
               const p = panels[id];
               return (
                 <div
                   key={id}
-                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-sidebar/60"
+                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-white/[0.05] transition-colors"
                 >
                   <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={p.open}
                       onChange={() => togglePanel(id)}
-                      className="accent-[var(--foreground)]"
+                      className="accent-[var(--accent)]"
                     />
                     <span>{PANEL_LABELS[id]}</span>
                   </label>
@@ -165,10 +165,10 @@ export function PanelOrganizerPopover({
                         key={z.id}
                         type="button"
                         onClick={() => movePanelToZone(id, z.id)}
-                        className={`h-5 w-5 rounded text-xs font-mono transition-colors ${
+                        className={`h-5 w-5 rounded text-xs font-mono transition-all ${
                           p.zone === z.id
-                            ? 'bg-[var(--card)] text-[var(--foreground)] border border-[var(--card-border)]'
-                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                            ? 'glass-neu-tile-active'
+                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
                         }`}
                       >
                         {z.short}
@@ -181,11 +181,11 @@ export function PanelOrganizerPopover({
           </div>
         </div>
 
-        <div className="pt-2 border-t border-[var(--card-border)] flex items-center justify-between gap-2">
+        <div className="pt-1 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={saveCustomPreset}
-            className="h-7 px-2.5 rounded-md bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] flex items-center gap-1.5 hover:border-[var(--muted-foreground)]"
+            className="h-7 px-3 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1.5"
           >
             <BookmarkPlus size={12} strokeWidth={1.75} />
             <span>Save Custom</span>
@@ -193,7 +193,7 @@ export function PanelOrganizerPopover({
           <button
             type="button"
             onClick={() => applyPreset('default')}
-            className="h-7 px-2.5 rounded-md text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1"
+            className="h-7 px-2.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06] flex items-center gap-1 transition-colors"
           >
             <RotateCcw size={12} strokeWidth={1.75} />
             <span>Reset</span>

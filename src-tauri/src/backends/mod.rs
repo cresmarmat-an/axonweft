@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 pub mod custom_cli;
 pub mod direct_api;
+pub mod local_ai;
 
 use std::collections::HashMap;
 use std::fs;
@@ -44,6 +45,8 @@ pub struct BackendRequest {
     pub custom_cli: Option<CustomCliConfig>,
     pub direct_api_vendor: DirectApiVendor,
     pub direct_api_base_url: Option<String>,
+    pub local_ai_backend: String,
+    pub local_ai_base_url: Option<String>,
     pub mcp_servers: Vec<McpServerConfig>,
 }
 
@@ -98,12 +101,14 @@ pub async fn detect_all_providers_async(
     let g_claude = global.clone();
     let g_agy = global.clone();
     let g_codex = global.clone();
+    let g_local = global.clone();
     let g_direct = global.clone();
     let custom_clis = global.custom_clis.clone();
 
     let claude_fut = detect_claude_async(g_claude, strip);
     let agy_fut = tokio::task::spawn_blocking(move || detect_antigravity(&g_agy));
     let codex_fut = tokio::task::spawn_blocking(move || detect_codex(&g_codex, strip));
+    let local_fut = local_ai::detect_local_ai_provider(&g_local);
     let custom_futs = join_all(
         custom_clis
             .into_iter()
@@ -111,10 +116,11 @@ pub async fn detect_all_providers_async(
     );
     let direct_fut = detect_direct_api(&g_direct);
 
-    let (claude_res, agy_res, codex_res, custom_results, direct_res) = tokio::join!(
+    let (claude_res, agy_res, codex_res, local_res, custom_results, direct_res) = tokio::join!(
         claude_fut,
         agy_fut,
         codex_fut,
+        local_fut,
         custom_futs,
         direct_fut
     );
@@ -127,6 +133,7 @@ pub async fn detect_all_providers_async(
     if let Ok(codex) = codex_res {
         results.push(codex);
     }
+    results.push(local_res);
     for item in custom_results {
         if let Ok(custom) = item {
             results.push(custom);
@@ -1131,6 +1138,7 @@ pub async fn execute_backend_request(
         "claude" => claude::run(req, events_tx, approvals, job, cancel).await,
         "antigravity" | "gemini" => antigravity::run(req, events_tx, approvals, job, cancel).await,
         "codex" => codex::run(req, events_tx, job, cancel).await,
+        "local_ai" => local_ai::run(req, events_tx, approvals, cancel).await,
         "direct_api" => direct_api::run(req, events_tx, approvals, cancel).await,
         _ => {
             if req.custom_cli.is_some() {

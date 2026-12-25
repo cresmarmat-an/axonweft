@@ -820,6 +820,8 @@ process.stdin.on('end', () => process.exit(0));
             custom_cli: None,
             direct_api_vendor: crate::types::DirectApiVendor::Anthropic,
             direct_api_base_url: None,
+            local_ai_backend: "auto".to_string(),
+            local_ai_base_url: None,
             mcp_servers: Vec::new(),
         };
 

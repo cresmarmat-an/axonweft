@@ -1,10 +1,8 @@
 import {
-  ArrowRight,
+  ArrowDownToLine,
   FolderOpen,
-  Keyboard,
-  Palette,
-  RefreshCw,
-  Settings,
+  Loader2,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -23,248 +21,258 @@ export function StartScreen() {
   const globalConfig = useWorkspaceStore((s) => s.globalConfig);
   const providers = useWorkspaceStore((s) => s.providers);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
+  const updateState = useWorkspaceStore((s) => s.updateState);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openWorkspaceFolder = useWorkspaceStore((s) => s.openWorkspaceFolder);
   const removeRecentFolder = useWorkspaceStore((s) => s.removeRecentFolder);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
-  const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const downloadAndInstallUpdate = useWorkspaceStore((s) => s.downloadAndInstallUpdate);
+  const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
 
   const recent = globalConfig?.recentFolders ?? [];
   const enabledProviders = providers.filter((p) => p.enabled);
-  const connectedProviders = enabledProviders.filter(
+  const readyCount = enabledProviders.filter(
     (p) => p.installed && p.authenticated && p.models.length > 0
-  );
-  const totalModels = connectedProviders.reduce((sum, p) => sum + p.models.length, 0);
+  ).length;
+
+  const isUpdateAvailable = updateState.status === 'available';
+  const isUpdateReady = updateState.status === 'ready';
+  const isUpdateBusy =
+    updateState.status === 'checking' ||
+    updateState.status === 'downloading' ||
+    updateState.status === 'verifying' ||
+    updateState.status === 'installing';
+
+  const handleUpdateClick = () => {
+    if (isUpdateBusy) return;
+    if (isUpdateReady) {
+      void applyStagedUpdate();
+    } else if (isUpdateAvailable) {
+      void downloadAndInstallUpdate();
+    } else {
+      void checkForUpdates({ silent: false });
+    }
+  };
 
   return (
-    <section className="relative flex-1 min-h-0 bg-[var(--content)] flex items-center justify-center p-6 overflow-y-auto hairline-scroll">
+    <main className="relative flex-1 min-h-0 flex flex-col items-center px-6 sm:px-10 py-6 overflow-y-auto overflow-x-hidden hairline-scroll select-none">
+      {/* Velvety studio backdrop veil: calms corner glare and frames the open-air center column */}
       <div
         aria-hidden="true"
         style={{
           background:
-            'radial-gradient(ellipse 68% 48% at 50% 18%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 72%)',
+            'radial-gradient(ellipse 46% 38% at 46% 36%, rgba(255, 255, 255, 0.045) 0%, transparent 72%), radial-gradient(ellipse 44% 34% at 62% 24%, color-mix(in srgb, var(--ambient-2) 38%, transparent) 0%, transparent 74%), radial-gradient(ellipse 46% 32% at 44% 82%, color-mix(in srgb, var(--ambient-3) 36%, transparent) 0%, transparent 74%), radial-gradient(ellipse 80% 80% at 50% 50%, color-mix(in srgb, var(--surface-well) 68%, transparent) 0%, color-mix(in srgb, var(--surface-well) 92%, transparent) 100%)',
         }}
-        className="pointer-events-none absolute inset-0"
+        className="pointer-events-none fixed inset-0"
       />
 
-      <div className="relative w-full max-w-3xl rounded-2xl bg-[var(--sidebar)] border border-[var(--card-border)] surface-elevated overflow-hidden">
-        <div className="p-6 sm:p-7 border-b border-[var(--border)] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0 flex-1">
-            <AxonweftLogoMark size={42} glow />
-            <div className="flex items-center gap-2.5 min-w-0">
-              <h1 className="text-xl font-semibold tracking-[-0.03em] text-[var(--foreground)] m-0">
-                Axon<span className="text-[var(--accent)]">weft</span>
-              </h1>
-              <span className="px-2 py-0.5 rounded-md bg-[var(--background)] border border-[var(--border)] font-mono text-[11px] text-[var(--muted-foreground)] shrink-0">
-                v{appVersion}
-              </span>
-            </div>
+      <div className="relative z-10 w-full max-w-[520px] my-auto flex flex-col gap-7">
+        {/* Floating emblem in pure open space */}
+        <div className="flex flex-col items-center pb-1">
+          <div className="relative flex items-center justify-center">
+            <span
+              aria-hidden="true"
+              style={{
+                background:
+                  'radial-gradient(circle, color-mix(in srgb, var(--accent) 44%, transparent) 0%, color-mix(in srgb, var(--ambient-2) 26%, transparent) 44%, transparent 74%)',
+              }}
+              className="absolute -inset-10 rounded-full blur-2xl pointer-events-none"
+            />
+            <AxonweftLogoMark size={58} glow />
           </div>
+        </div>
 
+        {/* Open-air primary actions */}
+        <nav aria-label="Start actions" className="space-y-1">
           <button
             type="button"
             onClick={() => void openFolderPicker()}
-            className="h-9 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold hover:opacity-95 inline-flex items-center gap-2.5 transition-all btn-tactile btn-primary-depth shrink-0"
+            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_12px_30px_-10px_rgba(0,1,10,0.72)] flex items-center justify-between gap-4 transition-all duration-150"
           >
-            <FolderOpen size={14} strokeWidth={2} />
-            <span>Open Project Folder</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-black/15 font-mono text-[10px] font-normal">
-              Ctrl+O
-            </kbd>
+            <span className="flex items-center gap-3 text-[14px] font-medium text-[var(--foreground)]">
+              <FolderOpen
+                size={15}
+                strokeWidth={1.8}
+                className="text-[var(--accent)] opacity-85 group-hover:opacity-100 transition-opacity shrink-0"
+              />
+              <span>Open Folder</span>
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              <kbd className="glass-keycap min-w-[38px] h-[24px] px-2 text-[10.5px]">CTRL</kbd>
+              <kbd className="glass-keycap min-w-[24px] h-[24px] px-2 text-[10.5px]">O</kbd>
+            </span>
           </button>
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-[1.25fr_0.95fr] divide-y md:divide-y-0 md:divide-x divide-[var(--border)]">
-          <div className="p-6 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
-                Recent Workspaces
-              </span>
-              {recent.length > 0 && (
-                <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                  {recent.length}
-                </span>
-              )}
-            </div>
+          <button
+            type="button"
+            onClick={() => openSettings('appearance')}
+            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_12px_30px_-10px_rgba(0,1,10,0.72)] flex items-center justify-between gap-4 transition-all duration-150"
+          >
+            <span className="flex items-center gap-3 text-[14px] font-medium text-[var(--foreground)]">
+              <SlidersHorizontal
+                size={15}
+                strokeWidth={1.8}
+                className="text-[var(--muted-foreground)] group-hover:text-[var(--accent)] transition-colors shrink-0"
+              />
+              <span>Settings</span>
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              <kbd className="glass-keycap min-w-[38px] h-[24px] px-2 text-[10.5px]">CTRL</kbd>
+              <kbd className="glass-keycap min-w-[24px] h-[24px] px-2 text-[10.5px]">,</kbd>
+            </span>
+          </button>
+        </nav>
 
-            {recent.length === 0 ? (
-              <div className="rounded-xl bg-[var(--background)] border border-[var(--border)] surface-well px-4 py-8 text-center space-y-2">
-                <FolderOpen size={18} strokeWidth={1.75} className="mx-auto text-[var(--muted-foreground)]" />
-                <div className="text-xs text-[var(--muted-foreground)]">
-                  No recent workspaces yet. Open any local repository to begin.
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-xl bg-[var(--background)] border border-[var(--border)] surface-well divide-y divide-border/60 max-h-[268px] overflow-y-auto hairline-scroll">
-                {recent.map((folderPath) => {
-                  const segments = folderPath.split(/[\\/]/).filter(Boolean);
-                  const name = segments[segments.length - 1] || folderPath;
-                  const parentDir = formatParentPath(folderPath);
-                  return (
-                    <div
-                      key={folderPath}
-                      className="group flex items-center justify-between gap-2 px-3 py-2 hover:bg-card/65 transition-colors"
-                    >
-                      <button
-                        type="button"
-                        title={folderPath}
-                        onClick={() => void openWorkspaceFolder(folderPath)}
-                        className="flex-1 min-w-0 text-left flex items-center gap-2.5"
-                      >
-                        <FolderOpen
-                          size={14}
-                          strokeWidth={1.75}
-                          className="text-[var(--accent)] opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium text-[var(--foreground)] truncate">
-                            {name}
-                          </div>
-                          {parentDir && (
-                            <div className="text-[11px] font-mono text-[var(--muted-foreground)] truncate">
-                              {parentDir}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          title="Open workspace"
-                          onClick={() => void openWorkspaceFolder(folderPath)}
-                          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] opacity-0 group-hover:opacity-100 hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-all"
-                        >
-                          <ArrowRight size={12} strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          title="Remove from recent list"
-                          onClick={() => void removeRecentFolder(folderPath)}
-                          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] opacity-0 group-hover:opacity-100 hover:text-[var(--error)] hover:bg-[var(--card)] transition-all"
-                        >
-                          <X size={11} strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="p-6 space-y-3 bg-background/25">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
-                Connected AI Engines
-              </span>
+        {/* Open-air Providers list */}
+        {enabledProviders.length > 0 && (
+          <section aria-label="Providers" className="space-y-1.5">
+            <div className="px-3.5 flex items-center justify-between gap-2 text-[12.5px]">
+              <span className="text-muted-foreground/80">Providers</span>
               <button
                 type="button"
                 onClick={() => openSettings('providers')}
-                className="text-[11px] text-[var(--accent)] hover:underline inline-flex items-center gap-1"
+                className="font-mono text-[11.5px] text-muted-foreground/75 hover:text-[var(--accent)] transition-colors tabular-nums"
               >
-                <span>Configure</span>
-                <ArrowRight size={10} strokeWidth={2} />
+                {readyCount > 0
+                  ? `${readyCount}/${enabledProviders.length} ready · Setup`
+                  : 'Setup AI Models & Local AI'}
               </button>
             </div>
-
-            <div className="space-y-2">
+            <div className="space-y-0.5">
               {enabledProviders.map((p) => {
                 const ready = p.installed && p.authenticated && p.models.length > 0;
+                const needsSetup = p.installed && !ready;
+                const statusLabel = ready
+                  ? `${p.models.length} model${p.models.length === 1 ? '' : 's'}`
+                  : needsSetup
+                    ? 'Sign in'
+                    : 'Not connected';
                 return (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => openSettings('providers')}
                     title={p.statusDetail}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] hover:border-accent/45 flex items-center justify-between gap-2.5 text-left transition-colors"
+                    className="group w-full flex items-center justify-between gap-4 px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_10px_26px_-10px_rgba(0,1,10,0.68)] transition-all duration-150 text-left"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-7 h-7 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-center shrink-0">
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className="shrink-0 flex items-center">
                         <ProviderIcon providerId={p.id} size={14} />
                       </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--foreground)] truncate">
-                          {p.name}
-                        </div>
-                        <div className="text-[11px] font-mono text-[var(--muted-foreground)] truncate">
-                          {ready
-                            ? `${p.models.length} live ${p.models.length === 1 ? 'model' : 'models'}`
-                            : p.installed
-                              ? 'Sign in required'
-                              : 'Not detected'}
-                        </div>
-                      </div>
-                    </div>
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        ready
-                          ? 'bg-[var(--success)]'
-                          : p.installed
-                            ? 'bg-[var(--warning)]'
-                            : 'bg-muted-foreground/35'
-                      }`}
-                    />
+                      <span className="text-[13.5px] font-medium text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors truncate">
+                        {p.shortName}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-2 font-mono text-[12px] shrink-0">
+                      <span
+                        className={
+                          ready
+                            ? 'text-muted-foreground/75'
+                            : needsSetup
+                              ? 'text-[var(--warning)]'
+                              : 'text-muted-foreground/55'
+                        }
+                      >
+                        {statusLabel}
+                      </span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          ready
+                            ? 'bg-[var(--success)] shadow-[0_0_8px_var(--success)]'
+                            : needsSetup
+                              ? 'bg-[var(--warning)] shadow-[0_0_8px_var(--warning)]'
+                              : 'bg-muted-foreground/40'
+                        }`}
+                      />
+                    </span>
                   </button>
                 );
               })}
             </div>
+          </section>
+        )}
 
-            <div className="pt-1 text-[11px] text-[var(--muted-foreground)] leading-relaxed">
-              {connectedProviders.length > 0 ? (
-                <span>
-                  <strong className="text-[var(--foreground)] font-medium">
-                    {connectedProviders.length}
-                  </strong>{' '}
-                  {connectedProviders.length === 1 ? 'engine' : 'engines'} ready with{' '}
-                  <strong className="text-[var(--foreground)] font-medium">{totalModels}</strong>{' '}
-                  live models across chat, subagents, and workflows.
-                </span>
-              ) : (
-                <span>Connect Claude, Antigravity, Codex, or Direct API to start building.</span>
-              )}
+        {/* Open-air Recent folders */}
+        {recent.length > 0 && (
+          <section aria-label="Recent folders" className="space-y-2">
+            <div className="px-3.5 text-[12.5px] text-muted-foreground/80">Recent folders</div>
+            <div className="space-y-0.5 max-h-[256px] overflow-y-auto hairline-scroll">
+              {recent.map((folderPath) => {
+                const segments = folderPath.split(/[\\/]/).filter(Boolean);
+                const name = segments[segments.length - 1] || folderPath;
+                const parentDir = formatParentPath(folderPath);
+                return (
+                  <div
+                    key={folderPath}
+                    className="group relative flex items-center px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_10px_26px_-10px_rgba(0,1,10,0.68)] transition-all duration-150"
+                  >
+                    <button
+                      type="button"
+                      title={folderPath}
+                      onClick={() => void openWorkspaceFolder(folderPath)}
+                      className="flex-1 min-w-0 flex items-center justify-between gap-6 text-left group-hover:pr-6 transition-[padding] duration-150"
+                    >
+                      <span className="text-[13.5px] font-semibold text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors shrink-0">
+                        {name}
+                      </span>
+                      <span className="font-mono text-[12px] text-muted-foreground/75 truncate">
+                        {parentDir || folderPath}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove from recent folders"
+                      onClick={() => void removeRecentFolder(folderPath)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] opacity-0 group-hover:opacity-100 hover:text-[var(--error)] hover:bg-white/[0.08] transition-all shrink-0"
+                    >
+                      <X size={11} strokeWidth={1.85} />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          </div>
-        </div>
+          </section>
+        )}
 
-        <div className="px-6 py-2.5 bg-background/55 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => openSettings('providers')}
-              className="hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
-            >
-              <Settings size={11} strokeWidth={1.75} />
-              <span>Providers</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings('appearance')}
-              className="hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
-            >
-              <Palette size={11} strokeWidth={1.75} />
-              <span>Appearance</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              className="hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
-            >
-              <Keyboard size={11} strokeWidth={1.75} />
-              <span>Shortcuts</span>
-            </button>
-          </div>
-
+        {/* Quiet floating version / update control */}
+        <div className="pt-1 flex justify-center">
           <button
             type="button"
-            onClick={() => void checkForUpdates({ silent: false })}
-            className="hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors"
+            disabled={isUpdateBusy}
+            onClick={handleUpdateClick}
+            title={
+              isUpdateReady
+                ? `Install v${updateState.latestVersion ?? ''} and restart`
+                : isUpdateAvailable
+                  ? `Download and install v${updateState.latestVersion ?? ''}`
+                  : 'Check for updates'
+            }
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-mono transition-all disabled:opacity-70 ${
+              isUpdateReady
+                ? 'glass-pill text-[var(--success)]'
+                : isUpdateAvailable
+                  ? 'glass-pill text-[var(--accent)]'
+                  : 'text-muted-foreground/65 hover:text-[var(--foreground)] hover:bg-white/[0.045]'
+            }`}
           >
-            <RefreshCw size={11} strokeWidth={1.75} />
-            <span>Check Updates</span>
+            {isUpdateBusy ? (
+              <Loader2 size={11} strokeWidth={2} className="animate-spin text-[var(--accent)]" />
+            ) : isUpdateAvailable || isUpdateReady ? (
+              <ArrowDownToLine size={11} strokeWidth={2} />
+            ) : null}
+            <span>
+              {isUpdateReady
+                ? `Restart to Install v${updateState.latestVersion}`
+                : isUpdateAvailable
+                  ? `Download & Install v${updateState.latestVersion}`
+                  : updateState.status === 'checking'
+                    ? 'Checking updates...'
+                    : `v${appVersion}`}
+            </span>
           </button>
         </div>
       </div>
-    </section>
+    </main>
   );
 }

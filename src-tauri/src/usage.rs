@@ -20,6 +20,19 @@ pub async fn fetch_provider_quota_usage(provider_id: &str, model: &str) -> Provi
         "claude" => fetch_claude_quota(model, fetched_at).await,
         "codex" => fetch_codex_quota(model, fetched_at),
         "antigravity" | "gemini" => fetch_antigravity_quota(model, fetched_at).await,
+        "local_ai" => ProviderQuotaUsage {
+            provider: provider_id.to_string(),
+            model: model.to_string(),
+            plan_tier: Some("Local Offline".to_string()),
+            five_hour: None,
+            weekly: None,
+            model_weekly: None,
+            note: Some(
+                "Runs locally on your machine with zero rate limits or cloud token charges."
+                    .to_string(),
+            ),
+            fetched_at,
+        },
         "direct_api" => ProviderQuotaUsage {
             provider: provider_id.to_string(),
             model: model.to_string(),

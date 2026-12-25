@@ -39,9 +39,9 @@ export class ErrorBoundary extends Component<Props, State> {
     }\n${this.state.info}`.trim();
 
     return (
-      <div className="h-screen w-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-6">
-        <div className="w-full max-w-lg rounded-xl bg-[var(--sidebar)] border border-[var(--card-border)] p-5 space-y-3.5 surface-card-shadow">
-          <div className="flex items-center gap-2.5">
+      <div className="h-screen w-screen glass-stage text-[var(--foreground)] flex items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-2xl glass-modal p-6 space-y-4">
+          <div className="flex items-center gap-3">
             <AlertTriangle size={18} strokeWidth={1.75} className="text-[var(--error)] shrink-0" />
             <div>
               <div className="text-sm font-semibold">Axonweft UI Recovery</div>
@@ -51,7 +51,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </div>
           </div>
 
-          <pre className="p-3 rounded-lg bg-[var(--background)] border border-[var(--card-border)] font-mono text-[11px] text-[var(--error)] max-h-44 overflow-auto hairline-scroll whitespace-pre-wrap m-0">
+          <pre className="p-3.5 rounded-xl glass-well font-mono text-[11px] text-[var(--error)] max-h-44 overflow-auto hairline-scroll whitespace-pre-wrap m-0">
             {details}
           </pre>
 
@@ -59,7 +59,7 @@ export class ErrorBoundary extends Component<Props, State> {
             <button
               type="button"
               onClick={() => void navigator.clipboard.writeText(details)}
-              className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs flex items-center gap-1.5"
+              className="h-8 px-3.5 rounded-xl glass-pill text-xs flex items-center gap-1.5"
             >
               <Copy size={12} strokeWidth={1.75} />
               <span>Copy Error</span>
@@ -70,14 +70,14 @@ export class ErrorBoundary extends Component<Props, State> {
                 useLayoutStore.getState().applyPreset('default');
                 this.setState({ error: null, info: '' });
               }}
-              className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs"
+              className="h-8 px-3.5 rounded-xl glass-pill text-xs"
             >
               Reset Layout
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="h-8 px-3 rounded-lg bg-[var(--foreground)] text-[var(--background)] text-xs font-medium flex items-center gap-1.5"
+              className="h-8 px-4 rounded-xl glass-gem text-xs font-medium flex items-center gap-1.5"
             >
               <RotateCcw size={12} strokeWidth={1.75} />
               <span>Reload UI</span>

@@ -18,11 +18,9 @@ import {
   Code2,
   Copy,
   Cpu,
-  Download,
   Eye,
   FileCode2,
   FilePenLine,
-  Gauge,
   Globe,
   Heading2,
   Image as ImageIcon,
@@ -31,10 +29,13 @@ import {
   List,
   Loader2,
   Maximize2,
+  MessageSquare,
   Mic,
   MicOff,
-  Minimize2,
+  MoreHorizontal,
   Network,
+  PanelLeft,
+  PanelLeftClose,
   Pencil,
   Play,
   Plus,
@@ -42,7 +43,7 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -72,7 +73,7 @@ import type {
 import { MarkdownView, normalizeTaskTitleKey } from '../ui/MarkdownView';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { ProviderIcon } from '../ui/ProviderIcon';
-import { AxonweftStudioGlyph } from '../ui/StudioArtwork';
+import { AxonweftLogoMark } from '../ui/StudioArtwork';
 
 const EFFORT_ITEMS: { id: ReasoningEffort; hint: string }[] = [
   { id: 'Low', hint: 'Fast' },
@@ -112,26 +113,56 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/export', label: 'Export Chat Transcript (.md)', hint: 'Markdown' },
 ];
 
-const STARTER_PROMPTS: { title: string; prompt: string }[] = [
+const HERO_CAPABILITY_CARDS: {
+  id: string;
+  title: string;
+  subtitle: string;
+  gradient: string;
+  accentText: string;
+  icon: 'code' | 'swarm' | 'local' | 'audit';
+  prompt?: string;
+}[] = [
   {
-    title: 'Audit Architecture & Save Memory',
+    id: 'code',
+    title: 'Code & Architect',
+    subtitle: 'Plan, build, and verify features end-to-end',
+    gradient:
+      'linear-gradient(135deg, rgba(46, 196, 246, 0.22) 0%, rgba(16, 48, 92, 0.28) 55%, rgba(12, 16, 26, 0.1) 100%)',
+    accentText: 'text-[#5cd6ff]',
+    icon: 'code',
     prompt:
-      'Explore this repository architecture, map the key entry points and build/test commands, and record key invariants in shared Project Memory.',
+      'Explore this repository architecture, map the key entry points, and help me design and build a new feature cleanly with passing tests.',
   },
   {
-    title: 'Review Uncommitted Changes',
+    id: 'swarm',
+    title: 'Multi-Agent Swarm',
+    subtitle: 'Delegate across Claude, Antigravity & Codex',
+    gradient:
+      'linear-gradient(135deg, rgba(52, 211, 153, 0.2) 0%, rgba(12, 64, 52, 0.26) 55%, rgba(12, 16, 26, 0.1) 100%)',
+    accentText: 'text-[#52e2ac]',
+    icon: 'swarm',
     prompt:
-      'Inspect all current git changes in this repository and flag bugs, edge cases, type issues, or missing tests.',
+      'Analyze this project using cross-CLI collaboration, split the work cleanly, and record architectural decisions in shared Project Memory.',
   },
   {
-    title: 'Build a Feature End-to-End',
-    prompt:
-      'Help me plan, implement, and verify a new feature cleanly across the codebase with passing tests.',
+    id: 'local',
+    title: 'Local AI Studio',
+    subtitle: 'Connect LM Studio, Ollama & offline models',
+    gradient:
+      'linear-gradient(135deg, rgba(167, 139, 250, 0.22) 0%, rgba(44, 24, 92, 0.28) 55%, rgba(12, 16, 26, 0.1) 100%)',
+    accentText: 'text-[#b79eff]',
+    icon: 'local',
   },
   {
-    title: 'Diagnose & Fix Failing Build or Bug',
+    id: 'audit',
+    title: 'Audit & Fix Bugs',
+    subtitle: 'Review diffs, run tests, trace root causes',
+    gradient:
+      'linear-gradient(135deg, rgba(240, 184, 87, 0.22) 0%, rgba(84, 52, 14, 0.26) 55%, rgba(12, 16, 26, 0.1) 100%)',
+    accentText: 'text-[#f4c56a]',
+    icon: 'audit',
     prompt:
-      'Run the project typecheck and test suite, trace any errors or runtime bugs to their root cause, and fix them cleanly.',
+      'Inspect my current workspace and git changes, run the build and test suite, and fix any bugs, edge cases, or type errors cleanly.',
   },
 ];
 
@@ -751,12 +782,12 @@ function TurnContinuationCard({
   );
 
   const toneContainer = isQuota
-    ? 'border-warning/40 bg-warning/10'
+    ? 'bg-warning/12 shadow-[0_12px_30px_-8px_rgba(0,1,10,0.82),0_0_22px_-10px_var(--warning)]'
     : isPowerLoss
-      ? 'border-accent/40 bg-accent/10'
+      ? 'bg-accent/12 shadow-[0_12px_30px_-8px_rgba(0,1,10,0.82),0_0_22px_-10px_var(--accent)]'
       : isCanceled
-        ? 'border-[var(--card-border)] bg-background/85'
-        : 'border-error/40 bg-error/10';
+        ? 'glass-card'
+        : 'bg-error/12 shadow-[0_12px_30px_-8px_rgba(0,1,10,0.82),0_0_22px_-10px_var(--error)]';
 
   const titleTone = isQuota
     ? 'text-[var(--warning)]'
@@ -767,7 +798,7 @@ function TurnContinuationCard({
         : 'text-[var(--error)]';
 
   return (
-    <div className={`rounded-xl border surface-card-shadow p-3 space-y-2 ${toneContainer}`}>
+    <div className={`rounded-2xl p-3.5 space-y-2 ${toneContainer}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className={`flex items-center gap-1.5 text-xs font-medium min-w-0 ${titleTone}`}>
           {isCanceled ? (
@@ -837,7 +868,7 @@ function TurnContinuationCard({
               type="button"
               title="Undo file & Canvas changes from this turn and move prompt back to chat box"
               onClick={onUndo}
-              className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-error/50 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors btn-tactile"
+              className="h-7 px-2.5 rounded-lg glass-pill text-xs text-[var(--muted-foreground)] hover:text-[var(--error)] inline-flex items-center gap-1"
             >
               <RotateCcw size={11} strokeWidth={1.75} />
               <span>Undo &amp; Edit</span>
@@ -1008,7 +1039,7 @@ function InlineDiffCard({
             <button
               type="button"
               onClick={() => void resolveDiffApproval(diff.requestId!, false, messageId)}
-              className="h-6 px-2 rounded-md text-xs text-[var(--muted-foreground)] hover:text-[var(--error)] border border-transparent hover:border-[var(--card-border)] flex items-center gap-1 transition-colors"
+              className="h-6 px-2 rounded-md text-xs text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-error/15 flex items-center gap-1 transition-colors"
             >
               <X size={11} strokeWidth={1.75} />
               <span>Deny</span>
@@ -1058,31 +1089,40 @@ function InlineDiffCard({
 
 function AttachmentBadge({
   att,
+  onPreview,
   onRemove,
 }: {
   att: ChatAttachment;
+  onPreview?: () => void;
   onRemove?: () => void;
 }) {
   return (
-    <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] max-w-[190px]">
-      {att.isImage && att.base64Data ? (
-        <img
-          src={`data:${att.mimeType};base64,${att.base64Data}`}
-          alt={att.name}
-          className="w-5 h-5 rounded object-cover shrink-0 border border-[var(--card-border)]"
-        />
-      ) : att.isImage ? (
-        <ImageIcon size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-      ) : (
-        <FileCode2 size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-      )}
-      <span className="truncate font-mono">{att.name}</span>
+    <div className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-xl glass-pill text-xs text-[var(--foreground)] max-w-[210px]">
+      <button
+        type="button"
+        onClick={onPreview}
+        title={`Click to view ${att.name}`}
+        className="inline-flex items-center gap-1.5 min-w-0 text-left hover:text-[var(--accent)] transition-colors"
+      >
+        {att.isImage && att.base64Data ? (
+          <img
+            src={`data:${att.mimeType};base64,${att.base64Data}`}
+            alt={att.name}
+            className="w-5 h-5 rounded object-cover shrink-0 border border-[var(--card-border)]"
+          />
+        ) : att.isImage ? (
+          <ImageIcon size={12} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+        ) : (
+          <FileCode2 size={12} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+        )}
+        <span className="truncate font-mono">{att.name}</span>
+      </button>
       {onRemove && (
         <button
           type="button"
           title="Remove attachment"
           onClick={onRemove}
-          className="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0"
+          className="h-4 w-4 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] shrink-0"
         >
           <X size={11} strokeWidth={1.75} />
         </button>
@@ -1163,6 +1203,9 @@ export function ChatPanel() {
   const editAndResendMessage = useWorkspaceStore((s) => s.editAndResendMessage);
   const revertToBeforeMessage = useWorkspaceStore((s) => s.revertToBeforeMessage);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
+  const selectChatSession = useWorkspaceStore((s) => s.selectChatSession);
+  const closeChatSession = useWorkspaceStore((s) => s.closeChatSession);
+  const renameChatSession = useWorkspaceStore((s) => s.renameChatSession);
   const toggleSessionSkillTag = useWorkspaceStore((s) => s.toggleSessionSkillTag);
   const toggleSessionFileTag = useWorkspaceStore((s) => s.toggleSessionFileTag);
   const toggleSessionNodeTag = useWorkspaceStore((s) => s.toggleSessionNodeTag);
@@ -1197,13 +1240,23 @@ export function ChatPanel() {
 
   const [input, setInput] = useState('');
   const [composerMode, setComposerMode] = useState<'write' | 'preview'>('write');
+  const [showMdBar, setShowMdBar] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [narrowHistoryOverlay, setNarrowHistoryOverlay] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [panelWidth, setPanelWidth] = useState(960);
+  const panelRootRef = useRef<HTMLDivElement>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameSessionDraft, setRenameSessionDraft] = useState('');
+  const cancelRenameSessionRef = useRef(false);
+  const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment | null>(null);
   const [tasksExpanded, setTasksExpanded] = useState(false);
   const [quickTaskDraft, setQuickTaskDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [modelOpen, setModelOpen] = useState(false);
-  const [effortOpen, setEffortOpen] = useState(false);
-  const [modeOpen, setModeOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [chatActionsOpen, setChatActionsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usagePos, setUsagePos] = useState<{ top: number; left: number }>({ top: 76, left: 16 });
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -1218,6 +1271,7 @@ export function ChatPanel() {
   const [voiceStarting, setVoiceStarting] = useState(false);
   const [voiceInterim, setVoiceInterim] = useState('');
   const [voiceEngineHint, setVoiceEngineHint] = useState<string | null>(null);
+  const [voiceAudioLevel, setVoiceAudioLevel] = useState(0);
   const voiceInterimRef = useRef('');
   const voiceWantedRef = useRef(false);
   const webSpeechRef = useRef<{ stop: () => void } | null>(null);
@@ -1231,8 +1285,8 @@ export function ChatPanel() {
   const [changesExpanded, setChangesExpanded] = useState(false);
 
   const modelRef = useRef<HTMLButtonElement>(null);
-  const effortRef = useRef<HTMLButtonElement>(null);
-  const modeRef = useRef<HTMLButtonElement>(null);
+  const optionsRef = useRef<HTMLButtonElement>(null);
+  const chatActionsRef = useRef<HTMLButtonElement>(null);
   const usageBtnRef = useRef<HTMLButtonElement>(null);
   const usagePopRef = useRef<HTMLDivElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
@@ -1552,18 +1606,30 @@ export function ChatPanel() {
         setVoiceStarting(false);
         setVoiceActive(true);
         setVoiceEngineHint(ev.detail ?? null);
+        setVoiceAudioLevel(typeof ev.level === 'number' ? ev.level : 0);
         setComposerMode('write');
         composerRef.current?.focus();
+      } else if (ev.status === 'level') {
+        if (!voiceWantedRef.current) return;
+        if (typeof ev.level === 'number') {
+          setVoiceAudioLevel(ev.level);
+        }
       } else if (ev.status === 'interim') {
         if (!voiceWantedRef.current) return;
         const chunk = (ev.text ?? '').trim();
         voiceInterimRef.current = chunk;
         setVoiceInterim(chunk);
+        if (typeof ev.level === 'number') {
+          setVoiceAudioLevel(ev.level);
+        }
       } else if (ev.status === 'final') {
         if (!voiceWantedRef.current) return;
         const phrase = (ev.text ?? '').trim();
         voiceInterimRef.current = '';
         setVoiceInterim('');
+        if (typeof ev.level === 'number') {
+          setVoiceAudioLevel(ev.level);
+        }
         if (phrase) {
           setComposerMode('write');
           setInput((prev) => {
@@ -1578,6 +1644,7 @@ export function ChatPanel() {
         voiceInterimRef.current = '';
         setVoiceInterim('');
         setVoiceEngineHint(null);
+        setVoiceAudioLevel(0);
       } else if (ev.status === 'error') {
         voiceWantedRef.current = false;
         setVoiceStarting(false);
@@ -1585,6 +1652,7 @@ export function ChatPanel() {
         voiceInterimRef.current = '';
         setVoiceInterim('');
         setVoiceEngineHint(null);
+        setVoiceAudioLevel(0);
         useWorkspaceStore
           .getState()
           .showToast(ev.detail || 'Voice dictation failed to start.', 'error');
@@ -1623,6 +1691,7 @@ export function ChatPanel() {
     setVoiceStarting(false);
     setVoiceActive(false);
     setVoiceEngineHint(null);
+    setVoiceAudioLevel(0);
     const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
     if (inTauri) {
       try {
@@ -1784,6 +1853,16 @@ export function ChatPanel() {
       }
     });
   }, [composerDraftRequest, consumeComposerDraftRequest]);
+
+  useEffect(() => {
+    const el = panelRootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setPanelWidth(el.clientWidth || 960);
+    update();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     const el = composerRef.current;
@@ -2118,115 +2197,331 @@ export function ChatPanel() {
     [memoryTasks]
   );
 
-  return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--sidebar)] overflow-hidden">
-      <div className="h-8 px-2.5 border-b border-[var(--border)] chrome-bar flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            ref={usageBtnRef}
-            type="button"
-            onClick={() => setUsageOpen((o) => !o)}
-            title="Inspect Context Window, 5-Hour Limit, Weekly Limit & Token Usage"
-            className="flex items-center gap-1.5 min-w-0 h-6 px-1.5 rounded-md hover:bg-[var(--card)] transition-colors text-[11px] font-mono overflow-hidden"
-          >
-            <Cpu
-              size={11}
+  const handlePreviewAttachment = useCallback(
+    (att: ChatAttachment) => {
+      if (att.path && !att.path.startsWith('clipboard://')) {
+        void openMediaOrFile(att.path, true);
+        return;
+      }
+      if (att.isImage && att.base64Data) {
+        setPreviewAttachment(att);
+        return;
+      }
+      if (att.textExcerpt) {
+        setPreviewAttachment(att);
+      }
+    },
+    [openMediaOrFile]
+  );
+
+  const startHistoryRename = (sessionId: string, currentTitle: string) => {
+    cancelRenameSessionRef.current = false;
+    setRenamingSessionId(sessionId);
+    setRenameSessionDraft(currentTitle);
+  };
+
+  const commitHistoryRename = () => {
+    if (cancelRenameSessionRef.current) {
+      cancelRenameSessionRef.current = false;
+      setRenamingSessionId(null);
+      return;
+    }
+    if (renamingSessionId && renameSessionDraft.trim()) {
+      renameChatSession(renamingSessionId, renameSessionDraft.trim());
+    }
+    setRenamingSessionId(null);
+  };
+
+  const { todaySessions, earlierSessions } = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    const filtered = chatSessions.filter(
+      (s) =>
+        !q ||
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.text.toLowerCase().includes(q))
+    );
+    const todayKey = new Date().toDateString();
+    const today: typeof filtered = [];
+    const earlier: typeof filtered = [];
+    for (const s of filtered) {
+      const dt = new Date(s.updatedAt || s.createdAt);
+      if (!Number.isNaN(dt.getTime()) && dt.toDateString() === todayKey) {
+        today.push(s);
+      } else {
+        earlier.push(s);
+      }
+    }
+    return { todaySessions: today, earlierSessions: earlier };
+  }, [chatSessions, historySearch]);
+
+  const renderSessionRow = (sess: (typeof chatSessions)[number]) => {
+    const active = sess.id === activeChatSessionId;
+    const running = isRunning && runningChatSessionId === sess.id;
+    const isRenaming = renamingSessionId === sess.id;
+    return (
+      <div
+        key={sess.id}
+        onClick={() => selectChatSession(sess.id)}
+        onDoubleClick={(ev) => {
+          ev.stopPropagation();
+          startHistoryRename(sess.id, sess.title);
+        }}
+        title={`${sess.title} (double-click to rename)`}
+        className={`group/hrow h-9 px-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-all ${
+          active
+            ? 'glass-pill text-[var(--foreground)] font-medium'
+            : 'border border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.045]'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {running ? (
+            <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--accent)] shrink-0" />
+          ) : (
+            <MessageSquare
+              size={12}
               strokeWidth={1.75}
-              className={
-                isRateLimited
-                  ? 'text-[var(--error)] shrink-0'
-                  : highCtx
-                    ? 'text-[var(--warning)] shrink-0'
-                    : 'text-[var(--accent)] shrink-0'
-              }
+              className={active ? 'text-[var(--accent)] shrink-0' : 'opacity-60 shrink-0'}
             />
-            <span className="flex items-center gap-1 shrink-0">
-              <span className="w-10 h-1.5 rounded-full bg-[var(--background)] border border-[var(--card-border)] overflow-hidden">
-                <span
-                  style={{ width: `${Math.min(100, modelUsage.contextPct)}%` }}
-                  className={`block h-full transition-all ${
-                    highCtx ? 'bg-[var(--warning)]' : 'bg-[var(--accent)]'
-                  }`}
-                />
-              </span>
+          )}
+          {isRenaming ? (
+            <input
+              autoFocus
+              value={renameSessionDraft}
+              onFocus={(ev) => ev.currentTarget.select()}
+              onClick={(ev) => ev.stopPropagation()}
+              onDoubleClick={(ev) => ev.stopPropagation()}
+              onChange={(ev) => setRenameSessionDraft(ev.target.value)}
+              onBlur={commitHistoryRename}
+              onKeyDown={(ev) => {
+                ev.stopPropagation();
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  commitHistoryRename();
+                } else if (ev.key === 'Escape') {
+                  ev.preventDefault();
+                  cancelRenameSessionRef.current = true;
+                  setRenamingSessionId(null);
+                }
+              }}
+              className="w-full h-6 px-2 rounded-md glass-well shadow-[0_0_12px_-3px_var(--accent)] text-xs text-[var(--foreground)] focus:outline-none"
+            />
+          ) : (
+            <span className="text-xs truncate">{sess.title}</span>
+          )}
+        </div>
+        {!isRenaming && (
+          <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover/hrow:opacity-100 transition-opacity">
+            <button
+              type="button"
+              title="Rename chat"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                startHistoryRename(sess.id, sess.title);
+              }}
+              className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+            >
+              <Pencil size={10} strokeWidth={1.75} />
+            </button>
+            {chatSessions.length > 1 && (
+              <button
+                type="button"
+                title={`Delete ${sess.title}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  closeChatSession(sess.id);
+                }}
+                className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)]"
+              >
+                <X size={10} strokeWidth={1.75} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const showHistoryInline = historyOpen && panelWidth >= 880;
+  const showHistoryDrawer = showHistoryInline || (narrowHistoryOverlay && panelWidth < 880);
+  const stageWidth = showHistoryInline ? Math.max(280, panelWidth - 228) : panelWidth;
+  const heroGridColsClass =
+    stageWidth >= 680 ? 'grid-cols-4' : stageWidth >= 380 ? 'grid-cols-2' : 'grid-cols-1';
+
+  return (
+    <div
+      ref={panelRootRef}
+      className="relative flex-1 min-h-0 flex flex-row bg-transparent overflow-hidden"
+    >
+      {showHistoryDrawer && (
+        <aside
+          className={
+            showHistoryInline
+              ? 'w-[228px] shrink-0 bg-black/[0.10] shadow-[8px_0_24px_-8px_rgba(0,2,12,0.68)] flex flex-col overflow-hidden'
+              : 'absolute left-0 top-0 bottom-0 z-30 w-[236px] glass-modal flex flex-col overflow-hidden'
+          }
+        >
+          <div className="h-11 px-3 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-medium text-[var(--foreground)] tracking-[-0.01em]">
+              Recent Chats
+            </span>
+            <button
+              type="button"
+              title="New Chat Session"
+              onClick={() => createChatSession()}
+              className="h-7 w-7 rounded-lg glass-gem flex items-center justify-center shrink-0"
+            >
+              <Plus size={13} strokeWidth={2.2} />
+            </button>
+          </div>
+
+          <div className="px-3 pb-2.5 shrink-0">
+            <div className="relative">
+              <Search
+                size={12}
+                strokeWidth={1.75}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] pointer-events-none"
+              />
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(ev) => setHistorySearch(ev.target.value)}
+                placeholder="Search chats..."
+                className="w-full h-8 pl-8 pr-3 rounded-lg glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none transition-colors"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll px-2.5 pb-3 space-y-3">
+            {todaySessions.length > 0 && (
+              <div className="space-y-1">
+                <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
+                  Today
+                </div>
+                {todaySessions.map(renderSessionRow)}
+              </div>
+            )}
+            {earlierSessions.length > 0 && (
+              <div className="space-y-1">
+                <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
+                  Earlier
+                </div>
+                {earlierSessions.map(renderSessionRow)}
+              </div>
+            )}
+            {todaySessions.length === 0 && earlierSessions.length === 0 && (
+              <div className="px-2 py-6 text-center text-[11px] text-[var(--muted-foreground)]">
+                No matching chats.
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-transparent overflow-hidden">
+        <div className="h-10 px-3.5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.62)] bg-white/[0.015] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              title={showHistoryDrawer ? 'Hide Chat History' : 'Show Chat History'}
+              onClick={() => {
+                if (panelWidth >= 880) {
+                  setHistoryOpen((o) => !o);
+                } else {
+                  setNarrowHistoryOverlay((o) => !o);
+                }
+              }}
+              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                showHistoryDrawer
+                  ? 'text-[var(--accent)] bg-card/70'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
+              }`}
+            >
+              {showHistoryDrawer ? (
+                <PanelLeftClose size={14} strokeWidth={1.75} />
+              ) : (
+                <PanelLeft size={14} strokeWidth={1.75} />
+              )}
+            </button>
+
+            {!showHistoryInline && (
+              <button
+                type="button"
+                title="New Chat Session"
+                onClick={() => createChatSession()}
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors shrink-0"
+              >
+                <Plus size={14} strokeWidth={1.75} />
+              </button>
+            )}
+
+            <span
+              onDoubleClick={() => {
+                if (activeSession) startHistoryRename(activeSession.id, activeSession.title);
+              }}
+              title="Double-click to rename active chat"
+              className="text-xs font-medium text-[var(--foreground)] truncate max-w-[180px] cursor-text"
+            >
+              {activeSession?.title ?? 'New Chat'}
+            </span>
+
+            <button
+              ref={usageBtnRef}
+              type="button"
+              onClick={() => setUsageOpen((o) => !o)}
+              title="Inspect Context Window, 5-Hour Limit, Weekly Limit & Token Usage"
+              className="flex items-center gap-1.5 min-w-0 h-6 px-2.5 rounded-lg glass-pill text-[11px] font-mono overflow-hidden"
+            >
+              <Cpu
+                size={11}
+                strokeWidth={1.75}
+                className={
+                  isRateLimited
+                    ? 'text-[var(--error)] shrink-0'
+                    : highCtx
+                      ? 'text-[var(--warning)] shrink-0'
+                      : 'text-[var(--accent)] shrink-0'
+                }
+              />
               <span
                 className={
                   highCtx
                     ? 'text-[var(--warning)] tabular-nums'
-                    : 'text-[var(--foreground)] tabular-nums'
+                    : 'text-[var(--muted-foreground)] tabular-nums'
                 }
               >
                 {modelUsage.contextPct}%
               </span>
-            </span>
-            {isRateLimited ? (
-              <span className="text-[var(--error)] truncate">· Limited</span>
-            ) : totalSessionTok > 0 ? (
-              <span className="text-[var(--muted-foreground)] truncate tabular-nums">
-                · {formatTokensShort(totalSessionTok)}
-              </span>
-            ) : hasLiveSession ? (
-              <span className="text-[var(--success)] truncate">· linked</span>
-            ) : null}
-          </button>
+              {isRateLimited ? (
+                <span className="text-[var(--error)] truncate">· Limited</span>
+              ) : totalSessionTok > 0 ? (
+                <span className="text-[var(--muted-foreground)] truncate tabular-nums">
+                  · {formatTokensShort(totalSessionTok)}
+                </span>
+              ) : hasLiveSession ? (
+                <span className="text-[var(--success)] truncate">· linked</span>
+              ) : null}
+            </button>
+          </div>
 
-          {availableAgentsList.length > 0 && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
+              ref={chatActionsRef}
               type="button"
-              disabled={isRunning}
-              title="Spawn a parallel cross-CLI subagent on any connected model"
-              onClick={() => {
-                if (!subagentAgentKey && availableAgentsList[0]) {
-                  setSubagentAgentKey(availableAgentsList[0].key);
-                }
-                setSubagentModalOpen((o) => !o);
-              }}
-              className={`h-6 px-2 rounded-md border text-[11px] flex items-center gap-1 transition-colors disabled:opacity-35 shrink-0 ${
-                subagentModalOpen
-                  ? 'bg-accent/15 border-accent/45 text-[var(--accent)] font-medium'
-                  : 'bg-[var(--background)] border-[var(--card-border)] hover:border-accent/45 text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              title="Session Actions (Subagent, Compact, Export, Clear)"
+              onClick={() => setChatActionsOpen((o) => !o)}
+              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors ${
+                chatActionsOpen || subagentModalOpen
+                  ? 'glass-neu-tile-open text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07]'
               }`}
             >
-              <Bot size={11} strokeWidth={1.75} />
-              <span className="hidden sm:inline">Subagent</span>
+              <MoreHorizontal size={15} strokeWidth={1.85} />
             </button>
-          )}
+          </div>
         </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            disabled={isRunning || chat.length === 0}
-            title="Compact Chat Context & Reset Provider Session"
-            onClick={() => void compactChatSession()}
-            className="h-6 px-1.5 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] flex items-center gap-1 transition-colors disabled:opacity-35"
-          >
-            <Minimize2 size={11} strokeWidth={1.75} />
-            <span className="hidden sm:inline">Compact</span>
-          </button>
-          <button
-            type="button"
-            disabled={isRunning || chat.length === 0}
-            title="Clear Active Chat Tab"
-            onClick={() => void clearChatSession()}
-            className="h-6 w-6 rounded-md text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] flex items-center justify-center transition-colors disabled:opacity-35"
-          >
-            <Trash2 size={11} strokeWidth={1.75} />
-          </button>
-          <button
-            type="button"
-            disabled={chat.length === 0}
-            title="Export Chat Transcript (.md)"
-            onClick={() => void exportChatMarkdown()}
-            className="h-6 w-6 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] flex items-center justify-center transition-colors disabled:opacity-35"
-          >
-            <Download size={11} strokeWidth={1.75} />
-          </button>
-        </div>
-      </div>
 
       {subagentModalOpen && (
-        <div className="px-3 py-2.5 border-b border-accent/35 bg-card/85 space-y-2 text-xs shrink-0">
+        <div className="mx-3 mt-2 px-3.5 py-3 rounded-2xl glass-card space-y-2 text-xs shrink-0">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-[var(--foreground)] inline-flex items-center gap-1.5">
               <Bot size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
@@ -2309,7 +2604,7 @@ export function ChatPanel() {
       )}
 
       {shouldSuggestCompact && (
-        <div className="px-3 py-2 border-b border-warning/35 bg-warning/12 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="mx-3 mt-2 px-3.5 py-2 rounded-xl bg-warning/12 shadow-[0_6px_18px_-6px_rgba(0,1,10,0.7)] flex items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 text-[var(--warning)] min-w-0">
             <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0" />
             <span className="truncate">
@@ -2332,50 +2627,84 @@ export function ChatPanel() {
           ref={scrollRef}
           onWheel={handleTranscriptWheel}
           onScroll={handleTranscriptScroll}
-          className="flex-1 min-h-0 overflow-y-auto hairline-scroll select-text"
+          className="flex-1 min-h-0 overflow-y-auto hairline-scroll select-text flex flex-col"
         >
-          <div className="w-full max-w-[820px] mx-auto px-3.5 sm:px-6 py-4 space-y-5">
+          <div
+            className={`w-full max-w-[880px] mx-auto px-4 sm:px-8 py-6 space-y-6 ${
+              chat.length === 0 && !showStreamingHere
+                ? 'flex-1 flex flex-col justify-center'
+                : ''
+            }`}
+          >
             {chat.length === 0 && !showStreamingHere && (
-              <div className="pt-6 sm:pt-10 space-y-4">
-                <div className="rounded-xl bg-card/75 border border-[var(--card-border)] surface-card-shadow p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0 text-[var(--foreground)]">
-                      <AxonweftStudioGlyph size={20} />
-                      <span className="text-xs font-semibold truncate">
-                        {activeSession?.title ?? 'New Session'}
-                      </span>
-                    </div>
-                    <span className="h-6 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--muted-foreground)] shrink-0 max-w-[200px]">
-                      <ProviderIcon providerId={activeProviderId} size={11} />
-                      <span className="truncate">{activeModel || 'Connect CLI'}</span>
-                    </span>
+              <div className="py-4 space-y-8">
+                <div className="flex flex-col items-center text-center space-y-4">
+                  <div className="relative flex items-center justify-center">
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        background:
+                          'radial-gradient(circle, color-mix(in srgb, var(--accent) 42%, transparent) 0%, transparent 70%)',
+                      }}
+                      className="absolute -inset-6 rounded-full blur-xl pointer-events-none"
+                    />
+                    <AxonweftLogoMark size={52} glow />
                   </div>
-                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed m-0">
-                    Shared project memory stays synced across every connected CLI and canvas. Type{' '}
-                    <span className="font-mono text-[var(--foreground)]">/</span> for commands,{' '}
-                    <span className="font-mono text-[var(--foreground)]">@</span> to pin files,
-                    skills, workflows, or subagents, and{' '}
-                    <span className="font-mono text-[var(--foreground)]">Shift+Tab</span> to switch
-                    mode.
-                  </p>
+
+                  <h2 className="text-3xl sm:text-[36px] font-semibold tracking-[-0.04em] text-[var(--foreground)] leading-[1.15] m-0">
+                    What would you like to{' '}
+                    <span
+                      style={{
+                        backgroundImage:
+                          'linear-gradient(110deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 60%, white 40%) 52%, var(--primary) 100%)',
+                      }}
+                      className="bg-clip-text text-transparent"
+                    >
+                      build
+                    </span>
+                    ?
+                  </h2>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {STARTER_PROMPTS.map((item) => (
+                <div className={`grid ${heroGridColsClass} gap-3`}>
+                  {HERO_CAPABILITY_CARDS.map((card) => (
                     <button
-                      key={item.title}
+                      key={card.id}
                       type="button"
                       onClick={() => {
-                        setInput(item.prompt);
-                        composerRef.current?.focus();
+                        if (card.id === 'local') {
+                          openSettings('providers');
+                          return;
+                        }
+                        if (card.prompt) {
+                          setInput(card.prompt);
+                          composerRef.current?.focus();
+                        }
                       }}
-                      className="px-3.5 py-2.5 rounded-xl bg-card/65 border border-[var(--card-border)] hover:border-accent/45 hover:bg-[var(--card)] surface-card-shadow text-left space-y-0.5 transition-all btn-tactile"
+                      className="group relative rounded-2xl glass-card glass-card-interactive p-4 text-left flex flex-col justify-between gap-4 overflow-hidden"
                     >
-                      <div className="text-xs font-medium text-[var(--foreground)]">
-                        {item.title}
-                      </div>
-                      <div className="text-[11px] text-[var(--muted-foreground)] line-clamp-2 leading-snug">
-                        {item.prompt}
+                      <span
+                        style={{ background: card.gradient }}
+                        className={`w-9 h-9 rounded-xl glass-well flex items-center justify-center ${card.accentText}`}
+                      >
+                        {card.icon === 'code' ? (
+                          <Code2 size={16} strokeWidth={1.85} />
+                        ) : card.icon === 'swarm' ? (
+                          <Bot size={16} strokeWidth={1.85} />
+                        ) : card.icon === 'local' ? (
+                          <Cpu size={16} strokeWidth={1.85} />
+                        ) : (
+                          <Sparkles size={16} strokeWidth={1.85} />
+                        )}
+                      </span>
+
+                      <div className="space-y-1">
+                        <div className="text-xs font-semibold text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors">
+                          {card.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
+                          {card.subtitle}
+                        </div>
                       </div>
                     </button>
                   ))}
@@ -2442,7 +2771,11 @@ export function ChatPanel() {
                             {msg.attachments && msg.attachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {msg.attachments.map((att) => (
-                                  <AttachmentBadge key={att.id} att={att} />
+                                  <AttachmentBadge
+                                    key={att.id}
+                                    att={att}
+                                    onPreview={() => handlePreviewAttachment(att)}
+                                  />
                                 ))}
                               </div>
                             )}
@@ -2641,7 +2974,7 @@ export function ChatPanel() {
                                   openPanel('editor');
                                   void openMediaOrFile(filePath, false);
                                 }}
-                                className="px-1.5 py-0.5 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-accent/50 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 transition-colors max-w-[200px]"
+                                className="px-2 py-0.5 rounded-md glass-pill font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 max-w-[200px]"
                               >
                                 <FileCode2
                                   size={10}
@@ -2736,7 +3069,7 @@ export function ChatPanel() {
         )}
       </div>
 
-      <div className="relative shrink-0 bg-[var(--sidebar)] px-3 sm:px-6 pt-1.5 pb-3">
+      <div className="relative shrink-0 bg-transparent px-3 sm:px-6 pt-1.5 pb-3">
         <div className="w-full max-w-[820px] mx-auto space-y-2">
           {slashSuggestions.length > 0 && (
             <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow p-1.5 space-y-0.5 max-h-52 overflow-y-auto hairline-scroll">
@@ -2824,7 +3157,7 @@ export function ChatPanel() {
                   <span
                     key={`sk-${sid}`}
                     title="Pinned skill active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-warning/12 border border-warning/35 text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-lg bg-warning/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)]"
                   >
                     <Sparkles size={10} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                     <span className="truncate max-w-[170px] font-mono">{label}</span>
@@ -2842,16 +3175,30 @@ export function ChatPanel() {
               {taggedFilePaths.map((fp) => (
                 <span
                   key={`file-${fp}`}
-                  title="Pinned file active for every turn in this chat tab"
-                  className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)]"
+                  className="group/ftag inline-flex items-center gap-0.5 h-7 pl-2.5 pr-1 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
                 >
-                  <FileCode2 size={10} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                  <span className="truncate max-w-[160px] font-mono">{fp}</span>
+                  <button
+                    type="button"
+                    title={`Click to open & preview ${fp}`}
+                    onClick={() => {
+                      openPanel('editor');
+                      void openMediaOrFile(fp, true);
+                    }}
+                    className="inline-flex items-center gap-1.5 min-w-0 hover:text-[var(--accent)] transition-colors"
+                  >
+                    <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+                    <span className="truncate max-w-[170px] font-mono">{fp}</span>
+                    <Eye
+                      size={10}
+                      strokeWidth={1.75}
+                      className="text-[var(--muted-foreground)] opacity-0 group-hover/ftag:opacity-100 transition-opacity shrink-0"
+                    />
+                  </button>
                   <button
                     type="button"
                     title="Untag file from session"
                     onClick={() => toggleSessionFileTag(fp)}
-                    className="h-4 w-4 rounded hover:bg-[var(--sidebar)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center"
+                    className="h-4 w-4 rounded-md hover:bg-[var(--sidebar)] text-[var(--muted-foreground)] hover:text-[var(--error)] flex items-center justify-center shrink-0"
                   >
                     <X size={10} strokeWidth={1.75} />
                   </button>
@@ -2864,7 +3211,7 @@ export function ChatPanel() {
                   <span
                     key={`node-${nid}`}
                     title="Pinned Canvas node active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-success/12 border border-success/35 text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-lg bg-success/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)]"
                   >
                     <Network size={10} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
                     <span className="truncate max-w-[150px] font-mono">{nd.title}</span>
@@ -2940,6 +3287,7 @@ export function ChatPanel() {
                 <AttachmentBadge
                   key={att.id}
                   att={att}
+                  onPreview={() => handlePreviewAttachment(att)}
                   onRemove={() => removePendingAttachment(att.id)}
                 />
               ))}
@@ -3114,7 +3462,7 @@ export function ChatPanel() {
                         openPanel('editor');
                         void openMediaOrFile(c.path, false);
                       }}
-                      className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-accent/45 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 max-w-[200px]"
+                      className="px-2 py-0.5 rounded-md glass-pill font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 max-w-[200px]"
                     >
                       <span className="text-[var(--warning)]">{c.code}</span>
                       <span className="truncate">{c.path.split('/').pop() ?? c.path}</span>
@@ -3126,7 +3474,7 @@ export function ChatPanel() {
           )}
 
           {queuedPrompt && (
-            <div className="px-2.5 py-1.5 rounded-xl bg-accent/10 border border-accent/35 flex items-center justify-between gap-2 text-[11px]">
+            <div className="px-3 py-2 rounded-xl bg-accent/12 shadow-[0_6px_18px_-6px_rgba(0,1,10,0.72)] flex items-center justify-between gap-2 text-[11px]">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Clock size={11} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
                 <span className="font-medium text-[var(--accent)] shrink-0">Queued:</span>
@@ -3158,104 +3506,120 @@ export function ChatPanel() {
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl bg-[var(--card)] border border-[var(--card-border)] focus-within:border-accent/65 surface-elevated transition-colors overflow-hidden"
+            className="rounded-2xl glass-composer overflow-hidden"
           >
-            <div className="px-3 pt-2 pb-0.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  title="Bold (**text**) - Ctrl+B"
-                  onClick={() => applyMarkdownFormat('**', '**', 'bold')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <Bold size={11} strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  title="Italic (*text*) - Ctrl+I"
-                  onClick={() => applyMarkdownFormat('*', '*', 'italic')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <Italic size={11} strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  title="Inline Code (`code`) - Ctrl+E"
-                  onClick={() => applyMarkdownFormat('`', '`', 'code')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <Code2 size={11} strokeWidth={1.75} />
-                </button>
-                <button
-                  type="button"
-                  title="Heading (## Title)"
-                  onClick={() => applyMarkdownFormat('## ', '', 'Heading')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <Heading2 size={11} strokeWidth={1.75} />
-                </button>
-                <button
-                  type="button"
-                  title="Bullet List (- item)"
-                  onClick={() => applyMarkdownFormat('- ', '', 'item')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <List size={11} strokeWidth={1.75} />
-                </button>
-                <button
-                  type="button"
-                  title="Markdown Link ([label](url))"
-                  onClick={() => applyMarkdownFormat('[', '](https://)', 'label')}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
-                >
-                  <Link2 size={11} strokeWidth={1.75} />
-                </button>
+            {showMdBar && (
+              <div className="px-3.5 pt-2.5 pb-1 border-b border-[var(--border)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    title="Bold (**text**) - Ctrl+B"
+                    onClick={() => applyMarkdownFormat('**', '**', 'bold')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <Bold size={11} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Italic (*text*) - Ctrl+I"
+                    onClick={() => applyMarkdownFormat('*', '*', 'italic')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <Italic size={11} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Inline Code (`code`) - Ctrl+E"
+                    onClick={() => applyMarkdownFormat('`', '`', 'code')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <Code2 size={11} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Heading (## Title)"
+                    onClick={() => applyMarkdownFormat('## ', '', 'Heading')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <Heading2 size={11} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Bullet List (- item)"
+                    onClick={() => applyMarkdownFormat('- ', '', 'item')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <List size={11} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Markdown Link ([label](url))"
+                    onClick={() => applyMarkdownFormat('[', '](https://)', 'label')}
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                  >
+                    <Link2 size={11} strokeWidth={1.75} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-0.5 rounded-lg bg-[var(--background)] border border-[var(--border)] p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setComposerMode('write')}
+                    className={`px-2 py-0.5 rounded-md transition-all ${
+                      composerMode === 'write'
+                        ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    Write .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComposerMode('preview')}
+                    className={`px-2 py-0.5 rounded-md inline-flex items-center gap-1 transition-all ${
+                      composerMode === 'preview'
+                        ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    <Eye size={10} strokeWidth={1.75} />
+                    <span>Preview</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-0.5 rounded-md bg-[var(--background)] border border-[var(--border)] surface-well p-0.5 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setComposerMode('write')}
-                  className={`px-1.5 py-0.5 rounded transition-all ${
-                    composerMode === 'write'
-                      ? 'tab-elevated text-[var(--foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
-                  }`}
-                >
-                  Write .md
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setComposerMode('preview')}
-                  className={`px-1.5 py-0.5 rounded inline-flex items-center gap-1 transition-all ${
-                    composerMode === 'preview'
-                      ? 'tab-elevated text-[var(--foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-transparent'
-                  }`}
-                >
-                  <Eye size={10} strokeWidth={1.75} />
-                  <span>Preview</span>
-                </button>
-              </div>
-            </div>
+            )}
 
-            <div className="mx-2.5 my-1 px-2.5 py-2 rounded-xl bg-background/85 border border-[var(--border)] surface-well">
+            <div className="px-4 pt-3 pb-2">
               {(voiceActive || voiceStarting) && (
-                <div className="mb-1.5 px-2 py-1 rounded-lg bg-error/10 border border-error/30 flex items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="w-2 h-2 rounded-full bg-[var(--error)] animate-pulse shrink-0" />
+                <div className="mb-2 px-3 py-2 rounded-xl bg-error/12 shadow-[0_6px_18px_-6px_rgba(0,1,10,0.7)] flex items-center justify-between gap-2.5 text-[11px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true">
+                      {[0.45, 0.8, 1.0, 0.65].map((mult, idx) => {
+                        const pct = Math.max(
+                          22,
+                          Math.min(100, Math.round((voiceAudioLevel * 2.2 + 12) * mult))
+                        );
+                        return (
+                          <span
+                            key={idx}
+                            style={{ height: `${pct}%` }}
+                            className="w-[3px] rounded-full bg-[var(--error)] transition-all duration-100"
+                          />
+                        );
+                      })}
+                    </span>
                     <span className="font-medium text-[var(--error)] shrink-0">
                       {voiceStarting ? 'Starting mic...' : 'Listening'}
                     </span>
-                    <span className="text-[var(--muted-foreground)] truncate">
+                    <span className="text-[var(--foreground)] truncate">
                       {voiceInterim
                         ? `"${voiceInterim}"`
-                        : voiceEngineHint || 'Speak now (Ctrl+Shift+M to stop)'}
+                        : voiceEngineHint || 'Speak clearly (Ctrl+Shift+M to stop)'}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => void stopVoiceDictation()}
-                    className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                    className="px-2.5 py-0.5 rounded-md bg-error/20 text-[10px] font-mono text-[var(--error)] hover:bg-error/30 shrink-0 transition-colors"
                   >
                     Stop
                   </button>
@@ -3348,25 +3712,25 @@ export function ChatPanel() {
                       handleSubmit(ev);
                     }
                   }}
-                  placeholder="Write in Markdown (.md), / for commands, @ for context, Shift+Tab to cycle mode..."
+                  placeholder="Write a message... (/ for commands, @ to tag files, skills & models)"
                   className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none leading-relaxed resize-none overflow-y-auto hairline-scroll"
                 />
               )}
             </div>
 
-            <div className="px-2.5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-1.5">
-              <div className="flex flex-wrap items-center gap-1 min-w-0">
+            <div className="px-3.5 pb-3 pt-1 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <button
                   ref={plusBtnRef}
                   type="button"
-                  title="Upload files/images or tag skills, workspace files, and Canvas nodes"
+                  title="Attach files/images or tag skills, workspace files, workflows & models"
                   onClick={() => setPlusMenuOpen((o) => !o)}
-                  className={`h-7 rounded-lg border flex items-center justify-center gap-1 text-xs transition-colors shrink-0 btn-tactile ${
+                  className={`h-8 rounded-lg flex items-center justify-center gap-1 text-xs shrink-0 ${
                     totalTags > 0
-                      ? 'px-2 bg-warning/12 border-warning/40 text-[var(--foreground)]'
+                      ? 'px-2.5 glass-gem font-medium'
                       : plusMenuOpen
-                        ? 'w-7 bg-[var(--sidebar)] border-[var(--muted-foreground)] text-[var(--foreground)]'
-                        : 'w-7 bg-[var(--background)] border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'w-8 glass-neu-tile-open text-[var(--accent)]'
+                        : 'w-8 glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                   }`}
                 >
                   <Plus size={14} strokeWidth={2} />
@@ -3376,55 +3740,48 @@ export function ChatPanel() {
                 <button
                   ref={modelRef}
                   type="button"
-                  title="Select Connected Model"
+                  title="Select Cloud CLI or Local AI Model"
                   onClick={() => setModelOpen((o) => !o)}
-                  className="h-7 px-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1.5 text-xs text-[var(--foreground)] transition-colors max-w-[168px] btn-tactile"
+                  className="h-8 px-3 rounded-lg glass-pill flex items-center gap-1.5 text-xs text-[var(--foreground)] max-w-[192px]"
                 >
-                  <span className="text-[var(--muted-foreground)] shrink-0 flex items-center">
+                  <span className="shrink-0 flex items-center">
                     <ProviderIcon providerId={activeProviderId} size={12} />
                   </span>
-                  <span className="font-medium truncate">{activeModel || 'Connect CLI'}</span>
+                  <span className="font-medium truncate">{activeModel || 'Connect Model'}</span>
                   <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
                 </button>
 
                 <button
-                  ref={effortRef}
+                  ref={optionsRef}
                   type="button"
-                  title="Reasoning Effort"
-                  onClick={() => setEffortOpen((o) => !o)}
-                  className="h-7 px-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1 text-xs text-[var(--foreground)] transition-colors btn-tactile"
+                  title="Approval Mode, Reasoning Effort & Markdown Bar"
+                  onClick={() => setOptionsOpen((o) => !o)}
+                  className={`h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs transition-colors ${
+                    optionsOpen || showMdBar
+                      ? 'glass-neu-tile-open text-[var(--accent)]'
+                      : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
                 >
-                  <Gauge size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                  <span>{activeEffort}</span>
-                  <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                </button>
-
-                <button
-                  ref={modeRef}
-                  type="button"
-                  title="Approval Mode"
-                  onClick={() => setModeOpen((o) => !o)}
-                  className="h-7 px-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center gap-1 text-xs text-[var(--foreground)] transition-colors btn-tactile"
-                >
-                  <Shield size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
-                  <span>{modeLabel}</span>
-                  <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
+                  <SlidersHorizontal size={12} strokeWidth={1.75} className="shrink-0" />
+                  <span>
+                    {modeLabel} · {activeEffort}
+                  </span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   title={
                     voiceActive || voiceStarting
                       ? 'Stop voice input (Ctrl+Shift+M)'
-                      : 'Voice input (Ctrl+Shift+M)'
+                      : 'Voice dictation (Ctrl+Shift+M)'
                   }
                   onClick={() => void toggleVoiceDictation()}
-                  className={`h-7 w-7 rounded-lg border flex items-center justify-center transition-colors shrink-0 btn-tactile ${
+                  className={`h-8 rounded-lg flex items-center justify-center gap-1.5 text-xs shrink-0 ${
                     voiceActive || voiceStarting
-                      ? 'bg-error/15 border-error/50 text-[var(--error)]'
-                      : 'bg-[var(--background)] border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      ? 'px-3 bg-error/20 text-[var(--error)] font-medium shadow-[0_0_22px_-6px_var(--error)]'
+                      : 'w-8 glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                   }`}
                 >
                   {voiceStarting ? (
@@ -3434,6 +3791,9 @@ export function ChatPanel() {
                   ) : (
                     <Mic size={13} strokeWidth={1.75} />
                   )}
+                  {(voiceActive || voiceStarting) && (
+                    <span>{voiceStarting ? 'Starting' : 'Listening'}</span>
+                  )}
                 </button>
                 {isRunning ? (
                   <>
@@ -3441,7 +3801,7 @@ export function ChatPanel() {
                       <button
                         type="submit"
                         title="Queue follow-up prompt (Enter)"
-                        className="h-7 px-2 rounded-lg bg-accent/15 border border-accent/45 text-[11px] font-medium text-[var(--accent)] hover:bg-accent/25 flex items-center gap-1 shrink-0 btn-tactile"
+                        className="h-8 px-3 rounded-lg glass-pill text-xs font-medium text-[var(--accent)] flex items-center gap-1 shrink-0"
                       >
                         <span>Queue</span>
                       </button>
@@ -3450,7 +3810,7 @@ export function ChatPanel() {
                       type="button"
                       title="Stop Active Turn"
                       onClick={() => void stopRun()}
-                      className="h-7 w-7 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 btn-tactile"
+                      className="h-8 w-8 rounded-lg bg-[var(--error)] text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_-4px_var(--error)]"
                     >
                       <Square size={11} strokeWidth={2} />
                     </button>
@@ -3460,9 +3820,9 @@ export function ChatPanel() {
                     type="submit"
                     disabled={!input.trim() && !voiceInterim.trim() && pendingAttachments.length === 0}
                     title="Send (Enter)"
-                    className="h-7 w-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-95 flex items-center justify-center transition-all shrink-0 disabled:opacity-35 btn-tactile btn-primary-depth"
+                    className="h-8 w-8 rounded-lg glass-gem flex items-center justify-center shrink-0 disabled:opacity-35"
                   >
-                    <ArrowUp size={14} strokeWidth={2} />
+                    <ArrowUp size={15} strokeWidth={2.2} />
                   </button>
                 )}
               </div>
@@ -3483,41 +3843,96 @@ export function ChatPanel() {
       />
 
       <PopoverMenu
-        open={effortOpen}
-        anchorRef={effortRef}
-        onClose={() => setEffortOpen(false)}
+        open={optionsOpen}
+        anchorRef={optionsRef}
+        onClose={() => setOptionsOpen(false)}
         preferAbove
-        minWidth={176}
+        minWidth={210}
         sections={[
+          {
+            title: 'Tool Approval Mode',
+            items: MODE_ITEMS.map((item) => ({
+              id: `mode-${item.id}`,
+              label: item.label,
+              hint: item.hint,
+              active: activeMode === item.id,
+              onSelect: () => void setApprovalMode(item.id),
+            })),
+          },
           {
             title: 'Reasoning Effort',
             items: EFFORT_ITEMS.map((item) => ({
-              id: item.id,
+              id: `effort-${item.id}`,
               label: item.id,
               hint: item.hint,
               active: activeEffort === item.id,
               onSelect: () => void setEffort(item.id),
             })),
           },
+          {
+            title: 'Composer',
+            items: [
+              {
+                id: 'toggle-md-bar',
+                label: showMdBar ? 'Hide Markdown Bar' : 'Show Markdown Bar',
+                active: showMdBar,
+                onSelect: () => {
+                  setShowMdBar((v) => {
+                    const next = !v;
+                    if (!next) setComposerMode('write');
+                    return next;
+                  });
+                },
+              },
+            ],
+          },
         ]}
       />
 
       <PopoverMenu
-        open={modeOpen}
-        anchorRef={modeRef}
-        onClose={() => setModeOpen(false)}
-        preferAbove
-        minWidth={196}
+        open={chatActionsOpen}
+        anchorRef={chatActionsRef}
+        onClose={() => setChatActionsOpen(false)}
+        minWidth={204}
         sections={[
           {
-            title: 'Tool Approval Mode',
-            items: MODE_ITEMS.map((item) => ({
-              id: item.id,
-              label: item.label,
-              hint: item.hint,
-              active: activeMode === item.id,
-              onSelect: () => void setApprovalMode(item.id),
-            })),
+            title: 'Session Actions',
+            items: [
+              ...(availableAgentsList.length > 0
+                ? [
+                    {
+                      id: 'launch-subagent',
+                      label: 'Launch Subagent',
+                      hint: 'Parallel',
+                      disabled: isRunning,
+                      onSelect: () => {
+                        if (!subagentAgentKey && availableAgentsList[0]) {
+                          setSubagentAgentKey(availableAgentsList[0].key);
+                        }
+                        setSubagentModalOpen((o) => !o);
+                      },
+                    },
+                  ]
+                : []),
+              {
+                id: 'compact-session',
+                label: 'Compact Context',
+                disabled: isRunning || chat.length === 0,
+                onSelect: () => void compactChatSession(),
+              },
+              {
+                id: 'export-markdown',
+                label: 'Export Markdown',
+                disabled: chat.length === 0,
+                onSelect: () => void exportChatMarkdown(),
+              },
+              {
+                id: 'clear-chat',
+                label: 'Clear Chat',
+                disabled: isRunning || chat.length === 0,
+                onSelect: () => void clearChatSession(),
+              },
+            ],
           },
         ]}
       />
@@ -3527,7 +3942,7 @@ export function ChatPanel() {
           <div
             ref={usagePopRef}
             style={{ top: usagePos.top, left: usagePos.left, width: 316 }}
-            className="fixed z-[85] rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow p-3 space-y-2.5 text-xs"
+            className="fixed z-[85] rounded-2xl glass-popover p-3.5 space-y-2.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -3753,7 +4168,7 @@ export function ChatPanel() {
           <div
             ref={plusPopRef}
             style={{ bottom: plusPos.bottom, left: plusPos.left, width: 328 }}
-            className="fixed z-[85] rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden text-xs"
+            className="fixed z-[85] rounded-2xl glass-popover overflow-hidden text-xs"
           >
             <div className="px-2.5 py-2 border-b border-[var(--card-border)] bg-[var(--sidebar)] space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -4120,6 +4535,46 @@ export function ChatPanel() {
           </div>,
           document.body
         )}
+
+      {previewAttachment &&
+        createPortal(
+          <div
+            onClick={(ev) => {
+              if (ev.target === ev.currentTarget) setPreviewAttachment(null);
+            }}
+            className="fixed inset-0 z-[95] bg-[var(--backdrop)] backdrop-blur-[4px] flex items-center justify-center p-6"
+          >
+            <div className="max-w-3xl max-h-[85vh] w-full rounded-2xl glass-modal flex flex-col overflow-hidden">
+              <div className="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+                <span className="text-xs font-mono text-[var(--foreground)] truncate">
+                  {previewAttachment.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachment(null)}
+                  className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
+                >
+                  <X size={14} strokeWidth={1.75} />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-auto hairline-scroll p-4 flex items-center justify-center bg-[var(--background)]">
+                {previewAttachment.isImage && previewAttachment.base64Data ? (
+                  <img
+                    src={`data:${previewAttachment.mimeType};base64,${previewAttachment.base64Data}`}
+                    alt={previewAttachment.name}
+                    className="max-w-full max-h-[72vh] rounded-xl object-contain"
+                  />
+                ) : (
+                  <pre className="w-full text-xs font-mono text-[var(--foreground)] whitespace-pre-wrap break-words">
+                    {previewAttachment.textExcerpt || 'No preview available for this attachment.'}
+                  </pre>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+      </div>
     </div>
   );
 }

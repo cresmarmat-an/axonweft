@@ -457,7 +457,7 @@ export function CommandPaletteModal() {
 
       for (const pid of CORE_PANEL_ORDER) {
         base.push({
-          id: `toggle-${pid}`,
+          id: `toggle-panel-${pid}`,
           kind: 'command',
           label: `Toggle Panel: ${PANEL_LABELS[pid]}`,
           hint: 'Panel',
@@ -533,10 +533,10 @@ export function CommandPaletteModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) setPaletteOpen(false);
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[2px] flex items-start justify-center pt-[12vh] p-4"
+      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-start justify-center pt-[12vh] p-4"
     >
-      <div className="w-full max-w-xl rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow overflow-hidden">
-        <div className="px-3.5 py-2.5 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center gap-2.5">
+      <div className="w-full max-w-xl rounded-2xl glass-modal overflow-hidden">
+        <div className="px-4 py-3 bg-white/[0.025] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.55)] flex items-center gap-2.5">
           {isCommandQuery ? (
             <Terminal size={14} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
           ) : (
@@ -583,14 +583,14 @@ export function CommandPaletteModal() {
                 setIndex(0);
                 inputRef.current?.focus();
               }}
-              className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+              className="px-2 py-0.5 rounded-lg glass-pill font-mono text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
             >
               {isCommandQuery ? 'Files' : '> Cmds'}
             </button>
           )}
         </div>
 
-        <div className="p-1.5 max-h-[360px] overflow-y-auto hairline-scroll space-y-0.5">
+        <div className="p-2 max-h-[360px] overflow-y-auto hairline-scroll space-y-1">
           {items.length === 0 ? (
             <div className="px-3 py-6 text-xs text-[var(--muted-foreground)] text-center">
               {isCommandQuery ? 'No matching commands' : 'No matching workspace files'}
@@ -606,10 +606,10 @@ export function CommandPaletteModal() {
                   }
                   item.run(ev.shiftKey);
                 }}
-                className={`w-full px-3 py-2 rounded-lg text-xs text-left flex items-center justify-between gap-2.5 transition-colors ${
+                className={`w-full px-3 py-2 rounded-xl text-xs text-left flex items-center justify-between gap-2.5 transition-all ${
                   i === index
-                    ? 'bg-[var(--sidebar)] text-[var(--foreground)] font-medium border border-accent/35'
-                    : 'text-foreground/85 hover:bg-[var(--sidebar)] border border-transparent'
+                    ? 'glass-neu-tile-active text-[var(--foreground)] font-medium'
+                    : 'text-foreground/85 hover:bg-white/[0.06]'
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
@@ -629,7 +629,7 @@ export function CommandPaletteModal() {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {item.badge && (
-                    <span className="px-1.5 py-0.5 rounded bg-warning/12 border border-warning/35 font-mono text-[10px] text-[var(--warning)]">
+                    <span className="px-1.5 py-0.5 rounded-md bg-warning/15 font-mono text-[10px] text-[var(--warning)]">
                       {item.badge}
                     </span>
                   )}
@@ -643,7 +643,7 @@ export function CommandPaletteModal() {
         </div>
 
         {!isCommandQuery && rootPath && (
-          <div className="px-3 py-1.5 border-t border-[var(--border)] bg-sidebar/60 flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]">
+          <div className="px-4 py-2 bg-white/[0.02] flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]">
             <span>Enter: open in Editor · Shift+Enter: tag in Chat</span>
             <span>&gt; for commands</span>
           </div>

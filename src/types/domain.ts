@@ -128,6 +128,7 @@ export interface ProjectConfig {
 export type ThemeId =
   | 'axon'
   | 'obsidian'
+  | 'champagne'
   | 'graphite'
   | 'midnight'
   | 'espresso'
@@ -137,6 +138,7 @@ export type ThemeId =
 export type AccentId =
   | 'default'
   | 'cyan'
+  | 'champagne'
   | 'indigo'
   | 'sky'
   | 'emerald'
@@ -144,7 +146,7 @@ export type AccentId =
   | 'rose'
   | 'violet';
 
-export type UiFontId = 'inter' | 'segoe' | 'system' | 'ibm-plex' | 'mono-ui';
+export type UiFontId = 'space-grotesk' | 'inter' | 'segoe' | 'system' | 'ibm-plex' | 'mono-ui';
 export type MonoFontId = 'jetbrains' | 'cascadia' | 'consolas' | 'fira' | 'system-mono';
 export type RadiusPreset = 'sharp' | 'default' | 'rounded';
 export type DensityPreset = 'compact' | 'default' | 'comfortable';
@@ -158,10 +160,13 @@ export interface AppearanceConfig {
   editorFontSize: number;
   zoomPct: number;
   borderRadius: RadiusPreset;
+  cornerRadiusPx?: number;
   uiDensity: DensityPreset;
   terminalCursorBlink: boolean;
   themeVersion?: number;
 }
+
+export type LocalAiBackendId = 'auto' | 'lmstudio' | 'ollama' | 'llamacpp' | 'custom';
 
 export interface GlobalConfig {
   schemaVersion: string;
@@ -172,10 +177,34 @@ export interface GlobalConfig {
   directApiVendor: DirectApiVendor;
   directApiModel: string;
   directApiBaseUrl?: string | null;
+  localAiBackend?: LocalAiBackendId | string;
+  localAiBaseUrl?: string | null;
+  localAiModel?: string;
   updateChannel: string;
   autoUpdate?: boolean;
   layoutJson?: unknown;
   appearance?: AppearanceConfig;
+}
+
+export interface LocalAiEndpointStatus {
+  id: string;
+  name: string;
+  baseUrl: string;
+  reachable: boolean;
+  cliInstalled: boolean;
+  cliPath?: string | null;
+  runningModels: string[];
+  downloadedModels: string[];
+  canStart: boolean;
+  detail: string;
+}
+
+export interface LocalAiActionResult {
+  ok: boolean;
+  backend: string;
+  baseUrl: string;
+  models: string[];
+  message: string;
 }
 
 export interface ProviderDetection {
@@ -322,9 +351,10 @@ export interface FlowContinuationState {
 }
 
 export interface VoiceDictationEvent {
-  status: 'listening' | 'interim' | 'final' | 'stopped' | 'error' | string;
+  status: 'listening' | 'level' | 'interim' | 'final' | 'stopped' | 'error' | string;
   text?: string | null;
   detail?: string | null;
+  level?: number | null;
 }
 
 export interface DiffPayload {

@@ -25,7 +25,7 @@ export function ToastViewport() {
         return (
           <div
             key={toast.id}
-            className="toast-enter pointer-events-auto min-w-[220px] max-w-[340px] pl-3 pr-2 py-2 rounded-xl bg-[var(--card)] border border-[var(--card-border)] surface-popover-shadow flex items-center gap-2.5 text-xs text-[var(--foreground)]"
+            className="toast-enter pointer-events-auto min-w-[220px] max-w-[340px] pl-3.5 pr-2 py-2.5 rounded-xl glass-popover flex items-center gap-2.5 text-xs text-[var(--foreground)]"
           >
             {icon}
             <span className="flex-1 leading-snug break-words">{toast.message}</span>
@@ -33,7 +33,7 @@ export function ToastViewport() {
               type="button"
               title="Dismiss"
               onClick={() => dismissToast(toast.id)}
-              className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] shrink-0 transition-colors"
+              className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
             >
               <X size={12} strokeWidth={1.75} />
             </button>

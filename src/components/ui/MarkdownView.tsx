@@ -319,24 +319,24 @@ function renderBlocks(
         return (
           <blockquote
             key={key}
-            className="border-l-2 border-muted-foreground/45 pl-3 py-0.5 text-[var(--muted-foreground)] space-y-1.5 m-0"
+            className="pl-3.5 py-1.5 rounded-xl glass-well text-[var(--muted-foreground)] space-y-1.5 m-0"
           >
             {renderBlocks(block.blocks, key, compact, isStreaming, taskCtx)}
           </blockquote>
         );
 
       case 'hr':
-        return <hr key={key} className="border-0 border-t border-[var(--card-border)] my-2" />;
+        return <hr key={key} className="border-0 h-px bg-white/[0.06] my-2" />;
 
       case 'table':
         return (
           <div
             key={key}
-            className="rounded-lg border border-[var(--card-border)] overflow-x-auto hairline-scroll bg-background/75"
+            className="rounded-xl overflow-x-auto hairline-scroll glass-well"
           >
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[var(--card-border)] bg-sidebar/80">
+                <tr className="bg-white/[0.05]">
                   {block.headers.map((cell, colIdx) => (
                     <th
                       key={`${key}-h-${colIdx}`}
@@ -348,9 +348,12 @@ function renderBlocks(
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-card-border/70">
+              <tbody>
                 {block.rows.map((row, rowIdx) => (
-                  <tr key={`${key}-r-${rowIdx}`} className="hover:bg-card/40">
+                  <tr
+                    key={`${key}-r-${rowIdx}`}
+                    className={rowIdx % 2 === 1 ? 'bg-white/[0.025] hover:bg-white/[0.05]' : 'hover:bg-white/[0.05]'}
+                  >
                     {row.map((cell, colIdx) => (
                       <td
                         key={`${key}-r-${rowIdx}-c-${colIdx}`}

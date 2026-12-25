@@ -60,7 +60,7 @@ export function InspectorPanel() {
 
   if (selectedNodeIds.length > 1) {
     return (
-      <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3.5 space-y-3 bg-[var(--sidebar)]">
+      <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-4 space-y-3 bg-transparent">
         <div className="text-xs font-medium text-[var(--foreground)]">
           {selectedNodeIds.length} Nodes Selected
         </div>
@@ -70,7 +70,7 @@ export function InspectorPanel() {
         <button
           type="button"
           onClick={deleteSelectedNodes}
-          className="w-full h-8 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/10 flex items-center justify-center gap-1.5"
+          className="w-full h-8 rounded-xl bg-error/15 hover:bg-error/25 shadow-[0_6px_16px_-6px_rgba(0,1,10,0.65)] text-xs text-[var(--error)] font-medium flex items-center justify-center gap-1.5 transition-colors"
         >
           <Trash2 size={13} strokeWidth={1.75} />
           <span>Delete {selectedNodeIds.length} Nodes</span>
@@ -83,7 +83,7 @@ export function InspectorPanel() {
 
   if (!node) {
     return (
-      <div className="flex-1 min-h-0 flex items-center justify-center p-4 text-xs text-[var(--muted-foreground)] bg-[var(--sidebar)] text-center">
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 text-xs text-[var(--muted-foreground)] bg-transparent text-center">
         Select a node on the Canvas to customize its plugs, behavior, files, notes, and routing.
       </div>
     );
@@ -139,7 +139,7 @@ export function InspectorPanel() {
   ];
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3.5 space-y-3.5 bg-[var(--sidebar)]">
+    <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3.5 space-y-4 bg-transparent">
       <div className="grid grid-cols-[1fr_84px] gap-2">
         <div className="space-y-1">
           <label className="text-xs text-[var(--muted-foreground)]">Title</label>
@@ -147,7 +147,7 @@ export function InspectorPanel() {
             type="text"
             value={node.title}
             onChange={(ev) => updateField({ title: ev.target.value })}
-            className="w-full h-8 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+            className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
           />
         </div>
         <div className="space-y-1">
@@ -157,13 +157,13 @@ export function InspectorPanel() {
             value={node.tag}
             onChange={(ev) => updateField({ tag: ev.target.value.toUpperCase().slice(0, 12) })}
             placeholder="NODE"
-            className="w-full h-8 px-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+            className="w-full h-8 px-2 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
           />
         </div>
       </div>
 
-      <div className="space-y-2">
-        <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2.5 space-y-2">
+      <div className="space-y-2.5">
+        <div className="rounded-xl glass-card p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--foreground)]">Input Plugs</span>
             <div className="inline-flex items-center gap-1">
@@ -174,7 +174,7 @@ export function InspectorPanel() {
                 onClick={() =>
                   setNodePorts(node.id, 'inputs', buildPortList('in', inputs.length - 1, inputs))
                 }
-                className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
               >
                 <Minus size={11} strokeWidth={2} />
               </button>
@@ -186,7 +186,7 @@ export function InspectorPanel() {
                 title="Add input plug"
                 disabled={inputs.length >= MAX_NODE_PORTS}
                 onClick={() => setNodePorts(node.id, 'inputs', appendPort('in', inputs))}
-                className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
               >
                 <Plus size={11} strokeWidth={2} />
               </button>
@@ -219,7 +219,7 @@ export function InspectorPanel() {
                         );
                       }}
                       placeholder={`In ${idx + 1}`}
-                      className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                      className="flex-1 min-w-0 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -231,7 +231,7 @@ export function InspectorPanel() {
                           inputs.filter((p) => p.id !== port.id)
                         )
                       }
-                      className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] shrink-0"
+                      className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] shrink-0 transition-colors"
                     >
                       <X size={11} strokeWidth={1.75} />
                     </button>
@@ -242,7 +242,7 @@ export function InspectorPanel() {
           )}
         </div>
 
-        <div className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2.5 space-y-2">
+        <div className="rounded-xl glass-card p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--foreground)]">Output Plugs</span>
             <div className="inline-flex items-center gap-1">
@@ -257,7 +257,7 @@ export function InspectorPanel() {
                     buildPortList('out', outputs.length - 1, outputs)
                   )
                 }
-                className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
               >
                 <Minus size={11} strokeWidth={2} />
               </button>
@@ -269,7 +269,7 @@ export function InspectorPanel() {
                 title="Add output plug"
                 disabled={outputs.length >= MAX_NODE_PORTS}
                 onClick={() => setNodePorts(node.id, 'outputs', appendPort('out', outputs))}
-                className="h-6 w-6 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
+                className="h-6 w-6 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)] disabled:opacity-35"
               >
                 <Plus size={11} strokeWidth={2} />
               </button>
@@ -302,7 +302,7 @@ export function InspectorPanel() {
                         );
                       }}
                       placeholder={`Out ${idx + 1}`}
-                      className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+                      className="flex-1 min-w-0 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -314,7 +314,7 @@ export function InspectorPanel() {
                           outputs.filter((p) => p.id !== port.id)
                         )
                       }
-                      className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] shrink-0"
+                      className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08] shrink-0 transition-colors"
                     >
                       <X size={11} strokeWidth={1.75} />
                     </button>
@@ -326,7 +326,7 @@ export function InspectorPanel() {
         </div>
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <label className="text-xs text-[var(--muted-foreground)]">Title Background</label>
         <div className="flex flex-wrap items-center gap-1.5">
           {ACCENT_SWATCHES.map((swatch) => {
@@ -337,10 +337,10 @@ export function InspectorPanel() {
                 type="button"
                 title={swatch.label}
                 onClick={() => updateField({ accentColor: swatch.value })}
-                className={`h-6 px-2 rounded-md border text-xs flex items-center gap-1.5 transition-colors ${
+                className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
                   active
-                    ? 'border-[var(--foreground)] bg-[var(--card)] text-[var(--foreground)]'
-                    : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:border-[var(--muted-foreground)]'
+                    ? 'glass-neu-tile-active text-[var(--foreground)]'
+                    : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >
                 {swatch.value ? (
@@ -363,7 +363,7 @@ export function InspectorPanel() {
           ref={modelRef}
           type="button"
           onClick={() => setModelOpen((o) => !o)}
-          className="w-full h-8 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center justify-between gap-2 transition-colors"
+          className="w-full h-8 px-3 rounded-xl glass-pill text-xs text-[var(--foreground)] flex items-center justify-between gap-2"
         >
           <span className="flex items-center gap-2 min-w-0">
             <ProviderIcon providerId={activeProviderId} size={13} />
@@ -377,7 +377,7 @@ export function InspectorPanel() {
         </button>
       </div>
 
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <div className="flex items-center justify-between">
           <label className="text-xs text-[var(--muted-foreground)]">
             Attached Files ({attachedFiles.length})
@@ -385,7 +385,7 @@ export function InspectorPanel() {
           <button
             type="button"
             onClick={() => void attachExternalFilesToNode(node.id)}
-            className="h-6 px-2 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1"
+            className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1"
           >
             <FolderPlus size={11} strokeWidth={1.75} />
             <span>Browse</span>
@@ -399,7 +399,7 @@ export function InspectorPanel() {
               return (
                 <div
                   key={fp}
-                  className="px-2 py-1 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-between gap-1.5 transition-colors"
+                  className="px-2.5 py-1.5 rounded-xl glass-neu-slot flex items-center justify-between gap-1.5"
                 >
                   <button
                     type="button"
@@ -419,7 +419,7 @@ export function InspectorPanel() {
                       <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
                     )}
                     <span className="truncate">{fileBasename(fp)}</span>
-                    <span className="px-1 py-0.2 rounded bg-[var(--card)] border border-[var(--border)] text-[9px] text-[var(--muted-foreground)] shrink-0">
+                    <span className="px-1.5 py-0.2 rounded bg-white/[0.06] text-[9px] text-[var(--muted-foreground)] shrink-0">
                       {mediaKindBadge(kind)}
                     </span>
                   </button>
@@ -459,13 +459,13 @@ export function InspectorPanel() {
               }
             }}
             placeholder="Add file path (e.g. src/app.tsx)..."
-            className="flex-1 h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+            className="flex-1 h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
           />
           <button
             type="button"
             title="Add file path"
             onClick={addManualFile}
-            className="h-7 w-7 rounded-md bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] flex items-center justify-center text-[var(--foreground)]"
+            className="h-7 w-7 rounded-lg glass-pill flex items-center justify-center text-[var(--foreground)]"
           >
             <Plus size={12} strokeWidth={1.75} />
           </button>
@@ -481,7 +481,7 @@ export function InspectorPanel() {
           value={node.contract}
           onChange={(ev) => updateField({ contract: ev.target.value })}
           placeholder="Specify inputs, outputs, invariants, or implementation steps..."
-          className="w-full p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] leading-relaxed focus:border-[var(--muted-foreground)] focus:outline-none resize-y"
+          className="w-full p-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] leading-relaxed focus:outline-none resize-y"
         />
       </div>
 
@@ -492,7 +492,7 @@ export function InspectorPanel() {
           value={node.notes ?? ''}
           onChange={(ev) => updateField({ notes: ev.target.value })}
           placeholder="Extra context, edge cases, or prompt instructions for this node..."
-          className="w-full p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] leading-relaxed focus:border-[var(--muted-foreground)] focus:outline-none resize-y"
+          className="w-full p-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] leading-relaxed focus:outline-none resize-y"
         />
       </div>
 
@@ -505,18 +505,18 @@ export function InspectorPanel() {
           value={node.verifyCommand ?? ''}
           onChange={(ev) => updateField({ verifyCommand: ev.target.value || null })}
           placeholder="e.g. npm test or cargo test"
-          className="w-full h-8 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--muted-foreground)] focus:outline-none"
+          className="w-full h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
         />
         <p className="text-[11px] text-[var(--muted-foreground)] leading-snug">
           Optional check run automatically when Verify-Until-Pass Loop is enabled.
         </p>
       </div>
 
-      <div className="pt-2 border-t border-[var(--card-border)]">
+      <div className="pt-2">
         <button
           type="button"
           onClick={() => deleteNode(node.id)}
-          className="w-full h-8 rounded-lg border border-error/40 text-xs text-[var(--error)] hover:bg-error/10 flex items-center justify-center gap-1.5 transition-colors"
+          className="w-full h-8 rounded-xl bg-error/15 hover:bg-error/25 shadow-[0_6px_16px_-6px_rgba(0,1,10,0.65)] text-xs text-[var(--error)] font-medium flex items-center justify-center gap-1.5 transition-colors"
         >
           <Trash2 size={13} strokeWidth={1.75} />
           <span>Delete Node</span>

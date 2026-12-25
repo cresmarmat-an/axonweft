@@ -67,31 +67,31 @@ export function RunsPanel() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-row divide-x divide-[var(--card-border)] bg-[var(--sidebar)] overflow-hidden">
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="px-2.5 py-1.5 border-b border-[var(--card-border)] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1">
+    <div className="flex-1 min-h-0 flex flex-row gap-2 p-2 bg-transparent overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col rounded-xl glass-panel overflow-hidden">
+        <div className="px-3 py-2 bg-white/[0.02] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1 rounded-lg glass-well p-0.5">
             <button
               type="button"
               onClick={() => setTab('tasks')}
-              className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-colors ${
+              className={`h-6 px-2.5 rounded-md text-xs flex items-center gap-1.5 transition-all ${
                 tab === 'tasks'
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
               <Activity size={11} strokeWidth={1.75} />
               <span>Background Tasks ({tasks.length})</span>
               {runningCount > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] shadow-[0_0_8px_var(--success)]" />
               )}
             </button>
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-colors ${
+              className={`h-6 px-2.5 rounded-md text-xs flex items-center gap-1.5 transition-all ${
                 tab === 'history'
-                  ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
@@ -101,13 +101,13 @@ export function RunsPanel() {
           </div>
 
           {tab === 'tasks' && (
-            <div className="hidden lg:flex items-center gap-1">
+            <div className="hidden lg:flex items-center gap-1.5">
               {TASK_PRESETS.map((p) => (
                 <button
                   key={p.label}
                   type="button"
                   onClick={() => void startBackgroundTask(p.label, p.command)}
-                  className="h-5 px-2 rounded bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[11px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  className="h-6 px-2.5 rounded-lg glass-pill text-[11px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
                   + {p.label}
                 </button>
@@ -120,26 +120,26 @@ export function RunsPanel() {
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <form
               onSubmit={(ev) => void handleLaunchTask(ev)}
-              className="p-2 border-b border-[var(--card-border)] bg-background/50 flex items-center gap-1.5 shrink-0"
+              className="p-2.5 flex items-center gap-2 shrink-0"
             >
               <input
                 type="text"
                 value={labelDraft}
                 onChange={(ev) => setLabelDraft(ev.target.value)}
                 placeholder="Label (optional)"
-                className="w-28 h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                className="w-28 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
               />
               <input
                 type="text"
                 value={cmdDraft}
                 onChange={(ev) => setCmdDraft(ev.target.value)}
                 placeholder="Background command (e.g. npm run dev, cargo watch)..."
-                className="flex-1 h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                className="flex-1 h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!cmdDraft.trim()}
-                className="h-7 px-2.5 rounded-md bg-[var(--foreground)] text-[var(--background)] text-xs font-medium flex items-center gap-1 disabled:opacity-35 shrink-0"
+                className="h-7 px-3 rounded-lg glass-gem text-xs font-medium flex items-center gap-1 disabled:opacity-35 shrink-0"
               >
                 <Plus size={11} strokeWidth={2} />
                 <span>Start</span>
@@ -151,8 +151,8 @@ export function RunsPanel() {
                 No background tasks running. Start a dev server, watcher, or build command above, or ask the agent to launch one.
               </div>
             ) : (
-              <div className="flex-1 min-h-0 grid grid-cols-[220px_1fr] divide-x divide-[var(--card-border)] overflow-hidden">
-                <div className="overflow-y-auto hairline-scroll p-2 space-y-1.5">
+              <div className="flex-1 min-h-0 grid grid-cols-[224px_1fr] gap-2 p-2.5 pt-0 overflow-hidden">
+                <div className="overflow-y-auto hairline-scroll space-y-1.5 pr-1">
                   {tasks.map((task) => {
                     const selected = activeTask?.id === task.id;
                     const isRun = task.status === 'running';
@@ -160,10 +160,8 @@ export function RunsPanel() {
                       <div
                         key={task.id}
                         onClick={() => setSelectedTaskId(task.id)}
-                        className={`p-2 rounded-lg border cursor-pointer space-y-1 transition-colors ${
-                          selected
-                            ? 'bg-[var(--card)] border-muted-foreground/60'
-                            : 'bg-[var(--background)] border-[var(--card-border)] hover:border-muted-foreground/40'
+                        className={`p-2.5 rounded-xl cursor-pointer space-y-1 transition-all ${
+                          selected ? 'glass-neu-tile-active' : 'glass-neu-slot'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
@@ -192,7 +190,7 @@ export function RunsPanel() {
                                   ev.stopPropagation();
                                   void stopBackgroundTask(task.id);
                                 }}
-                                className="h-5 w-5 rounded flex items-center justify-center text-[var(--error)] hover:bg-[var(--sidebar)]"
+                                className="h-5 w-5 rounded flex items-center justify-center text-[var(--error)] hover:bg-white/[0.08]"
                               >
                                 <Square size={10} strokeWidth={2} />
                               </button>
@@ -204,7 +202,7 @@ export function RunsPanel() {
                                   ev.stopPropagation();
                                   void startBackgroundTask(task.label, task.command);
                                 }}
-                                className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)]"
+                                className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]"
                               >
                                 <Play size={10} strokeWidth={2} />
                               </button>
@@ -216,7 +214,7 @@ export function RunsPanel() {
                                 ev.stopPropagation();
                                 void removeBackgroundTask(task.id);
                               }}
-                              className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--sidebar)]"
+                              className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-white/[0.08]"
                             >
                               <Trash2 size={10} strokeWidth={1.75} />
                             </button>
@@ -233,9 +231,9 @@ export function RunsPanel() {
                   })}
                 </div>
 
-                <div className="flex flex-col min-w-0 min-h-0 bg-[var(--background)]">
+                <div className="flex flex-col min-w-0 min-h-0 rounded-xl glass-well overflow-hidden">
                   {activeTask && (
-                    <div className="px-2.5 py-1.5 border-b border-[var(--card-border)] flex items-start justify-between gap-2 text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
+                    <div className="px-3 py-2 bg-white/[0.025] flex items-start justify-between gap-2 text-[11px] font-mono text-[var(--muted-foreground)] shrink-0">
                       <span className="whitespace-pre-wrap break-all select-text text-foreground/90 leading-snug">
                         {activeTask.command}
                       </span>
@@ -248,7 +246,7 @@ export function RunsPanel() {
                             setCopiedTaskCmd(true);
                             window.setTimeout(() => setCopiedTaskCmd(false), 1200);
                           }}
-                          className="h-5 px-1.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1"
+                          className="h-5 px-1.5 rounded-md glass-pill text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1"
                         >
                           {copiedTaskCmd ? (
                             <Check size={10} strokeWidth={2} className="text-[var(--success)]" />
@@ -267,7 +265,7 @@ export function RunsPanel() {
                   )}
                   <div
                     ref={logRef}
-                    className="flex-1 min-h-0 overflow-auto hairline-scroll p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text space-y-0.5"
+                    className="flex-1 min-h-0 overflow-auto hairline-scroll p-3 font-mono text-[11px] leading-relaxed text-foreground/85 select-text space-y-0.5"
                   >
                     {activeLogs.length === 0 ? (
                       <div className="text-[var(--muted-foreground)]">Waiting for output...</div>
@@ -284,9 +282,9 @@ export function RunsPanel() {
             )}
           </div>
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-2.5 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3 space-y-2.5">
             {flowContinuation && !isRunning && flowContinuation.status !== 'running' && (
-              <div className="p-2.5 rounded-lg bg-warning/10 border border-warning/35 space-y-1.5">
+              <div className="p-3 rounded-xl bg-warning/12 shadow-[0_8px_22px_-8px_rgba(0,1,10,0.7)] space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--warning)] min-w-0">
                     {flowContinuation.reasonKind === 'canceled' ? (
@@ -317,7 +315,7 @@ export function RunsPanel() {
                   <button
                     type="button"
                     onClick={() => void resumeFlowContinuation()}
-                    className="h-6 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium inline-flex items-center gap-1 hover:opacity-95"
+                    className="h-6 px-3 rounded-lg glass-gem text-xs font-medium inline-flex items-center gap-1"
                   >
                     <Play size={10} strokeWidth={2} />
                     <span>Continue Workflow</span>
@@ -333,22 +331,22 @@ export function RunsPanel() {
               runs.map((run) => {
                 const statusTone =
                   run.status === 'OK'
-                    ? 'text-[var(--success)] bg-success/15 border-success/30'
+                    ? 'text-[var(--success)] bg-success/15'
                     : run.status === 'Failed'
-                      ? 'text-[var(--error)] bg-error/15 border-error/30'
-                      : 'text-[var(--warning)] bg-warning/15 border-warning/30';
+                      ? 'text-[var(--error)] bg-error/15'
+                      : 'text-[var(--warning)] bg-warning/15';
                 return (
                   <div
                     key={run.id}
-                    className="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] space-y-1.5"
+                    className="p-3 rounded-xl glass-card space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 text-xs">
-                        <span className={`px-1.5 py-0.5 rounded border font-mono ${statusTone}`}>
+                        <span className={`px-2 py-0.5 rounded-md font-mono ${statusTone}`}>
                           {run.status}
                         </span>
                         <span className="font-medium text-[var(--foreground)]">{run.kind}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] font-mono text-[var(--muted-foreground)]">
+                        <span className="px-2 py-0.5 rounded-md glass-well font-mono text-[var(--muted-foreground)]">
                           {run.backendLabel}
                         </span>
                       </div>
@@ -369,7 +367,7 @@ export function RunsPanel() {
                         ).map((trace, i) => (
                           <span
                             key={i}
-                            className="px-1.5 py-0.5 rounded bg-[var(--card)] font-mono text-[11px] text-[var(--muted-foreground)] break-all select-text"
+                            className="px-2 py-0.5 rounded-md glass-well font-mono text-[11px] text-[var(--muted-foreground)] break-all select-text"
                           >
                             {trace}
                           </span>
@@ -383,7 +381,7 @@ export function RunsPanel() {
                                 [run.id]: !prev[run.id],
                               }))
                             }
-                            className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] font-mono text-[10px] text-[var(--foreground)] hover:border-[var(--muted-foreground)]"
+                            className="px-2 py-0.5 rounded-md glass-pill font-mono text-[10px] text-[var(--foreground)]"
                           >
                             {expandedRunTraces[run.id]
                               ? 'Show less'
@@ -403,7 +401,7 @@ export function RunsPanel() {
                             type="button"
                             disabled={isRunning}
                             onClick={() => void runFlow(false, run.failedNodeId)}
-                            className="h-6 px-2 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1 disabled:opacity-40"
+                            className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1 disabled:opacity-40"
                           >
                             <Play size={10} strokeWidth={2} />
                             <span>Retry from Node</span>
@@ -414,7 +412,7 @@ export function RunsPanel() {
                             type="button"
                             disabled={isRunning}
                             onClick={() => void restoreSnapshot(run.checkpointId!)}
-                            className="h-6 px-2 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1 disabled:opacity-40"
+                            className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1 disabled:opacity-40"
                           >
                             <RotateCcw size={10} strokeWidth={1.75} />
                             <span>Rollback</span>
@@ -430,22 +428,22 @@ export function RunsPanel() {
         )}
       </div>
 
-      <div className="w-64 shrink-0 flex flex-col overflow-hidden">
-        <div className="px-3 py-1.5 border-b border-[var(--card-border)] flex items-center justify-between">
+      <div className="w-64 shrink-0 flex flex-col rounded-xl glass-panel overflow-hidden">
+        <div className="px-3 py-2 bg-white/[0.02] flex items-center justify-between">
           <span className="text-xs font-medium text-[var(--muted-foreground)]">
             Checkpoints ({snapshots.length})
           </span>
           <button
             type="button"
             onClick={() => void createManualSnapshot('Manual Snapshot')}
-            className="h-5 px-2 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] flex items-center gap-1"
+            className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1"
           >
             <Camera size={11} strokeWidth={1.75} />
             <span>Save</span>
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-2 space-y-1.5">
+        <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-2.5 space-y-1.5">
           {snapshots.length === 0 ? (
             <div className="p-2 text-xs text-[var(--muted-foreground)]">
               No checkpoints stored in .axonweft/snapshots/.
@@ -454,20 +452,20 @@ export function RunsPanel() {
             snapshots.map((snap) => (
               <div
                 key={snap.id}
-                className="p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] flex items-center justify-between gap-2"
+                className="p-2.5 rounded-xl glass-neu-slot flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[var(--foreground)] truncate">
                     {snap.label}
                   </div>
-                  <div className="font-mono text-xs text-[var(--muted-foreground)] truncate">
+                  <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
                     {snap.specHash.replace('sha256:', '')} · {snap.nodeCount} nodes
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => void restoreSnapshot(snap.id)}
-                  className="h-6 px-2 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] shrink-0"
+                  className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] shrink-0"
                 >
                   Restore
                 </button>
