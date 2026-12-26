@@ -49,7 +49,7 @@ import {
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { MediaFileKind } from '../../types/domain';
+import type { MediaFileKind, WorkspaceDiagnostic } from '../../types/domain';
 import { MarkdownView } from '../ui/MarkdownView';
 
 const MAX_HIGHLIGHT_LINES = 2600;
@@ -117,6 +117,7 @@ export function EditorPanel() {
   const [gotoDraft, setGotoDraft] = useState('');
 
   const [cursorInfo, setCursorInfo] = useState({ line: 1, col: 1, selLen: 0, selStart: 0, selEnd: 0 });
+  const [fileDiags, setFileDiags] = useState<WorkspaceDiagnostic[]>([]);
   const [diffMode, setDiffMode] = useState(false);
   const [diffLayout, setDiffLayout] = useState<'unified' | 'split'>('unified');
   const [fileDiffText, setFileDiffText] = useState<string | null>(null);
@@ -395,6 +396,12 @@ export function EditorPanel() {
     const ok = await saveWorkspaceFile(activePreview.path, activeDraft);
     if (ok) {
       setSavedContents((prev) => ({ ...prev, [activePreview.path]: activeDraft }));
+      if (rootPath && globalConfig?.desktop?.lspEnabled !== false) {
+        void tauriApi
+          .lspCheckFile(rootPath, activePreview.path, activeDraft)
+          .then(setFileDiags)
+          .catch(() => {});
+      }
     }
     setSaving(false);
   };
@@ -1487,6 +1494,14 @@ export function EditorPanel() {
               </button>
               <span>{lineCount} lines</span>
               <span>{formatFileBytes(activePreview.byteSize)}</span>
+              {fileDiags.length > 0 && (
+                <span
+                  title={fileDiags[0]?.message}
+                  className="px-1.5 py-0.5 rounded bg-error/15 text-[var(--error)]"
+                >
+                  {fileDiags.length} issue{fileDiags.length === 1 ? '' : 's'} (Ln {fileDiags[0]?.line})
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-3">
               <span className="hidden sm:inline text-muted-foreground/75">{langInfo.label}</span>

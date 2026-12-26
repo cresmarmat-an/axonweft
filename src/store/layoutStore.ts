@@ -1,10 +1,12 @@
 import { create } from 'zustand';
-import type { PanelId, ZoneId, ZoneMode } from '../types/domain';
+import type { PanelId, WorkspaceMode, ZoneId, ZoneMode } from '../types/domain';
 
 export const CORE_PANEL_ORDER: PanelId[] = [
   'chat',
   'files',
   'editor',
+  'swarm',
+  'review',
   'terminal',
   'browser',
   'canvas',
@@ -16,6 +18,8 @@ export const PANEL_ORDER: PanelId[] = [
   'chat',
   'files',
   'editor',
+  'swarm',
+  'review',
   'terminal',
   'browser',
   'canvas',
@@ -26,14 +30,16 @@ export const PANEL_ORDER: PanelId[] = [
 ];
 
 export const PANEL_LABELS: Record<PanelId, string> = {
-  chat: 'Chats',
-  files: 'Files & Git',
-  editor: 'Editor',
+  chat: 'Chat',
+  files: 'Files',
+  editor: 'Code',
+  swarm: 'Team',
+  review: 'Review',
   terminal: 'Terminal',
   browser: 'Browser',
-  canvas: 'Workflows',
+  canvas: 'Flows',
   memory: 'Memory',
-  runs: 'Runs & Tasks',
+  runs: 'Runs',
   inspector: 'Inspector',
   spec: 'Spec',
 };
@@ -43,7 +49,7 @@ export interface PanelPlacement {
   zone: ZoneId;
 }
 
-export const CURRENT_LAYOUT_VERSION = 5;
+export const CURRENT_LAYOUT_VERSION = 6;
 
 export interface DockLayoutSnapshot {
   layoutVersion?: number;
@@ -58,6 +64,9 @@ export interface DockLayoutSnapshot {
 export type PresetKey =
   | 'default'
   | 'build'
+  | 'swarm'
+  | 'canvas'
+  | 'review'
   | 'architect'
   | 'splitStudio'
   | 'prReview'
@@ -80,8 +89,10 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'right' },
         files: { open: true, zone: 'left' },
         editor: { open: true, zone: 'center' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'center' },
         terminal: { open: true, zone: 'bottom' },
-        runs: { open: true, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'center' },
         canvas: { open: false, zone: 'center' },
         memory: { open: false, zone: 'right' },
@@ -89,10 +100,82 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         spec: { open: false, zone: 'right' },
       },
       activeTab: { left: 'files', center: 'editor', right: 'chat', bottom: 'terminal' },
-      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'split' },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 256,
+      rightWidth: 440,
+      bottomHeight: 220,
+    };
+  }
+  if (key === 'swarm') {
+    return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
+      panels: {
+        chat: { open: false, zone: 'left' },
+        files: { open: false, zone: 'left' },
+        editor: { open: false, zone: 'right' },
+        swarm: { open: true, zone: 'center' },
+        review: { open: false, zone: 'right' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
+      },
+      activeTab: { left: null, center: 'swarm', right: null, bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
       leftWidth: 268,
       rightWidth: 460,
-      bottomHeight: 240,
+      bottomHeight: 220,
+    };
+  }
+  if (key === 'canvas') {
+    return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
+      panels: {
+        chat: { open: true, zone: 'left' },
+        files: { open: false, zone: 'left' },
+        editor: { open: false, zone: 'right' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'right' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        canvas: { open: true, zone: 'center' },
+        memory: { open: false, zone: 'right' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
+      },
+      activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 410,
+      rightWidth: 360,
+      bottomHeight: 220,
+    };
+  }
+  if (key === 'review') {
+    return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
+      panels: {
+        chat: { open: false, zone: 'right' },
+        files: { open: false, zone: 'left' },
+        editor: { open: false, zone: 'right' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: true, zone: 'center' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
+      },
+      activeTab: { left: null, center: 'review', right: null, bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 268,
+      rightWidth: 460,
+      bottomHeight: 220,
     };
   }
   if (key === 'architect') {
@@ -102,6 +185,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'left' },
         files: { open: false, zone: 'left' },
         editor: { open: false, zone: 'center' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'right' },
         terminal: { open: false, zone: 'bottom' },
         runs: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'center' },
@@ -124,6 +209,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'left' },
         files: { open: false, zone: 'left' },
         editor: { open: true, zone: 'center' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'right' },
         terminal: { open: false, zone: 'bottom' },
         runs: { open: false, zone: 'bottom' },
         browser: { open: true, zone: 'right' },
@@ -146,6 +233,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'right' },
         files: { open: true, zone: 'left' },
         editor: { open: true, zone: 'center' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'center' },
         terminal: { open: false, zone: 'bottom' },
         runs: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'right' },
@@ -168,6 +257,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         chat: { open: true, zone: 'center' },
         files: { open: false, zone: 'left' },
         editor: { open: false, zone: 'center' },
+        swarm: { open: false, zone: 'center' },
+        review: { open: false, zone: 'center' },
         terminal: { open: false, zone: 'bottom' },
         runs: { open: false, zone: 'bottom' },
         browser: { open: false, zone: 'right' },
@@ -184,10 +275,9 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
     };
   }
   /*
-      Default Minimal Liquid Glass Studio layout: full, airy, uncluttered AI
-      Chat centerpiece beside the floating glass navigation rail. Files & Git
-      opens cleanly from the rail (Ctrl+2), and clicking any file or tagged
-      file chip slides open the live Editor alongside Chat.
+      Default calm Chat workspace: clean centered AI Chat with Work Inbox and
+      optional side-by-side Live Preview. Switch to Code, Team, Flows, or Review
+      in one click from the top mode switcher.
   */
   return {
     layoutVersion: CURRENT_LAYOUT_VERSION,
@@ -195,6 +285,8 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
       chat: { open: true, zone: 'center' },
       files: { open: false, zone: 'left' },
       editor: { open: false, zone: 'right' },
+      swarm: { open: false, zone: 'center' },
+      review: { open: false, zone: 'center' },
       terminal: { open: false, zone: 'bottom' },
       runs: { open: false, zone: 'bottom' },
       browser: { open: false, zone: 'right' },
@@ -212,6 +304,7 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
 }
 
 interface LayoutState extends DockLayoutSnapshot {
+  activeMode: WorkspaceMode;
   activePreset: PresetKey;
   customPreset: DockLayoutSnapshot | null;
   savedProfiles: NamedLayoutProfile[];
@@ -219,6 +312,7 @@ interface LayoutState extends DockLayoutSnapshot {
   resizingSash: boolean;
   maximizedPanel: PanelId | null;
   canvasDrawerTab: CanvasDrawerTab;
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
   togglePanel: (id: PanelId) => void;
   openPanel: (id: PanelId) => void;
   closePanel: (id: PanelId) => void;
@@ -265,6 +359,7 @@ function maxBottomPaneHeight(): number {
 
 export const useLayoutStore = create<LayoutState>((set, get) => ({
   ...buildPreset('default'),
+  activeMode: 'chat',
   activePreset: 'default',
   customPreset: null,
   savedProfiles: (() => {
@@ -279,6 +374,16 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   resizingSash: false,
   maximizedPanel: null,
   canvasDrawerTab: null,
+
+  setWorkspaceMode: (mode) => {
+    const preset: Exclude<PresetKey, 'custom'> = mode === 'chat' ? 'default' : mode;
+    set({
+      ...buildPreset(preset),
+      activeMode: mode,
+      activePreset: preset,
+      maximizedPanel: null,
+    });
+  },
 
   togglePanel: (id) => {
     /*
@@ -433,7 +538,23 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       set({ ...state.customPreset, activePreset: 'custom', maximizedPanel: null });
       return;
     }
-    set({ ...buildPreset(key), activePreset: key, maximizedPanel: null });
+    const modeMap: Partial<Record<Exclude<PresetKey, 'custom'>, WorkspaceMode>> = {
+      default: 'chat',
+      focus: 'chat',
+      build: 'build',
+      splitStudio: 'build',
+      swarm: 'swarm',
+      canvas: 'canvas',
+      architect: 'canvas',
+      review: 'review',
+      prReview: 'review',
+    };
+    set({
+      ...buildPreset(key),
+      activeMode: modeMap[key] ?? state.activeMode,
+      activePreset: key,
+      maximizedPanel: null,
+    });
   },
 
   saveCustomPreset: () => {

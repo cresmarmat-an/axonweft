@@ -535,7 +535,7 @@ fn clean_fim_suggestion(raw: &str) -> String {
     first_chunk.chars().take(240).collect()
 }
 
-fn build_orchestrator_backend_request(
+pub(crate) fn build_orchestrator_backend_request(
     workspace_root: PathBuf,
     provider_id: &str,
     model: &str,

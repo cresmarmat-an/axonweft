@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  AppWindow,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -55,9 +56,11 @@ import {
   Trash2,
   Trophy,
   Upload,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
+import { extractArtifactsFromMessage } from '../../lib/artifacts';
 import {
   getConnectedProviders,
   resolveActiveModelSelection,
@@ -70,6 +73,7 @@ import {
   transcribeRecordingPayload,
 } from '../../lib/voiceRecorder';
 import { ScreenAnnotateModal } from '../modals/ScreenAnnotateModal';
+import { ArtifactPreviewDrawer } from './ArtifactPreviewDrawer';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -1214,6 +1218,12 @@ export function ChatPanel() {
   const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
 
   const sendChat = useWorkspaceStore((s) => s.sendChat);
+  const openArtifact = useWorkspaceStore((s) => s.openArtifact);
+  const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
+  const inboxAlerts = useWorkspaceStore((s) => s.inboxAlerts);
+  const dismissInboxAlert = useWorkspaceStore((s) => s.dismissInboxAlert);
+  const swarmRuns = useWorkspaceStore((s) => s.swarmRuns);
+  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
   const continueInterruptedChat = useWorkspaceStore((s) => s.continueInterruptedChat);
   const composerDraftRequest = useWorkspaceStore((s) => s.composerDraftRequest);
   const consumeComposerDraftRequest = useWorkspaceStore((s) => s.consumeComposerDraftRequest);
@@ -2438,17 +2448,60 @@ export function ChatPanel() {
         >
           <div className="h-11 px-3 flex items-center justify-between gap-2 shrink-0">
             <span className="text-xs font-medium text-[var(--foreground)] tracking-[-0.01em]">
-              Recent Chats
+              Work Inbox
             </span>
             <button
               type="button"
-              title="New Chat Session"
+              title="New Chat"
               onClick={() => createChatSession()}
               className="h-7 w-7 rounded-lg glass-gem flex items-center justify-center shrink-0"
             >
               <Plus size={13} strokeWidth={2.2} />
             </button>
           </div>
+
+          {(inboxAlerts.length > 0 || swarmRuns.some((r) => r.status === 'running')) && (
+            <div className="px-2.5 pb-2 space-y-1 shrink-0">
+              {swarmRuns
+                .filter((r) => r.status === 'running')
+                .slice(0, 2)
+                .map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setWorkspaceMode('swarm')}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-accent/15 text-left flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0 text-[var(--foreground)]">
+                      <Loader2 size={11} className="animate-spin text-[var(--accent)] shrink-0" />
+                      <span className="truncate">{r.title}</span>
+                    </span>
+                    <span className="font-mono text-[9.5px] text-[var(--accent)] shrink-0">Team</span>
+                  </button>
+                ))}
+              {inboxAlerts.slice(0, 2).map((al) => (
+                <div
+                  key={al.id}
+                  className="px-2.5 py-1.5 rounded-xl glass-well flex items-center justify-between gap-1.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceMode(al.swarmId ? 'swarm' : 'review')}
+                    className="truncate text-left text-[var(--foreground)] hover:text-[var(--accent)]"
+                  >
+                    {al.title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissInboxAlert(al.id)}
+                    className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="px-3 pb-2.5 shrink-0">
             <div className="relative">
@@ -3042,6 +3095,31 @@ export function ChatPanel() {
                       )}
 
                       {(() => {
+                        const artifacts = extractArtifactsFromMessage(msg);
+                        if (artifacts.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {artifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                onClick={() => openArtifact(art)}
+                                className="h-8 px-3 rounded-xl glass-card glass-card-interactive text-xs text-[var(--foreground)] inline-flex items-center gap-2"
+                              >
+                                <Eye size={12} className="text-[var(--accent)] shrink-0" />
+                                <span className="font-medium truncate max-w-[200px]">
+                                  {art.title}
+                                </span>
+                                <span className="font-mono text-[10px] text-[var(--muted-foreground)] uppercase">
+                                  {art.kind}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+
+                      {(() => {
                         const touched = extractTouchedFilesFromSteps(msg.activitySteps);
                         if (touched.length === 0) return null;
                         return (
@@ -3053,7 +3131,7 @@ export function ChatPanel() {
                               <button
                                 key={filePath}
                                 type="button"
-                                title={`Open ${filePath} in Editor`}
+                                title={`Open ${filePath} in Code`}
                                 onClick={() => {
                                   openPanel('editor');
                                   void openMediaOrFile(filePath, false);
@@ -3070,6 +3148,13 @@ export function ChatPanel() {
                                 </span>
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => setWorkspaceMode('review')}
+                              className="px-2 py-0.5 rounded-md bg-accent/15 text-[10px] font-medium text-[var(--accent)] hover:bg-accent/25 transition-colors"
+                            >
+                              Review Diff
+                            </button>
                           </div>
                         );
                       })()}
@@ -4441,6 +4526,53 @@ export function ChatPanel() {
 
             {!showSearchResults && plusMenuView === 'root' ? (
               <div className="p-1.5 space-y-0.5">
+                <div className="grid grid-cols-2 gap-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setWorkspaceMode('swarm');
+                    }}
+                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                  >
+                    <Users size={13} className="text-[var(--accent)] shrink-0" />
+                    <span className="truncate font-medium">Agent Team</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setArenaOpen(true, 'compare');
+                    }}
+                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                  >
+                    <Trophy size={13} className="text-[var(--warning)] shrink-0" />
+                    <span className="truncate font-medium">Compare AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      void attachSessionWorktree();
+                    }}
+                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                  >
+                    <GitBranch size={13} className="text-[var(--success)] shrink-0" />
+                    <span className="truncate font-medium">Safe Branch</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setLiveVoiceOpen(true);
+                    }}
+                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                  >
+                    <Mic size={13} className="text-[var(--accent)] shrink-0" />
+                    <span className="truncate font-medium">Live Voice</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -4451,9 +4583,46 @@ export function ChatPanel() {
                 >
                   <span className="flex items-center gap-2 text-[var(--foreground)]">
                     <Camera size={13} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
-                    <span>Capture &amp; Annotate Screen...</span>
+                    <span>Capture &amp; Draw on Screen</span>
                   </span>
                   <span className="font-mono text-[10px] text-[var(--muted-foreground)]">Vision</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setPlusMenuOpen(false);
+                    try {
+                      const ctx = await tauriApi.captureDesktopContext({
+                        includeClipboard: true,
+                        includeScreenshot: false,
+                      });
+                      if (ctx.clipboardText) {
+                        addInlineAttachment({
+                          id: `clip-${Date.now().toString(36)}`,
+                          name: 'clipboard-context.txt',
+                          path: 'clipboard://desktop-context',
+                          mimeType: 'text/plain',
+                          isImage: false,
+                          byteSize: ctx.clipboardText.length,
+                          base64Data: null,
+                          textExcerpt: ctx.clipboardText.slice(0, 6000),
+                        });
+                        useWorkspaceStore.getState().showToast('Attached clipboard context', 'success');
+                      } else {
+                        useWorkspaceStore.getState().showToast('Clipboard is empty', 'info');
+                      }
+                    } catch {
+                      useWorkspaceStore.getState().showToast('Could not read desktop clipboard', 'error');
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="flex items-center gap-2 text-[var(--foreground)]">
+                    <AppWindow size={13} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+                    <span>Attach Clipboard / Open App</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--muted-foreground)]">Desktop</span>
                 </button>
 
                 {pinnedDocs.length > 0 && (
@@ -4835,6 +5004,7 @@ export function ChatPanel() {
           document.body
         )}
       </div>
+      <ArtifactPreviewDrawer />
       <ScreenAnnotateModal
         open={snipModalOpen}
         onClose={() => setSnipModalOpen(false)}

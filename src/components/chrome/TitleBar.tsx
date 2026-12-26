@@ -1,9 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Lock, Menu, Minus, Search, Square, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Code2,
+  Copy,
+  Lock,
+  Menu,
+  MessageSquare,
+  Mic,
+  Minus,
+  Network,
+  Search,
+  Sparkles,
+  Square,
+  Users,
+  X,
+} from 'lucide-react';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import type { WorkspaceMode } from '../../types/domain';
 import { PopoverMenu } from '../ui/PopoverMenu';
+
+const WORKSPACE_MODES: { id: WorkspaceMode; label: string; Icon: typeof MessageSquare }[] = [
+  { id: 'chat', label: 'Chat', Icon: MessageSquare },
+  { id: 'build', label: 'Code', Icon: Code2 },
+  { id: 'swarm', label: 'Team', Icon: Users },
+  { id: 'canvas', label: 'Flows', Icon: Network },
+  { id: 'review', label: 'Review', Icon: CheckCircle2 },
+];
 
 export function TitleBar() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
@@ -16,9 +40,18 @@ export function TitleBar() {
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen);
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
+  const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
+  const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const gitChangeCount = useWorkspaceStore((s) => s.gitStatus?.changes.length ?? 0);
+  const activeSwarmCount = useWorkspaceStore(
+    (s) => s.swarmRuns.filter((r) => r.status === 'running').length
+  );
+  const inboxAlertCount = useWorkspaceStore((s) => s.inboxAlerts.length);
 
+  const activeMode = useLayoutStore((s) => s.activeMode);
+  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
   const panels = useLayoutStore((s) => s.panels);
   const openPanel = useLayoutStore((s) => s.openPanel);
   const togglePanel = useLayoutStore((s) => s.togglePanel);
@@ -141,27 +174,76 @@ export function TitleBar() {
         />
       </div>
 
-      <button
-        type="button"
-        title={rootPath ? 'Search files & commands (Ctrl+P)' : 'Search commands (Ctrl+K)'}
-        onClick={() => setPaletteOpen(true, rootPath ? 'files' : 'commands')}
-        className="h-[26px] w-[420px] max-w-[48vw] px-3 rounded-lg glass-well text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-between gap-2 shrink-0 transition-colors"
-      >
-        <Search size={12} strokeWidth={1.75} className="shrink-0 opacity-75" />
-        <span className="truncate font-medium text-center text-foreground/85">
-          {rootPath ? folderName : 'Search commands...'}
-        </span>
-        <span className="font-mono text-[10px] opacity-65 shrink-0">
-          {rootPath ? 'Ctrl+P' : 'Ctrl+K'}
-        </span>
-      </button>
+      <div className="flex items-center gap-1 p-0.5 rounded-xl glass-well shrink-0">
+        {WORKSPACE_MODES.map(({ id, label, Icon }) => {
+          const active = activeMode === id;
+          const badge =
+            id === 'swarm'
+              ? activeSwarmCount
+              : id === 'review'
+                ? gitChangeCount + inboxAlertCount
+                : 0;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setWorkspaceMode(id)}
+              className={`h-[24px] px-2.5 rounded-lg text-[11.5px] flex items-center gap-1.5 transition-all ${
+                active
+                  ? 'glass-gem font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
+              }`}
+            >
+              <Icon size={12} strokeWidth={1.85} />
+              <span>{label}</span>
+              {badge > 0 && (
+                <span
+                  className={`px-1 rounded font-mono text-[9.5px] leading-tight ${
+                    active ? 'bg-black/20 text-current' : 'bg-accent/20 text-[var(--accent)]'
+                  }`}
+                >
+                  {badge > 9 ? '9+' : badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-      <div className="flex items-center justify-end gap-0.5 min-w-0 flex-1 h-full">
+      <div className="flex items-center justify-end gap-1 min-w-0 flex-1 h-full">
         <div
           data-tauri-drag-region
           onDoubleClick={handleToggleMax}
-          className="flex-1 min-w-[16px] h-full"
+          className="flex-1 min-w-[12px] h-full"
         />
+
+        <button
+          type="button"
+          title="Quick Ask (Alt+Shift+Space)"
+          onClick={() => setQuickLauncherOpen(true)}
+          className="h-[26px] px-2.5 rounded-lg glass-well text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1.5 shrink-0 transition-colors"
+        >
+          <Sparkles size={11} className="text-[var(--accent)]" />
+          <span className="hidden xl:inline truncate max-w-[120px]">{folderName || 'Quick Ask'}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Live Voice Mode"
+          onClick={() => setLiveVoiceOpen(true)}
+          className={btnBase}
+        >
+          <Mic size={13} strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          title="Search files & commands (Ctrl+P)"
+          onClick={() => setPaletteOpen(true, rootPath ? 'files' : 'commands')}
+          className={btnBase}
+        >
+          <Search size={13} strokeWidth={1.75} />
+        </button>
 
         <button type="button" title="Minimize" onClick={handleMinimize} className={btnBase}>
           <Minus size={13} strokeWidth={1.75} />

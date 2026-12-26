@@ -818,6 +818,65 @@ pub struct ActionMacro {
     pub steps: Vec<String>,
 }
 
+fn default_remote_port() -> u16 {
+    47821
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteCompanionConfig {
+    pub enabled: bool,
+    #[serde(default = "default_remote_port")]
+    pub port: u16,
+    pub allow_lan: bool,
+    pub token: String,
+}
+
+impl Default for RemoteCompanionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_remote_port(),
+            allow_lan: false,
+            token: String::new(),
+        }
+    }
+}
+
+fn default_quick_launcher_hotkey() -> String {
+    "Alt+Shift+Space".to_string()
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DesktopConfig {
+    #[serde(default = "default_quick_launcher_hotkey")]
+    pub quick_launcher_hotkey: String,
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_true_flag")]
+    pub lsp_enabled: bool,
+    #[serde(default = "default_true_flag")]
+    pub semantic_index_enabled: bool,
+    #[serde(default = "default_true_flag")]
+    pub live_voice_barge_in: bool,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            quick_launcher_hotkey: default_quick_launcher_hotkey(),
+            minimize_to_tray: false,
+            lsp_enabled: true,
+            semantic_index_enabled: true,
+            live_voice_barge_in: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfig {
@@ -862,6 +921,10 @@ pub struct GlobalConfig {
     pub local_autocomplete_enabled: bool,
     #[serde(default)]
     pub local_autocomplete_model: String,
+    #[serde(default)]
+    pub remote_companion: RemoteCompanionConfig,
+    #[serde(default)]
+    pub desktop: DesktopConfig,
 }
 
 impl Default for GlobalConfig {
@@ -899,6 +962,8 @@ impl Default for GlobalConfig {
             onboarding_completed: false,
             local_autocomplete_enabled: false,
             local_autocomplete_model: String::new(),
+            remote_companion: RemoteCompanionConfig::default(),
+            desktop: DesktopConfig::default(),
         }
     }
 }
@@ -2059,6 +2124,14 @@ pub struct MissionRecord {
     pub max_minutes: u32,
     pub status: String,
     pub summary: String,
+    #[serde(default)]
+    pub schedule: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -2069,4 +2142,201 @@ pub struct WslDistroInfo {
     pub name: String,
     pub unc_root: String,
     pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPersona {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub role_slot: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub pinned_skills: Vec<String>,
+    #[serde(default)]
+    pub built_in: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmTask {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub persona_id: String,
+    pub worker_name: String,
+    pub status: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub branch_name: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub steering_queue: Vec<String>,
+    #[serde(default)]
+    pub output_summary: String,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+    #[serde(default)]
+    pub diff_stat: String,
+    #[serde(default)]
+    pub tokens_used: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMessage {
+    pub id: String,
+    pub timestamp: String,
+    pub from_agent: String,
+    #[serde(default)]
+    pub to_agent: Option<String>,
+    pub kind: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmRun {
+    pub id: String,
+    pub title: String,
+    pub goal: String,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    pub status: String,
+    pub use_worktrees: bool,
+    pub coordinator_provider: String,
+    pub coordinator_model: String,
+    #[serde(default)]
+    pub tasks: Vec<SwarmTask>,
+    #[serde(default)]
+    pub messages: Vec<SwarmMessage>,
+    #[serde(default)]
+    pub merge_summary: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMergeReport {
+    pub swarm_id: String,
+    pub merged_branches: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub verify_passed: Option<bool>,
+    pub verify_output: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneralProject {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub path: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub icon_color: String,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub pinned_urls: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopWindowInfo {
+    pub pid: u32,
+    pub title: String,
+    pub process_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopContextSnapshot {
+    pub window_title: Option<String>,
+    pub process_name: Option<String>,
+    pub clipboard_text: Option<String>,
+    pub screenshot_base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspServerStatus {
+    pub language: String,
+    pub binary: String,
+    pub available: bool,
+    pub running: bool,
+    pub diagnostic_count: usize,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspHoverInfo {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub contents: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticCodeChunk {
+    pub file: String,
+    pub symbol: String,
+    pub kind: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub score: f64,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeIndexStatus {
+    pub indexed_files: usize,
+    pub total_chunks: usize,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCompanionStatus {
+    pub running: bool,
+    pub url: Option<String>,
+    pub lan_url: Option<String>,
+    pub token: String,
+    pub active_workspace: Option<String>,
+    pub pending_approvals: usize,
+    pub active_swarms: usize,
 }

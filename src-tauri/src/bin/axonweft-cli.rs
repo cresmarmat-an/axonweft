@@ -25,6 +25,7 @@ fn print_help() {
            axonweft-cli lint <flow.json>\n\
            axonweft-cli auto-layout <flow.json> [--out <out.json>]\n\
            axonweft-cli reverse-map <workspace_dir> [--out <flow.json>]\n\
+           axonweft-cli search <workspace_dir> <query>\n\
            axonweft-cli audit <workspace_dir>\n\
            axonweft-cli run <flow.json> --workspace <dir> [--var key=value] [--plan]\n",
         env!("CARGO_PKG_VERSION")
@@ -316,6 +317,30 @@ async fn main() -> ExitCode {
                     } else {
                         println!("{json}");
                     }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "search" => {
+            let dir = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let query = args.iter().skip(2).cloned().collect::<Vec<_>>().join(" ");
+            if query.trim().is_empty() {
+                eprintln!("Usage: axonweft-cli search <workspace_dir> <query>");
+                return ExitCode::from(2);
+            }
+            match axonweft_lib::code_index::search_semantic_codebase(&dir, &query, 10) {
+                Ok(hits) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&hits).unwrap_or_else(|_| "[]".to_string())
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

@@ -4,12 +4,14 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
   AdversarialResult,
   AgentEvent,
+  AgentPersona,
   ApiProviderTestResult,
   BackgroundTaskInfo,
   BrowserFetchResult,
   ChatAttachment,
   ChatMessage,
   ChatSession,
+  CodeIndexStatus,
   CodeSymbol,
   CompareArenaResult,
   CompareModelTarget,
@@ -18,12 +20,15 @@ import type {
   CustomCliConfig,
   CustomCliTestResult,
   DependencyAuditIssue,
+  DesktopContextSnapshot,
+  DesktopWindowInfo,
   EnvCheckEntry,
   FileEntry,
   FilePreview,
   FlowContinuationState,
   FlowGraph,
   FlowNode,
+  GeneralProject,
   GitBranchInfo,
   GitPrInfo,
   GitWorkspaceStatus,
@@ -34,6 +39,8 @@ import type {
   JuryResult,
   LocalAiActionResult,
   LocalAiEndpointStatus,
+  LspHoverInfo,
+  LspServerStatus,
   McpProbeResult,
   McpServerConfig,
   MediaFilePayload,
@@ -46,15 +53,20 @@ import type {
   ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
+  RemoteCompanionConfig,
+  RemoteCompanionStatus,
   RunManifest,
   RunRecord,
   SearchMatch,
+  SemanticCodeChunk,
   SkillInfo,
   SnapshotMeta,
   SqliteQueryResult,
   SqliteTableSummary,
   StagedUpdateInfo,
   SubagentRunSummary,
+  SwarmMergeReport,
+  SwarmRun,
   SystemHardwareInfo,
   TelemetrySummary,
   TimelineEntry,
@@ -724,6 +736,171 @@ export const tauriApi = {
 
   requestLocalAutocomplete: (prefix: string, suffix: string, language: string) =>
     invoke<string>('request_local_autocomplete', { prefix, suffix, language }),
+
+  listGeneralProjects: () => invoke<GeneralProject[]>('list_general_projects'),
+
+  createGeneralProject: (
+    name: string,
+    description: string,
+    instructions: string,
+    iconColor?: string | null
+  ) =>
+    invoke<GeneralProject>('create_general_project', {
+      name,
+      description,
+      instructions,
+      iconColor: iconColor ?? null,
+    }),
+
+  updateGeneralProject: (params: {
+    projectId: string;
+    name?: string | null;
+    description?: string | null;
+    instructions?: string | null;
+    pinnedUrls?: string[] | null;
+  }) =>
+    invoke<GeneralProject>('update_general_project', {
+      projectId: params.projectId,
+      name: params.name ?? null,
+      description: params.description ?? null,
+      instructions: params.instructions ?? null,
+      pinnedUrls: params.pinnedUrls ?? null,
+    }),
+
+  deleteGeneralProject: (projectId: string) =>
+    invoke<GeneralProject[]>('delete_general_project', { projectId }),
+
+  importFileToProject: (projectId: string, sourcePath: string) =>
+    invoke<GeneralProject>('import_file_to_project', { projectId, sourcePath }),
+
+  listAgentPersonas: (folderPath?: string | null) =>
+    invoke<AgentPersona[]>('list_agent_personas', { folderPath: folderPath ?? null }),
+
+  saveAgentPersona: (folderPath: string | null, scope: string, persona: AgentPersona) =>
+    invoke<AgentPersona>('save_agent_persona', { folderPath, scope, persona }),
+
+  deleteAgentPersona: (folderPath: string | null, personaId: string) =>
+    invoke<AgentPersona[]>('delete_agent_persona', { folderPath, personaId }),
+
+  listSwarmRuns: (folderPath: string) =>
+    invoke<SwarmRun[]>('list_swarm_runs', { folderPath }),
+
+  launchSwarmRun: (params: {
+    folderPath: string;
+    goal: string;
+    presetId?: string | null;
+    personaIds: string[];
+    useWorktrees: boolean;
+  }) =>
+    invoke<SwarmRun>('launch_swarm_run', {
+      folderPath: params.folderPath,
+      goal: params.goal,
+      presetId: params.presetId ?? null,
+      personaIds: params.personaIds,
+      useWorktrees: params.useWorktrees,
+    }),
+
+  steerSwarmWorker: (
+    folderPath: string,
+    swarmId: string,
+    taskId: string,
+    instruction: string
+  ) =>
+    invoke<SwarmRun>('steer_swarm_worker', { folderPath, swarmId, taskId, instruction }),
+
+  togglePauseSwarmWorker: (
+    folderPath: string,
+    swarmId: string,
+    taskId: string,
+    paused: boolean
+  ) =>
+    invoke<SwarmRun>('toggle_pause_swarm_worker', { folderPath, swarmId, taskId, paused }),
+
+  hotSwapSwarmWorkerModel: (
+    folderPath: string,
+    swarmId: string,
+    taskId: string,
+    provider: string,
+    model: string
+  ) =>
+    invoke<SwarmRun>('hot_swap_swarm_worker_model', {
+      folderPath,
+      swarmId,
+      taskId,
+      provider,
+      model,
+    }),
+
+  stopSwarmRun: (swarmId: string) => invoke<boolean>('stop_swarm_run', { swarmId }),
+
+  deleteSwarmRun: (folderPath: string, swarmId: string) =>
+    invoke<SwarmRun[]>('delete_swarm_run', { folderPath, swarmId }),
+
+  mergeSwarmWorktrees: (
+    folderPath: string,
+    swarmId: string,
+    verifyCommand?: string | null
+  ) =>
+    invoke<SwarmMergeReport>('merge_swarm_worktrees', {
+      folderPath,
+      swarmId,
+      verifyCommand: verifyCommand ?? null,
+    }),
+
+  exportSwarmToCanvas: (folderPath: string, swarmId: string) =>
+    invoke<FlowGraph>('export_swarm_to_canvas', { folderPath, swarmId }),
+
+  listOpenDesktopWindows: () => invoke<DesktopWindowInfo[]>('list_open_desktop_windows'),
+
+  captureDesktopContext: (params: {
+    windowTitle?: string | null;
+    processName?: string | null;
+    includeClipboard: boolean;
+    includeScreenshot: boolean;
+  }) =>
+    invoke<DesktopContextSnapshot>('capture_desktop_context', {
+      windowTitle: params.windowTitle ?? null,
+      processName: params.processName ?? null,
+      includeClipboard: params.includeClipboard,
+      includeScreenshot: params.includeScreenshot,
+    }),
+
+  getLspStatus: (folderPath: string) =>
+    invoke<LspServerStatus[]>('get_lsp_status', { folderPath }),
+
+  lspCheckFile: (folderPath: string, relPath: string, content: string) =>
+    invoke<WorkspaceDiagnostic[]>('lsp_check_file', { folderPath, relPath, content }),
+
+  lspHoverSymbol: (folderPath: string, relPath: string, line: number, col: number) =>
+    invoke<LspHoverInfo | null>('lsp_hover_symbol', { folderPath, relPath, line, col }),
+
+  refreshCodeIndex: (folderPath: string) =>
+    invoke<CodeIndexStatus>('refresh_code_index', { folderPath }),
+
+  searchSemanticCodebase: (folderPath: string, query: string, limit?: number) =>
+    invoke<SemanticCodeChunk[]>('search_semantic_codebase', {
+      folderPath,
+      query,
+      limit: limit ?? 10,
+    }),
+
+  getRemoteCompanionStatus: () => invoke<RemoteCompanionStatus>('get_remote_companion_status'),
+
+  startRemoteCompanion: (config: RemoteCompanionConfig) =>
+    invoke<RemoteCompanionStatus>('start_remote_companion', { config }),
+
+  stopRemoteCompanion: () => invoke<RemoteCompanionStatus>('stop_remote_companion'),
+
+  onSwarmUpdated: (handler: (run: SwarmRun) => void): Promise<UnlistenFn> =>
+    safeListen<SwarmRun>('axonweft:swarm-updated', handler),
+
+  onOpenQuickLauncher: (handler: () => void): Promise<UnlistenFn> =>
+    safeListen<unknown>('axonweft:open-quick-launcher', () => handler()),
+
+  onInboxAlert: (
+    handler: (payload: { kind: string; title: string; swarmId?: string; missionId?: string }) => void
+  ): Promise<UnlistenFn> =>
+    safeListen('axonweft:inbox-alert', handler),
 
   onRunManifest: (handler: (manifest: RunManifest) => void): Promise<UnlistenFn> =>
     safeListen<RunManifest>('run://manifest', handler),

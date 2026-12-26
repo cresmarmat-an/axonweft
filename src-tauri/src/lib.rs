@@ -1,20 +1,27 @@
 pub mod backends;
 pub mod browser;
+pub mod code_index;
 pub mod compiler;
+pub mod desktop;
 pub mod devtools;
 pub mod diagnostics;
 pub mod engine;
 pub mod error;
 pub mod files;
 pub mod git;
+pub mod lsp;
 pub mod mcp_bridge;
 pub mod memory;
 pub mod orchestrator;
 pub mod privacy;
 pub mod process;
+pub mod projects;
+pub mod remote;
+pub mod scheduler;
 pub mod security;
 pub mod skills;
 pub mod storage;
+pub mod swarm;
 pub mod symbols;
 pub mod system_info;
 pub mod tasks;
@@ -28,6 +35,8 @@ pub mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use crate::backends::local_ai::{discover_local_ai_endpoints, start_or_test_local_ai};
 use crate::backends::{
@@ -113,20 +122,44 @@ use crate::timeline::{
     list_missions, list_run_manifests, list_timeline_entries, restore_timeline_entry,
     send_webhook_notification, upsert_mission,
 };
+use crate::code_index::{build_or_refresh_code_index, search_semantic_codebase as search_code_index};
+use crate::desktop::{
+    capture_desktop_context as desktop_capture_context,
+    list_open_desktop_windows as desktop_list_windows, start_global_hotkey_listener,
+};
+use crate::lsp::LspManager;
+use crate::projects::{
+    create_general_project as projects_create, delete_general_project as projects_delete,
+    import_file_to_project as projects_import_file, list_general_projects as projects_list,
+    update_general_project as projects_update,
+};
+use crate::remote::RemoteCompanionManager;
+use crate::scheduler::{compute_next_run_at, start_mission_scheduler};
+use crate::swarm::{
+    delete_agent_persona as swarm_delete_persona, delete_swarm_run as swarm_delete_run,
+    export_swarm_to_flow_graph, hot_swap_swarm_worker_model as swarm_hot_swap,
+    launch_swarm_run as swarm_launch_run, list_agent_personas as swarm_list_personas,
+    list_swarm_runs as swarm_list_runs, load_swarm_run as swarm_load_run,
+    merge_swarm_worktrees as swarm_merge_worktrees, save_agent_persona as swarm_save_persona,
+    steer_swarm_worker as swarm_steer_worker, toggle_pause_swarm_worker as swarm_toggle_pause,
+    SwarmManager,
+};
 use crate::types::{
-    AdversarialResult, ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult,
-    ChatAttachment, ChatMessage, ChatSession, CodeSymbol, CompareArenaResult, CompareModelTarget,
-    CompiledSpec, CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult,
-    DependencyAuditIssue, EnvCheckEntry, FileEntry, FilePreview, FlowContinuationState, FlowGraph,
-    FlowNode, GitBranchInfo, GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary,
+    AdversarialResult, AgentPersona, ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult,
+    ChatAttachment, ChatMessage, ChatSession, CodeIndexStatus, CodeSymbol, CompareArenaResult,
+    CompareModelTarget, CompiledSpec, CustomApiProviderConfig, CustomCliConfig,
+    CustomCliTestResult, DependencyAuditIssue, DesktopContextSnapshot, DesktopWindowInfo,
+    EnvCheckEntry, FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode,
+    GeneralProject, GitBranchInfo, GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary,
     HttpPlaygroundRequest, HttpPlaygroundResponse, JuryResult, LocalAiActionResult,
-    LocalAiEndpointStatus, McpProbeResult, McpServerConfig, MediaFilePayload, MissionRecord,
-    NodeDriftBadge, PersonalMemory, PinnedDoc, ProjectConfig, ProjectMemory, ProviderDetection,
-    ProviderQuotaUsage, RunManifest, RunRecord, SearchMatch, SkillInfo, SnapshotMeta,
-    SqliteQueryResult, SqliteTableSummary, StagedUpdateInfo, SubagentRunSummary, SubagentSpec,
-    SystemHardwareInfo, TelemetrySummary, TimelineEntry, TurnRevertResult, UpdateCheckResult,
-    VoiceRecordingResult, WebhookConfig, WorkflowCanvas, WorkspaceDiagnostic, WorkspaceLoadResult,
-    WslDistroInfo,
+    LocalAiEndpointStatus, LspHoverInfo, LspServerStatus, McpProbeResult, McpServerConfig,
+    MediaFilePayload, MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, ProjectConfig,
+    ProjectMemory, ProviderDetection, ProviderQuotaUsage, RemoteCompanionConfig,
+    RemoteCompanionStatus, RunManifest, RunRecord, SearchMatch, SemanticCodeChunk, SkillInfo,
+    SnapshotMeta, SqliteQueryResult, SqliteTableSummary, StagedUpdateInfo, SubagentRunSummary,
+    SubagentSpec, SwarmMergeReport, SwarmRun, SystemHardwareInfo, TelemetrySummary, TimelineEntry,
+    TurnRevertResult, UpdateCheckResult, VoiceRecordingResult, WebhookConfig, WorkflowCanvas,
+    WorkspaceDiagnostic, WorkspaceLoadResult, WslDistroInfo,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
@@ -146,6 +179,9 @@ pub struct AppState {
     pub tasks: BackgroundTaskManager,
     pub engine: ExecutionEngine,
     pub voice: VoiceDictationManager,
+    pub swarm: Arc<SwarmManager>,
+    pub lsp: LspManager,
+    pub remote: RemoteCompanionManager,
     pub bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
     pub diagnostics: Arc<DiagnosticsLogger>,
 }
@@ -193,6 +229,16 @@ fn open_workspace(
         if let Some(ref handle) = *guard {
             handle.set_active_workspace(root.clone());
         }
+    }
+    state.remote.set_active_workspace(root.clone());
+    if load_global_config()
+        .map(|g| g.desktop.semantic_index_enabled)
+        .unwrap_or(true)
+    {
+        let root_for_idx = root.clone();
+        std::thread::spawn(move || {
+            let _ = build_or_refresh_code_index(&root_for_idx);
+        });
     }
 
     let (mut workflows, active_workflow_id) = load_workflows(&root)?;
@@ -1496,9 +1542,12 @@ fn list_workspace_missions(folder_path: String) -> AxonResult<Vec<MissionRecord>
 #[tauri::command]
 fn save_workspace_mission(
     folder_path: String,
-    mission: MissionRecord,
+    mut mission: MissionRecord,
 ) -> AxonResult<MissionRecord> {
     let root = canonicalize_root(Path::new(&folder_path))?;
+    if mission.enabled && mission.next_run_at.is_none() {
+        mission.next_run_at = compute_next_run_at(&mission.schedule, chrono::Utc::now());
+    }
     upsert_mission(&root, mission)
 }
 
@@ -1530,6 +1579,257 @@ async fn request_local_autocomplete(
     local_fim_autocomplete(&global, &prefix, &suffix, &language).await
 }
 
+#[tauri::command]
+fn list_general_projects() -> AxonResult<Vec<GeneralProject>> {
+    projects_list()
+}
+
+#[tauri::command]
+fn create_general_project(
+    name: String,
+    description: String,
+    instructions: String,
+    icon_color: Option<String>,
+) -> AxonResult<GeneralProject> {
+    projects_create(&name, &description, &instructions, icon_color.as_deref())
+}
+
+#[tauri::command]
+fn update_general_project(
+    project_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    instructions: Option<String>,
+    pinned_urls: Option<Vec<String>>,
+) -> AxonResult<GeneralProject> {
+    projects_update(
+        &project_id,
+        name.as_deref(),
+        description.as_deref(),
+        instructions.as_deref(),
+        pinned_urls,
+    )
+}
+
+#[tauri::command]
+fn delete_general_project(project_id: String) -> AxonResult<Vec<GeneralProject>> {
+    projects_delete(&project_id)
+}
+
+#[tauri::command]
+fn import_file_to_project(project_id: String, source_path: String) -> AxonResult<GeneralProject> {
+    projects_import_file(&project_id, &source_path)
+}
+
+#[tauri::command]
+fn list_agent_personas(folder_path: Option<String>) -> AxonResult<Vec<AgentPersona>> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_list_personas(p)
+}
+
+#[tauri::command]
+fn save_agent_persona(
+    folder_path: Option<String>,
+    scope: String,
+    persona: AgentPersona,
+) -> AxonResult<AgentPersona> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_save_persona(p, &scope, persona)
+}
+
+#[tauri::command]
+fn delete_agent_persona(
+    folder_path: Option<String>,
+    persona_id: String,
+) -> AxonResult<Vec<AgentPersona>> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_delete_persona(p, &persona_id)
+}
+
+#[tauri::command]
+fn list_swarm_runs(folder_path: String) -> AxonResult<Vec<SwarmRun>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    swarm_list_runs(&root)
+}
+
+#[tauri::command]
+async fn launch_swarm_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    goal: String,
+    preset_id: Option<String>,
+    persona_ids: Vec<String>,
+    use_worktrees: bool,
+) -> AxonResult<SwarmRun> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    swarm_launch_run(
+        app,
+        state.engine.clone(),
+        state.swarm.clone(),
+        folder_path,
+        goal,
+        preset_id,
+        persona_ids,
+        use_worktrees,
+    )
+    .await
+}
+
+#[tauri::command]
+fn steer_swarm_worker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    swarm_id: String,
+    task_id: String,
+    instruction: String,
+) -> AxonResult<SwarmRun> {
+    swarm_steer_worker(&app, &state.swarm, &folder_path, &swarm_id, &task_id, &instruction)
+}
+
+#[tauri::command]
+fn toggle_pause_swarm_worker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    swarm_id: String,
+    task_id: String,
+    paused: bool,
+) -> AxonResult<SwarmRun> {
+    swarm_toggle_pause(&app, &state.swarm, &folder_path, &swarm_id, &task_id, paused)
+}
+
+#[tauri::command]
+fn hot_swap_swarm_worker_model(
+    app: AppHandle,
+    folder_path: String,
+    swarm_id: String,
+    task_id: String,
+    provider: String,
+    model: String,
+) -> AxonResult<SwarmRun> {
+    swarm_hot_swap(&app, &folder_path, &swarm_id, &task_id, &provider, &model)
+}
+
+#[tauri::command]
+fn stop_swarm_run(state: State<'_, AppState>, swarm_id: String) -> bool {
+    state.swarm.stop_swarm(&swarm_id)
+}
+
+#[tauri::command]
+fn delete_swarm_run(folder_path: String, swarm_id: String) -> AxonResult<Vec<SwarmRun>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    swarm_delete_run(&root, &swarm_id)
+}
+
+#[tauri::command]
+async fn merge_swarm_worktrees(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    swarm_id: String,
+    verify_command: Option<String>,
+) -> AxonResult<SwarmMergeReport> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    swarm_merge_worktrees(&app, &folder_path, &swarm_id, verify_command).await
+}
+
+#[tauri::command]
+fn export_swarm_to_canvas(folder_path: String, swarm_id: String) -> AxonResult<FlowGraph> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    let run = swarm_load_run(&root, &swarm_id)?;
+    Ok(export_swarm_to_flow_graph(&run))
+}
+
+#[tauri::command]
+fn list_open_desktop_windows() -> AxonResult<Vec<DesktopWindowInfo>> {
+    desktop_list_windows()
+}
+
+#[tauri::command]
+fn capture_desktop_context(
+    window_title: Option<String>,
+    process_name: Option<String>,
+    include_clipboard: bool,
+    include_screenshot: bool,
+) -> AxonResult<DesktopContextSnapshot> {
+    desktop_capture_context(window_title, process_name, include_clipboard, include_screenshot)
+}
+
+#[tauri::command]
+fn get_lsp_status(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> AxonResult<Vec<LspServerStatus>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    Ok(state.lsp.status(&root))
+}
+
+#[tauri::command]
+fn lsp_check_file(
+    state: State<'_, AppState>,
+    folder_path: String,
+    rel_path: String,
+    content: String,
+) -> AxonResult<Vec<WorkspaceDiagnostic>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    state.lsp.check_file_diagnostics(&root, &rel_path, &content)
+}
+
+#[tauri::command]
+fn lsp_hover_symbol(
+    state: State<'_, AppState>,
+    folder_path: String,
+    rel_path: String,
+    line: usize,
+    col: usize,
+) -> AxonResult<Option<LspHoverInfo>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    state.lsp.hover_symbol(&root, &rel_path, line, col)
+}
+
+#[tauri::command]
+fn refresh_code_index(folder_path: String) -> AxonResult<CodeIndexStatus> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    build_or_refresh_code_index(&root)
+}
+
+#[tauri::command]
+fn search_semantic_codebase(
+    folder_path: String,
+    query: String,
+    limit: Option<usize>,
+) -> AxonResult<Vec<SemanticCodeChunk>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    search_code_index(&root, &query, limit.unwrap_or(10))
+}
+
+#[tauri::command]
+fn get_remote_companion_status(state: State<'_, AppState>) -> RemoteCompanionStatus {
+    state.remote.status(&state.swarm)
+}
+
+#[tauri::command]
+async fn start_remote_companion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: RemoteCompanionConfig,
+) -> AxonResult<RemoteCompanionStatus> {
+    state
+        .remote
+        .start(app, state.engine.clone(), state.swarm.clone(), config)
+        .await
+}
+
+#[tauri::command]
+fn stop_remote_companion(state: State<'_, AppState>) -> RemoteCompanionStatus {
+    state.remote.stop();
+    state.remote.status(&state.swarm)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let diagnostics = Arc::new(
@@ -1550,6 +1850,9 @@ pub fn run() {
     let terminal = TerminalManager::default();
     let engine = ExecutionEngine::new(diagnostics.clone(), tasks.clone());
     let voice = VoiceDictationManager::default();
+    let swarm = Arc::new(SwarmManager::new());
+    let lsp = LspManager::new();
+    let remote = RemoteCompanionManager::new();
     let app_state = AppState {
         trust_store,
         watcher: WorkspaceWatcher::default(),
@@ -1557,6 +1860,9 @@ pub fn run() {
         tasks,
         engine,
         voice,
+        swarm,
+        lsp,
+        remote,
         bridge: Arc::new(Mutex::new(None)),
         diagnostics,
     };
@@ -1580,6 +1886,67 @@ pub fn run() {
                 state.engine.set_bridge(handle.clone());
                 if let Ok(mut guard) = state.bridge.lock() {
                     *guard = Some(handle);
+                }
+            }
+
+            start_global_hotkey_listener(app.handle().clone());
+            start_mission_scheduler(app.handle().clone(), state.engine.clone());
+
+            if let (Ok(open_i), Ok(quick_i), Ok(quit_i)) = (
+                MenuItem::with_id(app, "tray_open", "Open Axonweft", true, None::<&str>),
+                MenuItem::with_id(
+                    app,
+                    "tray_quick",
+                    "Quick Ask (Alt+Shift+Space)",
+                    true,
+                    None::<&str>,
+                ),
+                MenuItem::with_id(app, "tray_quit", "Quit Axonweft", true, None::<&str>),
+            ) {
+                if let Ok(menu) = Menu::with_items(app, &[&open_i, &quick_i, &quit_i]) {
+                    let mut builder = TrayIconBuilder::with_id("axonweft-tray")
+                        .menu(&menu)
+                        .tooltip("Axonweft")
+                        .on_menu_event(|app_h, ev| match ev.id.as_ref() {
+                            "tray_open" => {
+                                if let Some(w) = app_h.get_webview_window("main") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                            "tray_quick" => {
+                                if let Some(w) = app_h.get_webview_window("main") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                                let _ = app_h.emit("axonweft:open-quick-launcher", serde_json::json!({}));
+                            }
+                            "tray_quit" => {
+                                app_h.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                let app_h = tray.app_handle();
+                                if let Some(w) = app_h.get_webview_window("main") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                        });
+                    if let Some(icon) = app.default_window_icon().cloned() {
+                        builder = builder.icon(icon);
+                    }
+                    let _ = builder.build(app);
                 }
             }
             Ok(())
@@ -1720,6 +2087,33 @@ pub fn run() {
             remove_workspace_mission,
             launch_workspace_mission,
             request_local_autocomplete,
+            list_general_projects,
+            create_general_project,
+            update_general_project,
+            delete_general_project,
+            import_file_to_project,
+            list_agent_personas,
+            save_agent_persona,
+            delete_agent_persona,
+            list_swarm_runs,
+            launch_swarm_run,
+            steer_swarm_worker,
+            toggle_pause_swarm_worker,
+            hot_swap_swarm_worker_model,
+            stop_swarm_run,
+            delete_swarm_run,
+            merge_swarm_worktrees,
+            export_swarm_to_canvas,
+            list_open_desktop_windows,
+            capture_desktop_context,
+            get_lsp_status,
+            lsp_check_file,
+            lsp_hover_symbol,
+            refresh_code_index,
+            search_semantic_codebase,
+            get_remote_companion_status,
+            start_remote_companion,
+            stop_remote_companion,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Axonweft");
@@ -1729,6 +2123,9 @@ pub fn run() {
             close_all_browser_webviews(app_handle);
             let state = app_handle.state::<AppState>();
             state.voice.stop(None);
+            state.swarm.stop_all();
+            state.lsp.shutdown_all();
+            state.remote.stop();
             state.engine.stop_active();
             state.tasks.stop_all();
             state.terminal.kill_all();

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Brain,
+  CheckCircle2,
   Columns2,
   FileCode2,
   FilePenLine,
@@ -18,6 +19,7 @@ import {
   Settings,
   SlidersHorizontal,
   Terminal,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -37,6 +39,8 @@ interface DockWorkspaceProps {
 const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
   canvas: Network,
   chat: MessageSquare,
+  swarm: Users,
+  review: CheckCircle2,
   files: FolderTree,
   editor: FilePenLine,
   memory: Brain,
@@ -48,11 +52,13 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
 };
 
 const ACTIVITY_RAIL_ITEMS: { id: PanelId; label: string; shortcut: string }[] = [
-  { id: 'chat', label: 'AI Chat', shortcut: 'Ctrl+1' },
+  { id: 'chat', label: 'Chat', shortcut: 'Ctrl+1' },
   { id: 'files', label: 'Files', shortcut: 'Ctrl+2' },
+  { id: 'swarm', label: 'Team', shortcut: 'Ctrl+4' },
+  { id: 'review', label: 'Review', shortcut: 'Ctrl+5' },
   { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+`' },
-  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+5' },
-  { id: 'canvas', label: 'Workflows', shortcut: 'Ctrl+6' },
+  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+7' },
+  { id: 'canvas', label: 'Flows', shortcut: 'Ctrl+8' },
 ];
 
 /*
@@ -148,7 +154,7 @@ function PanelHeader({
       onPointerDown={(ev) => {
         if (!isMultiTabs) startPanelPointerDrag(ev, targetId);
       }}
-      className={`group/pheader h-[36px] shrink-0 px-3 bg-white/[0.025] border-b border-[var(--border)] flex items-center justify-between gap-2 select-none ${
+      className={`group/pheader h-[36px] shrink-0 px-3 bg-white/[0.025] shadow-[0_2px_8px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 select-none ${
         !isMultiTabs ? 'cursor-grab active:cursor-grabbing' : ''
       }`}
     >
@@ -165,8 +171,8 @@ function PanelHeader({
                 title={`Click to focus, drag to dock ${PANEL_LABELS[pid]}`}
                 className={`group/ptab h-7 pl-2.5 pr-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
                   selected
-                    ? 'bg-[var(--card)] text-[var(--foreground)] font-medium border border-[var(--card-border)]'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-card/50 border border-transparent'
+                    ? 'glass-pill text-[var(--foreground)] font-medium'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
                 }`}
               >
                 <Icon
@@ -359,7 +365,7 @@ function DockZone({
   */
   const hideRedundantHeader =
     panelIds.length === 1 &&
-    (activeId === 'chat' || totalOpenPanels === 1) &&
+    (activeId === 'chat' || activeId === 'swarm' || activeId === 'review' || totalOpenPanels === 1) &&
     maximizedPanel === null;
 
   const zoneDepthClass =

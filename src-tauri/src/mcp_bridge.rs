@@ -706,6 +706,26 @@ async fn dispatch_bridge_tool(
                 },
             }
         }
+        "axonweft_semantic_search" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+            match crate::code_index::search_semantic_codebase(&root, query, limit) {
+                Ok(chunks) => BridgeRpcResponse {
+                    ok: true,
+                    text: serde_json::to_string_pretty(&chunks).unwrap_or_else(|_| "[]".to_string()),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
         other => BridgeRpcResponse {
             ok: false,
             text: format!("Unknown Axonweft bridge tool: {other}"),
@@ -936,6 +956,18 @@ pub fn mcp_tool_definitions() -> serde_json::Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        },
+        {
+            "name": "axonweft_semantic_search",
+            "description": "Search the local hybrid AST/BM25 codebase index for the most relevant functions, classes, and snippets matching a natural-language query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query or concept." },
+                    "limit": { "type": "integer", "description": "Max chunks to return (default 8)." }
+                },
+                "required": ["query"]
             }
         }
     ])

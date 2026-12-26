@@ -668,6 +668,13 @@ impl ExecutionEngine {
                 memory_block = format!("{pblock}{memory_block}");
             }
         }
+        if global.desktop.semantic_index_enabled && user_prompt.trim().len() >= 10 {
+            if let Some(sem_block) =
+                crate::code_index::build_semantic_context_block(&root, &user_prompt, 3200)
+            {
+                memory_block = format!("{memory_block}\n{sem_block}");
+            }
+        }
         if !tagged_doc_ids.is_empty() {
             let mut docs_section = String::from("## Session-Pinned External Docs (@docs)\n");
             let mut added_docs = false;
@@ -1382,6 +1389,14 @@ impl ExecutionEngine {
             let pblock = build_personal_memory_prompt_block(&pm);
             if !pblock.is_empty() {
                 memory_block = format!("{pblock}{memory_block}");
+            }
+        }
+        if global.desktop.semantic_index_enabled && !spec.markdown.is_empty() {
+            let q: String = spec.markdown.chars().take(320).collect();
+            if let Some(sem_block) =
+                crate::code_index::build_semantic_context_block(&root, &q, 2800)
+            {
+                memory_block = format!("{memory_block}\n{sem_block}");
             }
         }
 

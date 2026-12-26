@@ -85,6 +85,7 @@ export function DevToolsDrawer() {
   const [missionPrompt, setMissionPrompt] = useState('');
   const [missionVerify, setMissionVerify] = useState(config?.verifyCommand ?? '');
   const [missionWorktree, setMissionWorktree] = useState(true);
+  const [missionSchedule, setMissionSchedule] = useState('manual');
   const [missionRunningId, setMissionRunningId] = useState<string | null>(null);
 
   const dbCandidates = files
@@ -214,7 +215,9 @@ export function DevToolsDrawer() {
       maxTurns: 20,
       maxMinutes: 30,
       status: 'queued',
-      summary: 'Launching...',
+      summary: missionSchedule === 'manual' ? 'Launching...' : `Scheduled (${missionSchedule})`,
+      schedule: missionSchedule,
+      enabled: missionSchedule !== 'manual',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -222,9 +225,15 @@ export function DevToolsDrawer() {
     setMissionTitle('');
     setMissionPrompt('');
     try {
-      await tauriApi.launchWorkspaceMission(rootPath, mission);
-      await refreshMissions();
-      showToast(`Mission "${mission.title}" finished`, 'success');
+      if (missionSchedule !== 'manual') {
+        await tauriApi.saveWorkspaceMission(rootPath, mission);
+        await refreshMissions();
+        showToast(`Saved scheduled task "${mission.title}" (${missionSchedule})`, 'success');
+      } else {
+        await tauriApi.launchWorkspaceMission(rootPath, mission);
+        await refreshMissions();
+        showToast(`Mission "${mission.title}" finished`, 'success');
+      }
     } catch (err) {
       showToast(formatIpcError(err), 'error');
     } finally {
@@ -664,13 +673,24 @@ export function DevToolsDrawer() {
                   placeholder="Verify command (optional)"
                   className="flex-1 min-w-[180px] h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
                 />
+                <select
+                  value={missionSchedule}
+                  onChange={(ev) => setMissionSchedule(ev.target.value)}
+                  className="h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                >
+                  <option value="manual">Run Now</option>
+                  <option value="every:30m">Every 30m</option>
+                  <option value="hourly">Every Hour</option>
+                  <option value="daily:09:00">Daily 09:00</option>
+                  <option value="weekdays:09:00">Weekdays 09:00</option>
+                </select>
                 <label className="flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={missionWorktree}
                     onChange={(ev) => setMissionWorktree(ev.target.checked)}
                   />
-                  <span>Isolated Git worktree</span>
+                  <span>Safe branch</span>
                 </label>
                 <button
                   type="button"
@@ -679,7 +699,7 @@ export function DevToolsDrawer() {
                   className="h-8 px-3.5 rounded-xl glass-gem text-xs font-medium flex items-center gap-1.5 disabled:opacity-40"
                 >
                   {missionRunningId ? <Loader2 size={12} className="animate-spin" /> : <Rocket size={12} />}
-                  <span>Launch Mission</span>
+                  <span>{missionSchedule === 'manual' ? 'Run Now' : 'Save Schedule'}</span>
                 </button>
               </div>
             </div>

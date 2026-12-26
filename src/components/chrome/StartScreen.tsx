@@ -3,9 +3,13 @@ import {
   ArrowDownToLine,
   FolderOpen,
   Loader2,
+  MessageSquarePlus,
+  Mic,
+  Plus,
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { tauriApi } from '../../lib/tauriApi';
@@ -27,6 +31,12 @@ export function StartScreen() {
   const providers = useWorkspaceStore((s) => s.providers);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
   const updateState = useWorkspaceStore((s) => s.updateState);
+  const generalProjects = useWorkspaceStore((s) => s.generalProjects);
+  const createGeneralProject = useWorkspaceStore((s) => s.createGeneralProject);
+  const deleteGeneralProject = useWorkspaceStore((s) => s.deleteGeneralProject);
+  const openGeneralProject = useWorkspaceStore((s) => s.openGeneralProject);
+  const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
+  const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openWorkspaceFolder = useWorkspaceStore((s) => s.openWorkspaceFolder);
   const removeRecentFolder = useWorkspaceStore((s) => s.removeRecentFolder);
@@ -37,6 +47,34 @@ export function StartScreen() {
   const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
 
   const [wslDistros, setWslDistros] = useState<WslDistroInfo[]>([]);
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projName, setProjName] = useState('');
+  const [projDesc, setProjDesc] = useState('');
+  const [projInst, setProjInst] = useState('');
+
+  const handleQuickChat = async () => {
+    const existing = generalProjects.find((p) => p.slug === 'quick-chat');
+    if (existing) {
+      await openGeneralProject(existing);
+      return;
+    }
+    const created = await createGeneralProject(
+      'Quick Chat',
+      'Everyday chat, notes, and docs (no Git needed)',
+      ''
+    );
+    if (created) await openGeneralProject(created);
+  };
+
+  const handleCreateProject = async () => {
+    if (!projName.trim()) return;
+    const created = await createGeneralProject(projName.trim(), projDesc.trim(), projInst.trim());
+    setProjName('');
+    setProjDesc('');
+    setProjInst('');
+    setCreatingProject(false);
+    if (created) await openGeneralProject(created);
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
@@ -129,6 +167,22 @@ export function StartScreen() {
         <nav aria-label="Start actions" className="space-y-1">
           <button
             type="button"
+            onClick={() => void handleQuickChat()}
+            className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-4 transition-all duration-150"
+          >
+            <span className="flex items-center gap-3 text-[14px] font-medium text-[var(--foreground)]">
+              <MessageSquarePlus
+                size={15}
+                strokeWidth={1.8}
+                className="text-[var(--accent)] opacity-90 group-hover:opacity-100 transition-opacity shrink-0"
+              />
+              <span>Start Chatting</span>
+            </span>
+            <span className="text-[11px] text-muted-foreground/75">No folder needed</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void openFolderPicker()}
             className="group w-full px-3.5 py-2.5 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-4 transition-all duration-150"
           >
@@ -138,13 +192,39 @@ export function StartScreen() {
                 strokeWidth={1.8}
                 className="text-[var(--accent)] opacity-85 group-hover:opacity-100 transition-opacity shrink-0"
               />
-              <span>Open Folder</span>
+              <span>Open Code Folder</span>
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
               <kbd className="glass-keycap min-w-[38px] h-[24px] px-2 text-[10.5px]">CTRL</kbd>
               <kbd className="glass-keycap min-w-[24px] h-[24px] px-2 text-[10.5px]">O</kbd>
             </span>
           </button>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => setQuickLauncherOpen(true)}
+              className="group px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 transition-all duration-150"
+            >
+              <span className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--foreground)]">
+                <Sparkles size={14} className="text-[var(--accent)] shrink-0" />
+                <span>Quick Ask</span>
+              </span>
+              <span className="font-mono text-[10px] text-muted-foreground/70">Alt+Shift+Space</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLiveVoiceOpen(true)}
+              className="group px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 transition-all duration-150"
+            >
+              <span className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--foreground)]">
+                <Mic size={14} className="text-[var(--accent)] shrink-0" />
+                <span>Live Voice</span>
+              </span>
+              <span className="font-mono text-[10px] text-muted-foreground/70">Hands-free</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -165,6 +245,100 @@ export function StartScreen() {
             </span>
           </button>
         </nav>
+
+        {/* Repo-Free Projects (Docs, Notes, Research & Chats) */}
+        <section aria-label="Projects" className="space-y-1.5">
+          <div className="px-3.5 flex items-center justify-between gap-2 text-[12.5px]">
+            <span className="text-muted-foreground/80">Projects (Docs &amp; Chats)</span>
+            <button
+              type="button"
+              onClick={() => setCreatingProject((v) => !v)}
+              className="font-mono text-[11.5px] text-muted-foreground/75 hover:text-[var(--accent)] inline-flex items-center gap-1 transition-colors"
+            >
+              <Plus size={11} />
+              <span>New Project</span>
+            </button>
+          </div>
+
+          {creatingProject && (
+            <div className="mx-2 rounded-2xl glass-card p-3 space-y-2 text-xs">
+              <input
+                value={projName}
+                onChange={(ev) => setProjName(ev.target.value)}
+                placeholder="Project name (e.g. Study Notes, Business Plan)"
+                className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <input
+                value={projDesc}
+                onChange={(ev) => setProjDesc(ev.target.value)}
+                placeholder="Short description (optional)"
+                className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <textarea
+                rows={2}
+                value={projInst}
+                onChange={(ev) => setProjInst(ev.target.value)}
+                placeholder="Custom AI rules for this project (optional)"
+                className="w-full p-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none resize-none"
+              />
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCreatingProject(false)}
+                  className="h-7 px-3 rounded-lg glass-pill text-xs text-[var(--muted-foreground)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!projName.trim()}
+                  onClick={() => void handleCreateProject()}
+                  className="h-7 px-3.5 rounded-lg glass-gem text-xs font-medium disabled:opacity-40"
+                >
+                  Create &amp; Open
+                </button>
+              </div>
+            </div>
+          )}
+
+          {generalProjects.length > 0 && (
+            <div className="space-y-0.5">
+              {generalProjects.slice(0, 6).map((p) => (
+                <div
+                  key={p.id}
+                  className="group relative flex items-center px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.42)] transition-all duration-150"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void openGeneralProject(p)}
+                    className="flex-1 min-w-0 flex items-center justify-between gap-4 text-left group-hover:pr-6"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: p.iconColor || '#4ad8ff' }}
+                      />
+                      <span className="text-[13.5px] font-medium text-[var(--foreground)] group-hover:text-[var(--accent)] truncate">
+                        {p.name}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11.5px] text-muted-foreground/70 truncate">
+                      {p.description || `${p.fileCount} file(s)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete project"
+                    onClick={() => void deleteGeneralProject(p.id)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] opacity-0 group-hover:opacity-100 hover:text-[var(--error)]"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
         {/* Open-air Providers list */}
         {enabledProviders.length > 0 && (

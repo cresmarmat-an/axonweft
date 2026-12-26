@@ -167,6 +167,7 @@ export function SettingsModal() {
   );
   const [skillScope, setSkillScope] = useState<'project' | 'global'>('project');
   const [skillGitUrl, setSkillGitUrl] = useState('');
+  const [settingsSearch, setSettingsSearch] = useState('');
   const [skillSearch, setSkillSearch] = useState('');
   const [showCreateSkill, setShowCreateSkill] = useState(false);
   const [newSkillName, setNewSkillName] = useState('');
@@ -214,16 +215,52 @@ export function SettingsModal() {
       className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[10px] flex items-center justify-center p-4"
     >
       <div className="w-full max-w-4xl h-[650px] max-h-[90vh] rounded-2xl glass-modal flex flex-col overflow-hidden">
-        <div className="h-12 px-5 shadow-[0_3px_10px_-6px_rgba(0,2,12,0.46)] bg-white/[0.02] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5 text-sm font-medium text-[var(--foreground)]">
+        <div className="h-12 px-5 shadow-[0_3px_10px_-6px_rgba(0,2,12,0.46)] bg-white/[0.02] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 text-sm font-medium text-[var(--foreground)] shrink-0">
             <Settings size={15} strokeWidth={1.75} className="text-[var(--accent)]" />
             <span>Settings</span>
           </div>
+
+          <div className="flex-1 max-w-xs relative">
+            <input
+              type="text"
+              value={settingsSearch}
+              onChange={(ev) => {
+                const q = ev.target.value;
+                setSettingsSearch(q);
+                const lower = q.trim().toLowerCase();
+                if (!lower) return;
+                if (/theme|font|color|radius|zoom|glass|dark|light|cursor/.test(lower)) {
+                  openSettings('appearance');
+                } else if (/privacy|secret|scrub|air|offline|trust|deny|audit|spend|cost|approve/.test(lower)) {
+                  openSettings('safety');
+                } else if (/git|dag|turn|compact|reset|sync|workspace/.test(lower)) {
+                  openSettings('workspace');
+                } else if (/voice|mic|whisper|mcp|skill|hook|webhook|phone|remote|lsp|index|update|macro|template/.test(lower)) {
+                  openSettings('extensions');
+                } else if (/model|cli|ollama|local|slot|failover|api|claude|codex|antigravity|gpu|autocomplete/.test(lower)) {
+                  openSettings('providers');
+                }
+              }}
+              placeholder="Find a setting (voice, theme, phone, local AI)..."
+              className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+            />
+            {settingsSearch && (
+              <button
+                type="button"
+                onClick={() => setSettingsSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+
           <button
             type="button"
             title="Close"
             onClick={closeSettings}
-            className="h-8 w-8 rounded-lg glass-pill flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            className="h-8 w-8 rounded-lg glass-pill flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
           >
             <X size={15} strokeWidth={1.75} />
           </button>

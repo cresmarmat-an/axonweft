@@ -210,6 +210,62 @@ export function CommandPaletteModal() {
 
     const base: PaletteItem[] = [
       {
+        id: 'quick-ask',
+        kind: 'command',
+        label: 'Quick Ask (Floating Companion Bar)',
+        hint: 'Alt+Shift+Space',
+        run: () => useWorkspaceStore.getState().setQuickLauncherOpen(true),
+      },
+      {
+        id: 'live-voice',
+        kind: 'command',
+        label: 'Live Voice (Hands-Free AI Voice)',
+        hint: 'Voice',
+        run: () => useWorkspaceStore.getState().setLiveVoiceOpen(true),
+      },
+      {
+        id: 'mode-chat',
+        kind: 'command',
+        label: 'Mode: Chat',
+        hint: 'Mode',
+        run: () => useLayoutStore.getState().setWorkspaceMode('chat'),
+      },
+      {
+        id: 'mode-build',
+        kind: 'command',
+        label: 'Mode: Code (Files + Editor + Terminal)',
+        hint: 'Mode',
+        run: () => useLayoutStore.getState().setWorkspaceMode('build'),
+      },
+      {
+        id: 'mode-swarm',
+        kind: 'command',
+        label: 'Mode: Team (Custom Agent Swarm)',
+        hint: 'Swarm',
+        run: () => useLayoutStore.getState().setWorkspaceMode('swarm'),
+      },
+      {
+        id: 'mode-canvas',
+        kind: 'command',
+        label: 'Mode: Flows (Visual Workflow Canvas)',
+        hint: 'Flows',
+        run: () => useLayoutStore.getState().setWorkspaceMode('canvas'),
+      },
+      {
+        id: 'mode-review',
+        kind: 'command',
+        label: 'Mode: Review Inbox (Changes & Approvals)',
+        hint: 'Review',
+        run: () => useLayoutStore.getState().setWorkspaceMode('review'),
+      },
+      {
+        id: 'refresh-code-index',
+        kind: 'command',
+        label: 'Refresh Smart Local Code Index',
+        hint: 'Index',
+        run: () => void useWorkspaceStore.getState().refreshCodeIndex(),
+      },
+      {
         id: 'open-folder',
         kind: 'command',
         label: 'Open Project Folder...',

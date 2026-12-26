@@ -29,14 +29,17 @@ import {
 import type {
   ActivityStep,
   AgentEvent,
+  AgentPersona,
   AppearanceConfig,
   ApprovalMode,
   BackgroundTaskInfo,
   BrowserFetchResult,
   BrowserTab,
+  ChatArtifact,
   ChatAttachment,
   ChatMessage,
   ChatSession,
+  CodeIndexStatus,
   CompiledSpec,
   DiffPayload,
   ExecutionMode,
@@ -45,8 +48,11 @@ import type {
   FlowContinuationState,
   FlowFrame,
   FlowGraph,
+  GeneralProject,
   GitWorkspaceStatus,
   GlobalConfig,
+  InboxAlert,
+  LspServerStatus,
   MediaFilePayload,
   MemoryTaskStatus,
   MissionRecord,
@@ -60,6 +66,8 @@ import type {
   ProviderDetection,
   ProviderQuotaUsage,
   ReasoningEffort,
+  RemoteCompanionConfig,
+  RemoteCompanionStatus,
   RunManifest,
   RunRecord,
   SearchMatch,
@@ -67,6 +75,8 @@ import type {
   SnapshotMeta,
   StagedUpdateInfo,
   SubagentRunSummary,
+  SwarmMergeReport,
+  SwarmRun,
   TurnSegment,
   UpdateCheckResult,
   UpdateProgressEvent,
@@ -228,6 +238,19 @@ interface WorkspaceStore {
   heatmapEnabled: boolean;
   replayStepIndex: number | null;
   highlightedSpecNodeId: string | null;
+
+  generalProjects: GeneralProject[];
+  agentPersonas: AgentPersona[];
+  swarmRuns: SwarmRun[];
+  activeSwarmId: string | null;
+  activeArtifact: ChatArtifact | null;
+  artifactHistory: ChatArtifact[];
+  quickLauncherOpen: boolean;
+  liveVoiceOpen: boolean;
+  inboxAlerts: InboxAlert[];
+  lspStatuses: LspServerStatus[];
+  codeIndexStatus: CodeIndexStatus | null;
+  remoteStatus: RemoteCompanionStatus | null;
 
   initializeApp: () => Promise<void>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<UpdateCheckResult | null>;
@@ -452,6 +475,39 @@ interface WorkspaceStore {
   setHighlightedSpecNodeId: (nodeId: string | null) => void;
   addRunManifest: (manifest: RunManifest) => void;
   upsertMissionState: (mission: MissionRecord) => void;
+
+  refreshGeneralProjects: () => Promise<void>;
+  createGeneralProject: (name: string, description: string, instructions: string, iconColor?: string) => Promise<GeneralProject | null>;
+  deleteGeneralProject: (projectId: string) => Promise<void>;
+  openGeneralProject: (project: GeneralProject) => Promise<void>;
+
+  refreshAgentPersonas: () => Promise<void>;
+  saveAgentPersona: (scope: 'project' | 'global', persona: AgentPersona) => Promise<void>;
+  deleteAgentPersona: (personaId: string) => Promise<void>;
+
+  refreshSwarmRuns: () => Promise<void>;
+  setActiveSwarmId: (id: string | null) => void;
+  launchSwarm: (params: { goal: string; presetId?: string | null; personaIds: string[]; useWorktrees: boolean }) => Promise<SwarmRun | null>;
+  steerSwarmWorker: (swarmId: string, taskId: string, instruction: string) => Promise<void>;
+  togglePauseSwarmWorker: (swarmId: string, taskId: string, paused: boolean) => Promise<void>;
+  hotSwapSwarmWorkerModel: (swarmId: string, taskId: string, provider: string, model: string) => Promise<void>;
+  stopSwarm: (swarmId: string) => Promise<void>;
+  deleteSwarm: (swarmId: string) => Promise<void>;
+  mergeSwarmWorktrees: (swarmId: string, verifyCommand?: string) => Promise<SwarmMergeReport | null>;
+  exportSwarmToCanvas: (swarmId: string) => Promise<void>;
+  handleSwarmUpdated: (run: SwarmRun) => void;
+
+  openArtifact: (artifact: ChatArtifact) => void;
+  closeArtifact: () => void;
+  setQuickLauncherOpen: (open: boolean) => void;
+  setLiveVoiceOpen: (open: boolean) => void;
+  pushInboxAlert: (alert: Omit<InboxAlert, 'id' | 'timestamp'>) => void;
+  dismissInboxAlert: (id: string) => void;
+  refreshLspStatus: () => Promise<void>;
+  refreshCodeIndex: () => Promise<void>;
+  refreshRemoteStatus: () => Promise<void>;
+  startRemoteCompanion: (cfg: RemoteCompanionConfig) => Promise<void>;
+  stopRemoteCompanion: () => Promise<void>;
 }
 
 let persistGraphTimer: number | null = null;
@@ -928,7 +984,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.2.0',
+  appVersion: '0.3.0',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1021,6 +1077,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   replayStepIndex: null,
   highlightedSpecNodeId: null,
 
+  generalProjects: [],
+  agentPersonas: [],
+  swarmRuns: [],
+  activeSwarmId: null,
+  activeArtifact: null,
+  artifactHistory: [],
+  quickLauncherOpen: false,
+  liveVoiceOpen: false,
+  inboxAlerts: [],
+  lspStatuses: [],
+  codeIndexStatus: null,
+  remoteStatus: null,
+
   initializeApp: async () => {
     if (!isTauriRuntime()) {
       const appearance = applyAppearanceToDom(get().appearance);
@@ -1031,7 +1100,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.2.0') : Promise.resolve('0.2.0'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.3.0') : Promise.resolve('0.3.0'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -1057,6 +1126,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshTasks(),
         get().refreshGitStatus(),
         get().refreshQuotaUsage(),
+        get().refreshGeneralProjects(),
+        get().refreshAgentPersonas(),
+        get().refreshRemoteStatus(),
       ]);
       if (isTauriRuntime()) {
         window.setTimeout(() => {
@@ -1493,6 +1565,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshTasks(),
         get().refreshGitStatus(),
         get().refreshQuotaUsage(),
+        get().refreshAgentPersonas(),
+        get().refreshSwarmRuns(),
+        get().refreshWorktrees(),
+        get().refreshMissions(),
+        get().refreshLspStatus(),
       ]);
       get().showToast(`Opened ${loaded.name}`, 'success');
     } catch (err) {
@@ -5298,4 +5375,333 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set((s) => ({
       missions: [mission, ...s.missions.filter((m) => m.id !== mission.id)],
     })),
+
+  refreshGeneralProjects: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const items = await tauriApi.listGeneralProjects();
+      set({ generalProjects: items });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  createGeneralProject: async (name, description, instructions, iconColor) => {
+    if (!isTauriRuntime()) {
+      const mock: GeneralProject = {
+        id: `proj-${Date.now().toString(36)}`,
+        name: name.trim(),
+        slug: name.trim().toLowerCase().replace(/\s+/g, '-'),
+        path: `~/Projects/${name.trim()}`,
+        description,
+        instructions,
+        iconColor: iconColor ?? '#4ad8ff',
+        fileCount: 0,
+        pinnedUrls: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      set((s) => ({ generalProjects: [mock, ...s.generalProjects] }));
+      return mock;
+    }
+    try {
+      const created = await tauriApi.createGeneralProject(name, description, instructions, iconColor);
+      set((s) => ({ generalProjects: [created, ...s.generalProjects] }));
+      await tauriApi.trustWorkspace(created.path).catch(() => {});
+      get().showToast(`Created project "${created.name}"`, 'success');
+      return created;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return null;
+    }
+  },
+
+  deleteGeneralProject: async (projectId) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({ generalProjects: s.generalProjects.filter((p) => p.id !== projectId) }));
+      return;
+    }
+    try {
+      const next = await tauriApi.deleteGeneralProject(projectId);
+      set({ generalProjects: next });
+      get().showToast('Deleted project');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  openGeneralProject: async (project) => {
+    useLayoutStore.getState().setWorkspaceMode('chat');
+    await get().openWorkspaceFolder(project.path);
+  },
+
+  refreshAgentPersonas: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const items = await tauriApi.listAgentPersonas(get().rootPath);
+      set({ agentPersonas: items });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  saveAgentPersona: async (scope, persona) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({
+        agentPersonas: [persona, ...s.agentPersonas.filter((p) => p.id !== persona.id)],
+      }));
+      return;
+    }
+    try {
+      await tauriApi.saveAgentPersona(get().rootPath, scope, persona);
+      await get().refreshAgentPersonas();
+      get().showToast(`Saved agent "${persona.name}"`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  deleteAgentPersona: async (personaId) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({ agentPersonas: s.agentPersonas.filter((p) => p.id !== personaId) }));
+      return;
+    }
+    try {
+      const next = await tauriApi.deleteAgentPersona(get().rootPath, personaId);
+      set({ agentPersonas: next });
+      get().showToast('Removed agent');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshSwarmRuns: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const runs = await tauriApi.listSwarmRuns(root);
+      set((s) => ({
+        swarmRuns: runs,
+        activeSwarmId: s.activeSwarmId ?? runs[0]?.id ?? null,
+      }));
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setActiveSwarmId: (activeSwarmId) => set({ activeSwarmId }),
+
+  launchSwarm: async ({ goal, presetId, personaIds, useWorktrees }) => {
+    const root = get().rootPath;
+    if (!root) {
+      get().showToast('Open a folder or project first', 'error');
+      return null;
+    }
+    if (!get().requireTrust(() => void get().launchSwarm({ goal, presetId, personaIds, useWorktrees }))) {
+      return null;
+    }
+    try {
+      const run = await tauriApi.launchSwarmRun({
+        folderPath: root,
+        goal,
+        presetId: presetId ?? null,
+        personaIds,
+        useWorktrees,
+      });
+      set((s) => ({
+        swarmRuns: [run, ...s.swarmRuns.filter((r) => r.id !== run.id)],
+        activeSwarmId: run.id,
+      }));
+      useLayoutStore.getState().setWorkspaceMode('swarm');
+      get().showToast(`Team started (${run.tasks.length} agents)`, 'success');
+      return run;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return null;
+    }
+  },
+
+  steerSwarmWorker: async (swarmId, taskId, instruction) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const updated = await tauriApi.steerSwarmWorker(root, swarmId, taskId, instruction);
+      get().handleSwarmUpdated(updated);
+      get().showToast('Sent live guidance to agent', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  togglePauseSwarmWorker: async (swarmId, taskId, paused) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const updated = await tauriApi.togglePauseSwarmWorker(root, swarmId, taskId, paused);
+      get().handleSwarmUpdated(updated);
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  hotSwapSwarmWorkerModel: async (swarmId, taskId, provider, model) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const updated = await tauriApi.hotSwapSwarmWorkerModel(root, swarmId, taskId, provider, model);
+      get().handleSwarmUpdated(updated);
+      get().showToast(`Switched agent model to ${model}`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  stopSwarm: async (swarmId) => {
+    try {
+      await tauriApi.stopSwarmRun(swarmId);
+      get().showToast('Stopped team run');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  deleteSwarm: async (swarmId) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const next = await tauriApi.deleteSwarmRun(root, swarmId);
+      set((s) => ({
+        swarmRuns: next,
+        activeSwarmId: s.activeSwarmId === swarmId ? (next[0]?.id ?? null) : s.activeSwarmId,
+      }));
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  mergeSwarmWorktrees: async (swarmId, verifyCommand) => {
+    const root = get().rootPath;
+    if (!root) return null;
+    try {
+      const report = await tauriApi.mergeSwarmWorktrees(root, swarmId, verifyCommand ?? null);
+      await Promise.all([get().refreshFiles(), get().refreshGitStatus(), get().refreshWorktrees()]);
+      get().showToast(report.summary, report.conflicts.length > 0 ? 'error' : 'success');
+      return report;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return null;
+    }
+  },
+
+  exportSwarmToCanvas: async (swarmId) => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const graph = await tauriApi.exportSwarmToCanvas(root, swarmId);
+      get().updateGraph(() => graph, true);
+      useLayoutStore.getState().setWorkspaceMode('canvas');
+      get().showToast('Sent team plan to Flows', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  handleSwarmUpdated: (run) =>
+    set((s) => ({
+      swarmRuns: [run, ...s.swarmRuns.filter((r) => r.id !== run.id)].slice(0, 30),
+    })),
+
+  openArtifact: (artifact) =>
+    set((s) => {
+      const existing = s.artifactHistory.filter((a) => a.id !== artifact.id);
+      const sameTitleCount = existing.filter((a) => a.title === artifact.title).length;
+      const versioned: ChatArtifact = {
+        ...artifact,
+        version: artifact.version || sameTitleCount + 1,
+      };
+      return {
+        activeArtifact: versioned,
+        artifactHistory: [versioned, ...existing].slice(0, 24),
+      };
+    }),
+
+  closeArtifact: () => set({ activeArtifact: null }),
+
+  setQuickLauncherOpen: (quickLauncherOpen) => set({ quickLauncherOpen }),
+
+  setLiveVoiceOpen: (liveVoiceOpen) => set({ liveVoiceOpen }),
+
+  pushInboxAlert: (alert) =>
+    set((s) => ({
+      inboxAlerts: [
+        {
+          ...alert,
+          id: `alert-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toISOString(),
+        },
+        ...s.inboxAlerts,
+      ].slice(0, 20),
+    })),
+
+  dismissInboxAlert: (id) =>
+    set((s) => ({ inboxAlerts: s.inboxAlerts.filter((a) => a.id !== id) })),
+
+  refreshLspStatus: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const statuses = await tauriApi.getLspStatus(root);
+      set({ lspStatuses: statuses });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshCodeIndex: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const st = await tauriApi.refreshCodeIndex(root);
+      set({ codeIndexStatus: st });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshRemoteStatus: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const st = await tauriApi.getRemoteCompanionStatus();
+      set({ remoteStatus: st });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  startRemoteCompanion: async (cfg) => {
+    try {
+      const st = await tauriApi.startRemoteCompanion(cfg);
+      set({ remoteStatus: st });
+      await get().updateGlobalConfig({
+        remoteCompanion: { ...cfg, enabled: true, token: st.token || cfg.token },
+      });
+      get().showToast('Phone control started', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  stopRemoteCompanion: async () => {
+    try {
+      const st = await tauriApi.stopRemoteCompanion();
+      set({ remoteStatus: st });
+      const prev = get().globalConfig?.remoteCompanion;
+      if (prev) {
+        await get().updateGlobalConfig({ remoteCompanion: { ...prev, enabled: false } });
+      }
+      get().showToast('Phone control stopped');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
 }));

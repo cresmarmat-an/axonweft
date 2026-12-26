@@ -55,9 +55,13 @@ export type CustomCliProtocol = 'acp' | 'ndjson' | 'plain';
 export type DirectApiVendor = 'anthropic' | 'openai' | 'gemini';
 export type HookEvent = 'SessionStart' | 'PreToolUse' | 'PostToolUse' | 'Stop';
 
+export type WorkspaceMode = 'chat' | 'build' | 'swarm' | 'canvas' | 'review';
+
 export type PanelId =
   | 'canvas'
   | 'chat'
+  | 'swarm'
+  | 'review'
   | 'files'
   | 'editor'
   | 'memory'
@@ -296,6 +300,21 @@ export interface ActionMacro {
   steps: string[];
 }
 
+export interface RemoteCompanionConfig {
+  enabled: boolean;
+  port: number;
+  allowLan: boolean;
+  token: string;
+}
+
+export interface DesktopConfig {
+  quickLauncherHotkey: string;
+  minimizeToTray: boolean;
+  lspEnabled: boolean;
+  semanticIndexEnabled: boolean;
+  liveVoiceBargeIn: boolean;
+}
+
 export interface GlobalConfig {
   schemaVersion: string;
   recentFolders: string[];
@@ -322,6 +341,8 @@ export interface GlobalConfig {
   onboardingCompleted?: boolean;
   localAutocompleteEnabled?: boolean;
   localAutocompleteModel?: string;
+  remoteCompanion?: RemoteCompanionConfig;
+  desktop?: DesktopConfig;
 }
 
 export interface LocalAiEndpointStatus {
@@ -1158,6 +1179,10 @@ export interface MissionRecord {
   maxMinutes: number;
   status: string;
   summary: string;
+  schedule?: string;
+  enabled?: boolean;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1166,4 +1191,166 @@ export interface WslDistroInfo {
   name: string;
   uncRoot: string;
   isDefault: boolean;
+}
+
+export interface AgentPersona {
+  id: string;
+  name: string;
+  role: string;
+  color: string;
+  description: string;
+  systemPrompt: string;
+  roleSlot?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  readOnly: boolean;
+  allowedPaths: string[];
+  pinnedSkills: string[];
+  builtIn: boolean;
+}
+
+export interface SwarmTask {
+  id: string;
+  title: string;
+  description: string;
+  personaId: string;
+  workerName: string;
+  status: string;
+  provider: string;
+  model: string;
+  worktreeId?: string | null;
+  worktreePath?: string | null;
+  branchName?: string | null;
+  paused: boolean;
+  steeringQueue: string[];
+  outputSummary: string;
+  touchedFiles: string[];
+  diffStat: string;
+  tokensUsed: number;
+  durationMs: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface SwarmMessage {
+  id: string;
+  timestamp: string;
+  fromAgent: string;
+  toAgent?: string | null;
+  kind: string;
+  content: string;
+}
+
+export interface SwarmRun {
+  id: string;
+  title: string;
+  goal: string;
+  presetId?: string | null;
+  status: string;
+  useWorktrees: boolean;
+  coordinatorProvider: string;
+  coordinatorModel: string;
+  tasks: SwarmTask[];
+  messages: SwarmMessage[];
+  mergeSummary?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SwarmMergeReport {
+  swarmId: string;
+  mergedBranches: string[];
+  conflicts: string[];
+  verifyPassed?: boolean | null;
+  verifyOutput: string;
+  summary: string;
+}
+
+export interface GeneralProject {
+  id: string;
+  name: string;
+  slug: string;
+  path: string;
+  description: string;
+  instructions: string;
+  iconColor: string;
+  fileCount: number;
+  pinnedUrls: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesktopWindowInfo {
+  pid: number;
+  title: string;
+  processName: string;
+}
+
+export interface DesktopContextSnapshot {
+  windowTitle?: string | null;
+  processName?: string | null;
+  clipboardText?: string | null;
+  screenshotBase64?: string | null;
+}
+
+export interface LspServerStatus {
+  language: string;
+  binary: string;
+  available: boolean;
+  running: boolean;
+  diagnosticCount: number;
+  detail: string;
+}
+
+export interface LspHoverInfo {
+  file: string;
+  line: number;
+  col: number;
+  contents: string;
+}
+
+export interface SemanticCodeChunk {
+  file: string;
+  symbol: string;
+  kind: string;
+  startLine: number;
+  endLine: number;
+  score: number;
+  snippet: string;
+}
+
+export interface CodeIndexStatus {
+  indexedFiles: number;
+  totalChunks: number;
+  updatedAt: string;
+}
+
+export interface RemoteCompanionStatus {
+  running: boolean;
+  url?: string | null;
+  lanUrl?: string | null;
+  token: string;
+  activeWorkspace?: string | null;
+  pendingApprovals: number;
+  activeSwarms: number;
+}
+
+export interface ChatArtifact {
+  id: string;
+  messageId: string;
+  title: string;
+  kind: 'html' | 'svg' | 'mermaid' | 'markdown' | 'code';
+  language: string;
+  content: string;
+  version: number;
+  createdAt: string;
+}
+
+export interface InboxAlert {
+  id: string;
+  kind: 'swarm' | 'automation' | 'approval' | 'info';
+  title: string;
+  timestamp: string;
+  swarmId?: string;
+  missionId?: string;
 }

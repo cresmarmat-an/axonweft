@@ -8,6 +8,8 @@ import { DockWorkspace } from './components/dock/DockWorkspace';
 import { ArenaModal } from './components/modals/ArenaModal';
 import { CommandPaletteModal } from './components/modals/CommandPaletteModal';
 import { FullDiffModal } from './components/modals/FullDiffModal';
+import { LiveVoiceOverlay } from './components/modals/LiveVoiceOverlay';
+import { QuickLauncherModal } from './components/modals/QuickLauncherModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { ShortcutsModal } from './components/modals/ShortcutsModal';
 import { BrowserPanel } from './components/panels/BrowserPanel';
@@ -17,8 +19,10 @@ import { EditorPanel } from './components/panels/EditorPanel';
 import { FilesPanel } from './components/panels/FilesPanel';
 import { InspectorPanel } from './components/panels/InspectorPanel';
 import { MemoryPanel } from './components/panels/MemoryPanel';
+import { ReviewPanel } from './components/panels/ReviewPanel';
 import { RunsPanel } from './components/panels/RunsPanel';
 import { SpecPanel } from './components/panels/SpecPanel';
+import { SwarmPanel } from './components/panels/SwarmPanel';
 import { TerminalPanel } from './components/panels/TerminalPanel';
 import { ToastViewport } from './components/ui/ToastViewport';
 import { tauriApi } from './lib/tauriApi';
@@ -49,6 +53,9 @@ export function App() {
   const setFlowContinuation = useWorkspaceStore((s) => s.setFlowContinuation);
   const addRunManifest = useWorkspaceStore((s) => s.addRunManifest);
   const upsertMissionState = useWorkspaceStore((s) => s.upsertMissionState);
+  const handleSwarmUpdated = useWorkspaceStore((s) => s.handleSwarmUpdated);
+  const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
+  const pushInboxAlert = useWorkspaceStore((s) => s.pushInboxAlert);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
@@ -126,6 +133,21 @@ export function App() {
     );
     bind(tauriApi.onRunManifest(addRunManifest));
     bind(tauriApi.onMissionUpdated(upsertMissionState));
+    bind(tauriApi.onSwarmUpdated(handleSwarmUpdated));
+    bind(tauriApi.onOpenQuickLauncher(() => setQuickLauncherOpen(true)));
+    bind(
+      tauriApi.onInboxAlert((ev) => {
+        pushInboxAlert({
+          kind:
+            ev.kind === 'swarm' || ev.kind === 'automation' || ev.kind === 'approval'
+              ? ev.kind
+              : 'info',
+          title: ev.title,
+          swarmId: ev.swarmId,
+          missionId: ev.missionId,
+        });
+      })
+    );
     bind(tauriApi.onUpdateProgress(handleUpdateProgress));
 
     return () => {
@@ -151,6 +173,9 @@ export function App() {
     setFlowContinuation,
     addRunManifest,
     upsertMissionState,
+    handleSwarmUpdated,
+    setQuickLauncherOpen,
+    pushInboxAlert,
     handleUpdateProgress,
   ]);
 
@@ -209,6 +234,11 @@ export function App() {
       const tag = (document.activeElement?.tagName ?? '').toUpperCase();
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
+      if (ev.altKey && ev.shiftKey && ev.code === 'Space') {
+        ev.preventDefault();
+        setQuickLauncherOpen(!useWorkspaceStore.getState().quickLauncherOpen);
+        return;
+      }
       if (
         mod &&
         (ev.key === '=' || ev.key === '+' || ev.code === 'Equal' || ev.code === 'NumpadAdd')
@@ -301,6 +331,10 @@ export function App() {
         return <CanvasPanel />;
       case 'chat':
         return <ChatPanel />;
+      case 'swarm':
+        return <SwarmPanel />;
+      case 'review':
+        return <ReviewPanel />;
       case 'files':
         return <FilesPanel />;
       case 'editor':
@@ -331,6 +365,8 @@ export function App() {
       <TrustModal />
       <SettingsModal />
       <ArenaModal />
+      <QuickLauncherModal />
+      <LiveVoiceOverlay />
       <CommandPaletteModal />
       <ShortcutsModal />
       <FullDiffModal />

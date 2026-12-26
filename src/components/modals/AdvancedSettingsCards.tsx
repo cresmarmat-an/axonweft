@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
+  ChevronDown,
+  ChevronRight,
   Cpu,
+  Database,
   Download,
   FileCheck2,
   HardDrive,
@@ -15,6 +18,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Zap,
@@ -624,7 +628,23 @@ export function ExtensionsV2Section() {
   const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
   const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
   const showToast = useWorkspaceStore((s) => s.showToast);
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
+  const lspStatuses = useWorkspaceStore((s) => s.lspStatuses);
+  const codeIndexStatus = useWorkspaceStore((s) => s.codeIndexStatus);
+  const remoteStatus = useWorkspaceStore((s) => s.remoteStatus);
+  const refreshLspStatus = useWorkspaceStore((s) => s.refreshLspStatus);
+  const refreshCodeIndex = useWorkspaceStore((s) => s.refreshCodeIndex);
+  const startRemoteCompanion = useWorkspaceStore((s) => s.startRemoteCompanion);
+  const stopRemoteCompanion = useWorkspaceStore((s) => s.stopRemoteCompanion);
 
+  const [showMorePro, setShowMorePro] = useState(false);
+  const [remotePort, setRemotePort] = useState(
+    String(globalConfig?.remoteCompanion?.port ?? 47821)
+  );
+  const [remoteLan, setRemoteLan] = useState(
+    Boolean(globalConfig?.remoteCompanion?.allowLan)
+  );
+  const [indexing, setIndexing] = useState(false);
   const [warmingVoice, setWarmingVoice] = useState(false);
   const [voiceWarmStatus, setVoiceWarmStatus] = useState('');
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -1013,6 +1033,204 @@ export function ExtensionsV2Section() {
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Collapsible Pro Desktop, Phone Control, LSP & Fast Index Section */}
+      <div className="rounded-2xl glass-card p-4 space-y-3">
+        <button
+          type="button"
+          onClick={() => setShowMorePro((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 text-left"
+        >
+          <div className="flex items-center gap-2">
+            <Smartphone size={13} className="text-[var(--accent)]" />
+            <div>
+              <div className="font-medium text-[var(--foreground)]">
+                Phone Control, Live Code Checks &amp; Smart Search
+              </div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                Approve tasks from your phone, live LSP error checks, and instant local code index.
+              </div>
+            </div>
+          </div>
+          {showMorePro ? (
+            <ChevronDown size={14} className="text-[var(--muted-foreground)]" />
+          ) : (
+            <ChevronRight size={14} className="text-[var(--muted-foreground)]" />
+          )}
+        </button>
+
+        {showMorePro && (
+          <div className="space-y-3 pt-1">
+            {/* Remote Phone Companion */}
+            <div className="rounded-xl glass-well p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="font-medium text-[var(--foreground)]">
+                    Phone / Remote Approval Page
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Approve edits or guide an Agent Team from your phone on the same Wi-Fi.
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    value={remotePort}
+                    onChange={(ev) => setRemotePort(ev.target.value)}
+                    className="w-20 h-7 px-2 rounded-lg glass-card font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                  />
+                  <label className="flex items-center gap-1 text-[11px] text-[var(--muted-foreground)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={remoteLan}
+                      onChange={(ev) => setRemoteLan(ev.target.checked)}
+                    />
+                    <span>Wi-Fi</span>
+                  </label>
+                  {remoteStatus?.running ? (
+                    <button
+                      type="button"
+                      onClick={() => void stopRemoteCompanion()}
+                      className="h-7 px-3 rounded-lg bg-error/15 text-[var(--error)] text-[11px] font-medium"
+                    >
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void startRemoteCompanion({
+                          enabled: true,
+                          port: Number(remotePort) || 47821,
+                          allowLan: remoteLan,
+                          token: globalConfig?.remoteCompanion?.token ?? '',
+                        })
+                      }
+                      className="h-7 px-3 rounded-lg glass-gem text-[11px] font-medium"
+                    >
+                      Start
+                    </button>
+                  )}
+                </div>
+              </div>
+              {remoteStatus?.running && (remoteStatus.lanUrl || remoteStatus.url) && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg glass-card font-mono text-[11px]">
+                  <span className="truncate text-[var(--success)]">
+                    {remoteStatus.lanUrl || remoteStatus.url}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = remoteStatus.lanUrl || remoteStatus.url || '';
+                      void navigator.clipboard.writeText(u);
+                      showToast('Copied phone control link', 'success');
+                    }}
+                    className="text-[var(--accent)] shrink-0"
+                  >
+                    Copy
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Live LSP & Local Hybrid Code Index */}
+            <div className="rounded-xl glass-well p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--foreground)]">
+                  <Database size={12} className="text-[var(--accent)]" />
+                  <span>Live Code Checks (LSP) &amp; Smart Search Index</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!rootPath}
+                    onClick={() => void refreshLspStatus()}
+                    className="h-6 px-2 rounded-lg glass-pill text-[11px] disabled:opacity-45"
+                  >
+                    Check LSP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!rootPath || indexing}
+                    onClick={async () => {
+                      setIndexing(true);
+                      await refreshCodeIndex();
+                      setIndexing(false);
+                      showToast('Refreshed local code index', 'success');
+                    }}
+                    className="h-6 px-2.5 rounded-lg glass-pill text-[11px] flex items-center gap-1 disabled:opacity-45"
+                  >
+                    {indexing ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
+                    <span>Index Now</span>
+                  </button>
+                </div>
+              </div>
+              {codeIndexStatus && (
+                <div className="font-mono text-[11px] text-[var(--accent)]">
+                  Indexed {codeIndexStatus.indexedFiles} files ({codeIndexStatus.totalChunks} code blocks)
+                </div>
+              )}
+              <div className="flex flex-wrap gap-3 text-[11px] text-[var(--muted-foreground)]">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={globalConfig?.desktop?.lspEnabled !== false}
+                    onChange={(ev) =>
+                      void updateGlobalConfig({
+                        desktop: {
+                          quickLauncherHotkey: globalConfig?.desktop?.quickLauncherHotkey ?? 'Alt+Shift+Space',
+                          minimizeToTray: Boolean(globalConfig?.desktop?.minimizeToTray),
+                          lspEnabled: ev.target.checked,
+                          semanticIndexEnabled: globalConfig?.desktop?.semanticIndexEnabled !== false,
+                          liveVoiceBargeIn: globalConfig?.desktop?.liveVoiceBargeIn !== false,
+                        },
+                      })
+                    }
+                  />
+                  <span>Live LSP checks on save</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={globalConfig?.desktop?.semanticIndexEnabled !== false}
+                    onChange={(ev) =>
+                      void updateGlobalConfig({
+                        desktop: {
+                          quickLauncherHotkey: globalConfig?.desktop?.quickLauncherHotkey ?? 'Alt+Shift+Space',
+                          minimizeToTray: Boolean(globalConfig?.desktop?.minimizeToTray),
+                          lspEnabled: globalConfig?.desktop?.lspEnabled !== false,
+                          semanticIndexEnabled: ev.target.checked,
+                          liveVoiceBargeIn: globalConfig?.desktop?.liveVoiceBargeIn !== false,
+                        },
+                      })
+                    }
+                  />
+                  <span>Auto smart-code context in Chat &amp; Team</span>
+                </label>
+              </div>
+              {lspStatuses.length > 0 && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {lspStatuses.map((s) => (
+                    <div
+                      key={s.language}
+                      className="px-2.5 py-1.5 rounded-lg glass-card flex items-center justify-between text-[11px]"
+                    >
+                      <span className="font-mono text-[var(--foreground)] capitalize">{s.language}</span>
+                      <span
+                        className={`font-mono text-[10px] ${
+                          s.available ? 'text-[var(--success)]' : 'text-[var(--muted-foreground)]'
+                        }`}
+                      >
+                        {s.running ? 'active' : s.available ? 'ready' : 'fallback'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

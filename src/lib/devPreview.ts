@@ -120,9 +120,37 @@ export function maybeHydrateDevPreview() {
   if (mode === 'start') {
     useWorkspaceStore.setState({
       initialized: true,
-      appVersion: '0.1.5',
+      appVersion: '0.3.0',
       globalConfig: baseGlobal,
       providers,
+      generalProjects: [
+        {
+          id: 'proj-notes',
+          name: 'Product Ideas & Docs',
+          slug: 'product-ideas',
+          path: '~/.axonweft/projects/product-ideas',
+          description: 'Specs, PDFs, and daily planning',
+          instructions: 'Keep answers clear and simple.',
+          iconColor: '#4ad8ff',
+          fileCount: 4,
+          pinnedUrls: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'proj-research',
+          name: 'AI Benchmarks',
+          slug: 'ai-benchmarks',
+          path: '~/.axonweft/projects/ai-benchmarks',
+          description: 'Model notes and comparisons',
+          instructions: '',
+          iconColor: '#32d78d',
+          fileCount: 2,
+          pinnedUrls: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
       rootPath: null,
     });
     return;
@@ -233,11 +261,185 @@ export function App() {
 }
 `;
 
-  useLayoutStore.getState().applyPreset('default');
+  const sampleMessages = [
+    {
+      id: 'm-demo-1',
+      timestamp: nowIso,
+      role: 'user' as const,
+      text: 'Design a clean payment checkout flow and draw a quick diagram I can preview.',
+      attachments: [],
+      activitySteps: [],
+      segments: [],
+    },
+    {
+      id: 'm-demo-2',
+      timestamp: nowIso,
+      role: 'assistant' as const,
+      meta: 'claude / claude-sonnet-5-5',
+      durationMs: 3400,
+      text: [
+        'Done! I mapped the checkout flow with automatic retry safety and a clear webhook step. Click **Checkout Flow** below to preview or tweak the diagram live.',
+        '',
+        '```mermaid',
+        'graph TD',
+        '  A[Cart Summary] --> B[Validate Card]',
+        '  B --> C[Charge Payment]',
+        '  C --> D[Verify Webhook]',
+        '  D --> E[Order Receipt]',
+        '```',
+      ].join('\n'),
+      attachments: [],
+      activitySteps: [
+        {
+          kind: 'edit',
+          label: 'Updated src/checkout/flow.ts',
+          target: 'src/checkout/flow.ts',
+          status: 'done',
+        },
+      ],
+      segments: [],
+    },
+  ];
+
+  const sampleSwarm = {
+    id: 'swarm-demo-1',
+    title: 'Add Team Billing & Usage Page',
+    goal: 'Build the billing settings screen, backend invoice API, and run verification tests.',
+    presetId: 'fullstack-sprint',
+    status: 'running',
+    useWorktrees: true,
+    coordinatorProvider: 'claude',
+    coordinatorModel: 'claude-sonnet-5-5',
+    tasks: [
+      {
+        id: 't-arch',
+        title: 'Architect: Plan & Design',
+        description: 'Map schema and endpoints for invoices and plan limits.',
+        personaId: 'architect',
+        workerName: 'Architect',
+        status: 'done',
+        provider: 'claude',
+        model: 'claude-opus-5-5',
+        branchName: null,
+        paused: false,
+        steeringQueue: [],
+        outputSummary: 'Mapped 3 files: src/pages/Billing.tsx, src-tauri/src/billing.rs, and tests.',
+        touchedFiles: [],
+        diffStat: '',
+        tokensUsed: 4200,
+        durationMs: 8100,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 't-ui',
+        title: 'UI Builder: Frontend & UX',
+        description: 'Build the Liquid Glass billing cards and plan switcher.',
+        personaId: 'frontend',
+        workerName: 'UI Builder',
+        status: 'running',
+        provider: 'antigravity',
+        model: 'gemini-4-neon-high',
+        worktreeId: 'wt-ui',
+        branchName: 'axonweft/swarm-ui-builder',
+        paused: false,
+        steeringQueue: [],
+        outputSummary: 'Building responsive billing cards and invoice history list...',
+        touchedFiles: ['src/pages/Billing.tsx', 'src/components/PlanCard.tsx'],
+        diffStat: '+148 / -12',
+        tokensUsed: 6800,
+        durationMs: 14200,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 't-be',
+        title: 'Backend Builder: API & Logic',
+        description: 'Add invoice API handlers and webhook validation.',
+        personaId: 'backend',
+        workerName: 'Backend Builder',
+        status: 'done',
+        provider: 'codex',
+        model: 'gpt-6.3-astra',
+        worktreeId: 'wt-be',
+        branchName: 'axonweft/swarm-backend',
+        paused: false,
+        steeringQueue: [],
+        outputSummary: 'Added invoice endpoint, signature check, and 6 unit tests (all passing).',
+        touchedFiles: ['src-tauri/src/billing.rs'],
+        diffStat: '+214 / -4',
+        tokensUsed: 9100,
+        durationMs: 19500,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 't-qa',
+        title: 'QA Tester: Tests & Proof',
+        description: 'Verify build, unit tests, and checkout UI flows.',
+        personaId: 'qa',
+        workerName: 'QA Tester',
+        status: 'queued',
+        provider: 'local_ai',
+        model: 'gemma-4-E2B-it-Q8_0',
+        branchName: null,
+        paused: false,
+        steeringQueue: [],
+        outputSummary: 'Waiting for UI Builder to finish before running test suite.',
+        touchedFiles: [],
+        diffStat: '',
+        tokensUsed: 0,
+        durationMs: 0,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    messages: [
+      {
+        id: 'sm-1',
+        timestamp: nowIso,
+        fromAgent: 'Coordinator',
+        toAgent: null,
+        kind: 'plan',
+        content: 'Split goal into 4 parallel agent tasks using isolated Git branches.',
+      },
+      {
+        id: 'sm-2',
+        timestamp: nowIso,
+        fromAgent: 'Architect',
+        toAgent: 'UI Builder',
+        kind: 'handoff',
+        content: 'Schema ready. Use PlanCard glass style with zero borders.',
+      },
+      {
+        id: 'sm-3',
+        timestamp: nowIso,
+        fromAgent: 'Backend Builder',
+        toAgent: 'Coordinator',
+        kind: 'handoff',
+        content: 'Finished invoice API (+214 / -4). All 6 Rust tests pass.',
+      },
+    ],
+    mergeSummary: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  if (mode === 'swarm') {
+    useLayoutStore.getState().setWorkspaceMode('swarm');
+  } else if (mode === 'canvas') {
+    useLayoutStore.getState().setWorkspaceMode('canvas');
+  } else if (mode === 'review') {
+    useLayoutStore.getState().setWorkspaceMode('review');
+  } else if (mode === 'build') {
+    useLayoutStore.getState().setWorkspaceMode('build');
+  } else {
+    useLayoutStore.getState().setWorkspaceMode('chat');
+  }
 
   useWorkspaceStore.setState({
     initialized: true,
-    appVersion: '0.1.5',
+    appVersion: '0.3.0',
     globalConfig: baseGlobal,
     providers,
     rootPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an\\axonweft',
@@ -245,10 +447,37 @@ export function App() {
     parentPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an',
     trusted: true,
     gitBranch: 'main',
+    gitStatus: {
+      isRepo: true,
+      branch: 'main',
+      changes: [
+        { path: 'src/pages/Billing.tsx', code: 'M', staged: false, untracked: false },
+        { path: 'src-tauri/src/billing.rs', code: 'A', staged: true, untracked: false },
+      ],
+    },
     files,
-    chatSessions: sessions,
+    chatSessions: [
+      { ...sessions[0], messages: sampleMessages },
+      ...sessions.slice(1),
+    ],
     activeChatSessionId: 'sess-main',
-    chat: [],
+    chat: sampleMessages,
+    swarmRuns: [sampleSwarm],
+    activeSwarmId: sampleSwarm.id,
+    activeArtifact:
+      mode === 'workspace'
+        ? {
+            id: 'art-demo-1',
+            messageId: 'm-demo-2',
+            title: 'Checkout Flow',
+            kind: 'mermaid',
+            language: 'mermaid',
+            content:
+              'graph TD\n  A[Cart Summary] --> B[Validate Card]\n  B --> C[Charge Payment]\n  C --> D[Verify Webhook]\n  D --> E[Order Receipt]',
+            version: 1,
+            createdAt: nowIso,
+          }
+        : null,
     selectedFilePath: 'src/App.tsx',
     openFilePaths: ['src/App.tsx'],
     filePreview: {
