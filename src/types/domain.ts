@@ -3,7 +3,41 @@ export type NodeType = 'node' | 'trigger' | 'decision' | 'action' | 'error' | 'c
 export interface NodePort {
   id: string;
   label: string;
+  artifactType?: string | null;
 }
+
+export interface NodeGuardrails {
+  allowedPaths?: string[];
+  maxChangedLines?: number | null;
+  forbidNewDependencies?: boolean;
+  maxLoops?: number | null;
+}
+
+export interface FlowFrame {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  accentColor?: string | null;
+  files?: string[];
+  skills?: string[];
+  modelSlot?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  localOnly?: boolean;
+  guardrails?: NodeGuardrails | null;
+}
+
+export interface WorkflowVariable {
+  key: string;
+  description?: string;
+  defaultValue: string;
+  value: string;
+}
+
+export type NodeExecutionKind = 'ai' | 'gate' | 'review' | 'fanout' | 'subflow';
 
 export type NodeRunState =
   | 'idle'
@@ -53,6 +87,12 @@ export interface FlowNode {
   verifyCommand?: string | null;
   provider?: string | null;
   model?: string | null;
+  modelSlot?: string | null;
+  executionKind?: NodeExecutionKind | string;
+  gateCommand?: string | null;
+  gateExpectRegex?: string | null;
+  subflowId?: string | null;
+  guardrails?: NodeGuardrails | null;
   runState: NodeRunState;
 }
 
@@ -68,6 +108,8 @@ export interface FlowGraph {
   schemaVersion: string;
   nodes: FlowNode[];
   edges: FlowEdge[];
+  frames?: FlowFrame[];
+  variables?: WorkflowVariable[];
 }
 
 export interface CustomCliConfig {
@@ -207,6 +249,53 @@ export interface AppearanceConfig {
 
 export type LocalAiBackendId = 'auto' | 'lmstudio' | 'ollama' | 'llamacpp' | 'custom';
 
+export interface RoleSlotBinding {
+  providerId: string;
+  model: string;
+}
+
+export interface RoutingConfig {
+  roleSlots: Record<string, RoleSlotBinding>;
+  failoverChain: RoleSlotBinding[];
+  autoFailoverOnQuota: boolean;
+  autoRouteExploreToFast: boolean;
+  smartVerifyEscalation: boolean;
+}
+
+export interface PrivacyConfig {
+  scrubOutboundSecrets: boolean;
+  customScrubPatterns: string[];
+  airGappedMode: boolean;
+}
+
+export interface VoiceConfig {
+  whisperModel: string;
+  pushToTalkAutoSend: boolean;
+  readBackSummaries: boolean;
+}
+
+export interface WebhookConfig {
+  enabled: boolean;
+  url: string;
+  notifyOnComplete: boolean;
+  notifyOnQuota: boolean;
+  notifyOnReviewGate: boolean;
+}
+
+export interface PromptTemplate {
+  id: string;
+  slashName: string;
+  title: string;
+  body: string;
+}
+
+export interface ActionMacro {
+  id: string;
+  name: string;
+  description: string;
+  steps: string[];
+}
+
 export interface GlobalConfig {
   schemaVersion: string;
   recentFolders: string[];
@@ -224,6 +313,15 @@ export interface GlobalConfig {
   autoUpdate?: boolean;
   layoutJson?: unknown;
   appearance?: AppearanceConfig;
+  routing?: RoutingConfig;
+  privacy?: PrivacyConfig;
+  voice?: VoiceConfig;
+  webhook?: WebhookConfig;
+  promptTemplates?: PromptTemplate[];
+  actionMacros?: ActionMacro[];
+  onboardingCompleted?: boolean;
+  localAutocompleteEnabled?: boolean;
+  localAutocompleteModel?: string;
 }
 
 export interface LocalAiEndpointStatus {
@@ -484,12 +582,21 @@ export interface LintIssue {
   nodeId?: string | null;
 }
 
+export interface CompiledNodeSection {
+  nodeId: string;
+  heading: string;
+  startLine: number;
+  endLine: number;
+  estimatedTokens: number;
+}
+
 export interface CompiledSpec {
   markdown: string;
   hash: string;
   estimatedTokens: number;
   lintIssues: LintIssue[];
   orderedNodeIds: string[];
+  nodeSections?: CompiledNodeSection[];
 }
 
 export interface FileEntry {
@@ -518,7 +625,10 @@ export interface ChatSession {
   taggedFiles: string[];
   taggedNodeIds: string[];
   taggedWorkflows?: string[];
+  taggedDocIds?: string[];
   pinnedAgents?: string[];
+  worktreeId?: string | null;
+  forkedFromSessionId?: string | null;
   contextUsed: number;
   contextSize: number;
   sessionInputTokens: number;
@@ -761,4 +871,299 @@ export interface ModelUsageStats {
   weeklyResetsAt: string | null;
   lastProvider: string | null;
   lastModel: string | null;
+}
+
+export interface NodeManifestEntry {
+  nodeId: string;
+  title: string;
+  executionKind: string;
+  provider: string;
+  model: string;
+  status: string;
+  durationMs: number;
+  estimatedTokens: number;
+  estimatedCostUsd: number;
+  checkpointId?: string | null;
+  verifyExitCode?: number | null;
+  touchedFiles: string[];
+  outputExcerpt: string;
+  handoffJson?: unknown;
+  guardrailViolations: string[];
+}
+
+export interface RunManifest {
+  runId: string;
+  workflowId: string;
+  workflowName: string;
+  startedAt: string;
+  completedAt: string;
+  specHash: string;
+  gitHeadBefore?: string | null;
+  gitHeadAfter?: string | null;
+  status: string;
+  totalDurationMs: number;
+  totalEstimatedTokens: number;
+  totalEstimatedCostUsd: number;
+  nodes: NodeManifestEntry[];
+  manifestSha256: string;
+}
+
+export interface WorktreeInfo {
+  id: string;
+  label: string;
+  path: string;
+  branch: string;
+  createdAt: string;
+  changedFiles: string[];
+}
+
+export interface CompareModelTarget {
+  provider: string;
+  model: string;
+  label?: string | null;
+}
+
+export interface CompareModelResult {
+  provider: string;
+  model: string;
+  label: string;
+  worktreeId?: string | null;
+  status: string;
+  output: string;
+  diff: string;
+  touchedFiles: string[];
+  verifyPassed?: boolean | null;
+  verifyOutput?: string | null;
+  durationMs: number;
+  estimatedTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface CompareArenaResult {
+  id: string;
+  prompt: string;
+  verifyCommand?: string | null;
+  results: CompareModelResult[];
+}
+
+export interface JuryModelAnswer {
+  provider: string;
+  model: string;
+  response: string;
+  durationMs: number;
+  status: string;
+}
+
+export interface JuryResult {
+  prompt: string;
+  answers: JuryModelAnswer[];
+  synthesis: string;
+}
+
+export interface AdversarialRound {
+  round: number;
+  builderSummary: string;
+  breakerFindings: string;
+  issuesFound: boolean;
+  verifyPassed?: boolean | null;
+}
+
+export interface AdversarialResult {
+  builderLabel: string;
+  breakerLabel: string;
+  status: string;
+  rounds: AdversarialRound[];
+}
+
+export interface PersonalMemory {
+  codingStyle: string;
+  preferredStack: string[];
+  commitConventions: string;
+  globalRules: string[];
+  updatedAt: string;
+}
+
+export interface PinnedDoc {
+  id: string;
+  title: string;
+  url: string;
+  byteSize: number;
+  updatedAt: string;
+  excerpt: string;
+}
+
+export interface CodeSymbol {
+  name: string;
+  kind: string;
+  file: string;
+  line: number;
+  signature: string;
+}
+
+export interface WorkspaceDiagnostic {
+  tool: string;
+  severity: string;
+  file: string;
+  line: number;
+  col: number;
+  message: string;
+}
+
+export interface LocalModelRecommendation {
+  name: string;
+  ollamaTag: string;
+  role: string;
+  minVramGb: number;
+  sizeLabel: string;
+  fitsHardware: boolean;
+  reason: string;
+}
+
+export interface SystemHardwareInfo {
+  cpuName: string;
+  cpuCores: number;
+  totalRamGb: number;
+  gpuName?: string | null;
+  gpuVramGb?: number | null;
+  recommendations: LocalModelRecommendation[];
+}
+
+export interface TelemetryRecord {
+  timestamp: string;
+  workspace: string;
+  provider: string;
+  model: string;
+  kind: string;
+  inputTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  estimatedCostUsd: number;
+  success: boolean;
+}
+
+export interface TelemetryProviderRollup {
+  provider: string;
+  runs: number;
+  tokens: number;
+  estimatedCostUsd: number;
+  avgDurationMs: number;
+}
+
+export interface TelemetrySummary {
+  totalRuns: number;
+  totalTokens: number;
+  totalEstimatedCostUsd: number;
+  successRatePct: number;
+  byProvider: TelemetryProviderRollup[];
+  recent: TelemetryRecord[];
+}
+
+export interface TimelineEntry {
+  id: string;
+  timestamp: string;
+  label: string;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface DependencyAuditIssue {
+  ecosystem: string;
+  package: string;
+  version: string;
+  severity: string;
+  message: string;
+}
+
+export interface HttpPlaygroundRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string | null;
+}
+
+export interface HttpPlaygroundResponse {
+  status: number;
+  durationMs: number;
+  headers: Record<string, string>;
+  body: string;
+  contentType: string;
+}
+
+export interface EnvCheckEntry {
+  key: string;
+  inEnv: boolean;
+  inExample: boolean;
+  maskedValue?: string | null;
+  status: string;
+}
+
+export interface SqliteTableSummary {
+  name: string;
+  columns: string[];
+  rowCount?: number | null;
+}
+
+export interface SqliteQueryResult {
+  columns: string[];
+  rows: string[][];
+  truncated: boolean;
+}
+
+export interface GitBranchInfo {
+  name: string;
+  isCurrent: boolean;
+  upstream?: string | null;
+}
+
+export interface GitPrInfo {
+  number: number;
+  title: string;
+  author: string;
+  state: string;
+  url: string;
+  diff: string;
+}
+
+export interface GraphDiffNodeChange {
+  nodeId: string;
+  title: string;
+  change: string;
+  details: string[];
+}
+
+export interface GraphDiffSummary {
+  addedNodes: number;
+  removedNodes: number;
+  modifiedNodes: number;
+  addedEdges: number;
+  removedEdges: number;
+  changes: GraphDiffNodeChange[];
+}
+
+export interface NodeDriftBadge {
+  nodeId: string;
+  changedFiles: string[];
+}
+
+export interface MissionRecord {
+  id: string;
+  title: string;
+  prompt: string;
+  provider: string;
+  model: string;
+  useWorktree: boolean;
+  worktreeId?: string | null;
+  verifyCommand?: string | null;
+  maxTurns: number;
+  maxMinutes: number;
+  status: string;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WslDistroInfo {
+  name: string;
+  uncRoot: string;
+  isDefault: boolean;
 }

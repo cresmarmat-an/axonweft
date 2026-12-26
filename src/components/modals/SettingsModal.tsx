@@ -41,6 +41,11 @@ import type {
   UiFontId,
 } from '../../types/domain';
 import { LiquidSlider } from '../ui/LiquidSlider';
+import {
+  ExtensionsV2Section,
+  PrivacyAuditTelemetrySection,
+  RoutingAndHardwareSection,
+} from './AdvancedSettingsCards';
 import { ProvidersSettingsSection } from './ProvidersSettingsSection';
 
 const TABS: { id: SettingsTab; label: string; Icon: typeof Cpu }[] = [
@@ -661,12 +666,15 @@ export function SettingsModal() {
             )}
 
             {tab === 'providers' && (
-              <ProvidersSettingsSection
-                onCloseSettings={closeSettings}
-                renderSwitch={(checked, onChange, title) => (
-                  <PillSwitch checked={checked} onChange={onChange} title={title} />
-                )}
-              />
+              <div className="space-y-4">
+                <ProvidersSettingsSection
+                  onCloseSettings={closeSettings}
+                  renderSwitch={(checked, onChange, title) => (
+                    <PillSwitch checked={checked} onChange={onChange} title={title} />
+                  )}
+                />
+                <RoutingAndHardwareSection />
+              </div>
             )}
 
             {tab === 'safety' && (
@@ -782,6 +790,8 @@ export function SettingsModal() {
                     </div>
                   )}
                 </div>
+
+                <PrivacyAuditTelemetrySection />
               </div>
             )}
 
@@ -907,15 +917,16 @@ export function SettingsModal() {
 
             {tab === 'extensions' && (
               <div className="space-y-3.5 text-xs">
+                <ExtensionsV2Section />
                 {config && (
                   <>
-                    <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2">
+                    <div className="rounded-2xl glass-card p-4 space-y-2.5">
                       <div className="font-medium text-[var(--foreground)]">Lifecycle Hooks</div>
                       <div className="flex items-center gap-1.5">
                         <select
                           value={hookEvent}
                           onChange={(ev) => setHookEvent(ev.target.value as HookEvent)}
-                          className="h-8 px-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)]"
+                          className="h-8 px-2.5 py-0 leading-normal rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                         >
                           <option value="SessionStart">SessionStart</option>
                           <option value="PreToolUse">PreToolUse</option>
@@ -926,7 +937,7 @@ export function SettingsModal() {
                           value={hookCommand}
                           onChange={(ev) => setHookCommand(ev.target.value)}
                           placeholder="Command (e.g. git status --short)"
-                          className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                          className="flex-1 h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
                         />
                         <button
                           type="button"
@@ -945,7 +956,7 @@ export function SettingsModal() {
                             });
                             setHookCommand('');
                           }}
-                          className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-[var(--foreground)]"
+                          className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)]"
                         >
                           Add
                         </button>
@@ -953,7 +964,7 @@ export function SettingsModal() {
                       {config.hooks.map((h) => (
                         <div
                           key={h.id}
-                          className="px-2.5 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] flex items-center justify-between gap-2"
+                          className="px-3 py-2 rounded-xl glass-well flex items-center justify-between gap-2"
                         >
                           <span className="font-mono text-[var(--foreground)] truncate">
                             [{h.event}] {h.command}
@@ -973,7 +984,7 @@ export function SettingsModal() {
                       ))}
                     </div>
 
-                    <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2.5">
+                    <div className="rounded-2xl glass-card p-4 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <div className="font-medium text-[var(--foreground)]">
@@ -992,7 +1003,7 @@ export function SettingsModal() {
                             <span>axonweft (Built-in Harness MCP)</span>
                           </div>
                           <div className="text-[11px] text-[var(--muted-foreground)] truncate">
-                            browser_open · browser_fetch · terminal_run · task_start · task_logs · task_stop
+                            browser_open · browser_fetch · browser_capture · symbols_search · diagnostics · terminal_run · task_*
                           </div>
                         </div>
                         <span className="px-1.5 py-0.5 rounded bg-[var(--card)] font-mono text-[11px] text-[var(--success)] shrink-0">
@@ -1005,13 +1016,13 @@ export function SettingsModal() {
                           value={mcpName}
                           onChange={(ev) => setMcpName(ev.target.value)}
                           placeholder="Name"
-                          className="w-28 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                          className="w-28 h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                         />
                         <input
                           value={mcpCmd}
                           onChange={(ev) => setMcpCmd(ev.target.value)}
                           placeholder="Command & args (e.g. npx -y @modelcontextprotocol/server-filesystem .)"
-                          className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                          className="flex-1 h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
                         />
                         <button
                           type="button"
@@ -1034,7 +1045,7 @@ export function SettingsModal() {
                             setMcpName('');
                             setMcpCmd('');
                           }}
-                          className="h-8 px-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)]"
+                          className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)]"
                         >
                           Add
                         </button>
@@ -1044,7 +1055,7 @@ export function SettingsModal() {
                         return (
                           <div
                             key={m.id}
-                            className="px-2.5 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1"
+                            className="px-3 py-2 rounded-xl glass-well space-y-1"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-mono text-[var(--foreground)] truncate">
@@ -1063,7 +1074,7 @@ export function SettingsModal() {
                                       },
                                     }));
                                   }}
-                                  className="h-6 px-2 rounded bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)] hover:border-[var(--muted-foreground)]"
+                                  className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
                                 >
                                   Test
                                 </button>
@@ -1107,7 +1118,7 @@ export function SettingsModal() {
                   </>
                 )}
 
-                <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] p-3.5 space-y-2.5">
+                <div className="rounded-2xl glass-card p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div>
                       <div className="font-medium text-[var(--foreground)]">
@@ -1121,7 +1132,7 @@ export function SettingsModal() {
                       <select
                         value={skillScope}
                         onChange={(ev) => setSkillScope(ev.target.value as 'project' | 'global')}
-                        className="h-7 px-2 rounded-md bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)]"
+                        className="h-8 px-2.5 py-0 leading-normal rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                       >
                         <option value="project">Project</option>
                         <option value="global">Global</option>
@@ -1130,7 +1141,7 @@ export function SettingsModal() {
                         type="button"
                         onClick={() => void refreshSkills()}
                         title="Rescan Skills"
-                        className="h-7 w-7 rounded-md bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                        className="h-8 w-8 rounded-xl glass-pill flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                       >
                         <RefreshCw size={12} strokeWidth={1.75} />
                       </button>
@@ -1142,7 +1153,7 @@ export function SettingsModal() {
                       value={skillGitUrl}
                       onChange={(ev) => setSkillGitUrl(ev.target.value)}
                       placeholder="Install from Git repo URL (https://github.com/...)"
-                      className="flex-1 min-w-[200px] h-8 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                      className="flex-1 min-w-[200px] h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1153,28 +1164,28 @@ export function SettingsModal() {
                         setSkillGitUrl('');
                         setInstallingSkill(false);
                       }}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--foreground)] text-[var(--background)] font-medium disabled:opacity-40"
+                      className="h-8 px-3 rounded-xl glass-gem font-medium disabled:opacity-40"
                     >
                       {installingSkill ? 'Installing...' : 'Install Git'}
                     </button>
                     <button
                       type="button"
                       onClick={() => void installSkillFromFolder(skillScope)}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)]"
+                      className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)]"
                     >
                       Import Folder
                     </button>
                     <button
                       type="button"
                       onClick={() => void installSkillFromFile(skillScope)}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)]"
+                      className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)]"
                     >
                       Import .md
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowCreateSkill((v) => !v)}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[var(--foreground)] flex items-center gap-1"
+                      className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)] flex items-center gap-1"
                     >
                       <Plus size={11} strokeWidth={2} />
                       <span>New</span>
@@ -1182,19 +1193,19 @@ export function SettingsModal() {
                   </div>
 
                   {showCreateSkill && (
-                    <div className="rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] p-2.5 space-y-2">
+                    <div className="rounded-xl glass-well p-3 space-y-2">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         <input
                           value={newSkillName}
                           onChange={(ev) => setNewSkillName(ev.target.value)}
                           placeholder="Skill Name (e.g. Strict Rust)"
-                          className="h-7 px-2 rounded bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                          className="h-8 px-2.5 rounded-lg glass-card text-xs text-[var(--foreground)] focus:outline-none"
                         />
                         <input
                           value={newSkillDesc}
                           onChange={(ev) => setNewSkillDesc(ev.target.value)}
                           placeholder="Short description"
-                          className="h-7 px-2 rounded bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                          className="h-8 px-2.5 rounded-lg glass-card text-xs text-[var(--foreground)] focus:outline-none"
                         />
                       </div>
                       <textarea
@@ -1202,13 +1213,13 @@ export function SettingsModal() {
                         value={newSkillBody}
                         onChange={(ev) => setNewSkillBody(ev.target.value)}
                         placeholder="Markdown instructions for this skill..."
-                        className="w-full p-2 rounded bg-[var(--background)] border border-[var(--card-border)] font-mono text-xs text-[var(--foreground)] focus:outline-none resize-y"
+                        className="w-full p-2.5 rounded-lg glass-card font-mono text-xs text-[var(--foreground)] focus:outline-none resize-y"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => setShowCreateSkill(false)}
-                          className="h-7 px-2.5 rounded border border-[var(--card-border)] text-[var(--muted-foreground)]"
+                          className="h-7 px-3 rounded-lg glass-pill text-[var(--muted-foreground)]"
                         >
                           Cancel
                         </button>
@@ -1222,7 +1233,7 @@ export function SettingsModal() {
                             setNewSkillBody('');
                             setShowCreateSkill(false);
                           }}
-                          className="h-7 px-3 rounded bg-[var(--foreground)] text-[var(--background)] font-medium disabled:opacity-40"
+                          className="h-7 px-3.5 rounded-lg glass-gem font-medium disabled:opacity-40"
                         >
                           Save Skill
                         </button>
@@ -1234,7 +1245,7 @@ export function SettingsModal() {
                     value={skillSearch}
                     onChange={(ev) => setSkillSearch(ev.target.value)}
                     placeholder="Filter discovered skills by name or source (claude, codex, project)..."
-                    className="w-full h-7 px-2.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none"
+                    className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                   />
 
                   <div className="max-h-56 overflow-y-auto hairline-scroll space-y-1.5 pr-0.5">
@@ -1251,7 +1262,7 @@ export function SettingsModal() {
                       .map((skill) => (
                         <div
                           key={skill.id}
-                          className="px-2.5 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] flex items-center justify-between gap-2"
+                          className="px-3 py-2 rounded-xl glass-well flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
@@ -1341,7 +1352,7 @@ export function SettingsModal() {
                         onChange={(ev) =>
                           void updateGlobalConfig({ updateChannel: ev.target.value })
                         }
-                        className="h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                        className="h-8 px-2.5 py-0 leading-normal rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
                       >
                         <option value="stable">Stable</option>
                         <option value="beta">Beta</option>

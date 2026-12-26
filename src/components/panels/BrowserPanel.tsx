@@ -3,6 +3,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   ExternalLink,
   Eye,
   FileSearch,
@@ -13,6 +14,7 @@ import {
   RotateCw,
   Smartphone,
   Tablet,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -20,6 +22,7 @@ import {
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { DevToolsDrawer } from './DevToolsDrawer';
 
 type ViewportPreset = 'full' | 'desktop' | 'tablet' | 'mobile' | 'custom';
 
@@ -37,6 +40,10 @@ export function BrowserPanel() {
   const stepBrowserTabZoom = useWorkspaceStore((s) => s.stepBrowserTabZoom);
   const navigateBrowser = useWorkspaceStore((s) => s.navigateBrowser);
   const browserAction = useWorkspaceStore((s) => s.browserAction);
+  const addInlineAttachment = useWorkspaceStore((s) => s.addInlineAttachment);
+  const showToast = useWorkspaceStore((s) => s.showToast);
+  const openPanel = useLayoutStore((s) => s.openPanel);
+  const [devToolsView, setDevToolsView] = useState(false);
 
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const paletteOpen = useWorkspaceStore((s) => s.paletteOpen);
@@ -84,7 +91,8 @@ export function BrowserPanel() {
       overlayBlockCount > 0 ||
       draggingPanel !== null ||
       resizingSash ||
-      draggingFrameWidth
+      draggingFrameWidth ||
+      devToolsView
   );
 
   const tabZoomPct = activeTab?.zoomPct ?? 100;
@@ -388,9 +396,12 @@ export function BrowserPanel() {
         <div className="h-7 p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            onClick={() => setBrowserTabMode(activeTab.id, 'preview')}
+            onClick={() => {
+              setDevToolsView(false);
+              setBrowserTabMode(activeTab.id, 'preview');
+            }}
             className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-              activeTab.mode === 'preview'
+              !devToolsView && activeTab.mode === 'preview'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
@@ -400,9 +411,12 @@ export function BrowserPanel() {
           </button>
           <button
             type="button"
-            onClick={() => setBrowserTabMode(activeTab.id, 'inspector')}
+            onClick={() => {
+              setDevToolsView(false);
+              setBrowserTabMode(activeTab.id, 'inspector');
+            }}
             className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-              activeTab.mode === 'inspector'
+              !devToolsView && activeTab.mode === 'inspector'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
@@ -410,7 +424,51 @@ export function BrowserPanel() {
             <FileSearch size={11} strokeWidth={1.75} />
             <span>Inspect</span>
           </button>
+          <button
+            type="button"
+            title="Built-in API Client, SQLite, .env, Diagnostics & CI Gate"
+            onClick={() => setDevToolsView((v) => !v)}
+            className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
+              devToolsView
+                ? 'glass-pill text-[var(--accent)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <Wrench size={11} strokeWidth={1.75} />
+            <span>Tools</span>
+          </button>
         </div>
+
+        <button
+          type="button"
+          title="Capture Browser Screenshot -> Vision Chat"
+          onClick={async () => {
+            try {
+              const rect = viewportRef.current?.getBoundingClientRect();
+              const x = Math.round((window.screenX || 0) + (rect?.left ?? 0));
+              const y = Math.round((window.screenY || 0) + (rect?.top ?? 0));
+              const w = Math.max(320, Math.round(rect?.width ?? 1024));
+              const h = Math.max(240, Math.round(rect?.height ?? 680));
+              const b64 = await tauriApi.captureScreenRegion(x, y, w, h);
+              addInlineAttachment({
+                id: `browser-cap-${Date.now().toString(36)}`,
+                name: `browser-${activeTab.title.replace(/[^a-z0-9]+/gi, '-').slice(0, 20)}.png`,
+                path: activeTab.url,
+                mimeType: 'image/png',
+                isImage: true,
+                byteSize: Math.round((b64.length * 3) / 4),
+                base64Data: b64,
+              });
+              openPanel('chat');
+              showToast('Captured browser viewport -> attached to Chat', 'success');
+            } catch (err) {
+              showToast(formatIpcError(err), 'error');
+            }
+          }}
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--accent)] hover:bg-white/[0.08] shrink-0 transition-colors"
+        >
+          <Camera size={13} strokeWidth={1.75} />
+        </button>
 
         <div className="hidden md:flex items-center gap-0.5 shrink-0">
           {(
@@ -465,7 +523,9 @@ export function BrowserPanel() {
         </div>
       )}
 
-      {activeTab.mode === 'preview' ? (
+      {devToolsView ? (
+        <DevToolsDrawer />
+      ) : activeTab.mode === 'preview' ? (
         <div
           ref={stageRef}
           className="flex-1 min-h-0 flex items-stretch justify-center bg-transparent overflow-hidden"

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
+  AdversarialResult,
   AgentEvent,
   ApiProviderTestResult,
   BackgroundTaskInfo,
@@ -9,40 +10,65 @@ import type {
   ChatAttachment,
   ChatMessage,
   ChatSession,
+  CodeSymbol,
+  CompareArenaResult,
+  CompareModelTarget,
   CompiledSpec,
   CustomApiProviderConfig,
   CustomCliConfig,
   CustomCliTestResult,
+  DependencyAuditIssue,
+  EnvCheckEntry,
   FileEntry,
   FilePreview,
   FlowContinuationState,
   FlowGraph,
   FlowNode,
+  GitBranchInfo,
+  GitPrInfo,
   GitWorkspaceStatus,
   GlobalConfig,
+  GraphDiffSummary,
+  HttpPlaygroundRequest,
+  HttpPlaygroundResponse,
+  JuryResult,
   LocalAiActionResult,
   LocalAiEndpointStatus,
   McpProbeResult,
   McpServerConfig,
   MediaFilePayload,
+  MissionRecord,
+  NodeDriftBadge,
   NodeStateEvent,
+  PersonalMemory,
+  PinnedDoc,
   ProjectConfig,
   ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
+  RunManifest,
   RunRecord,
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
+  SqliteQueryResult,
+  SqliteTableSummary,
   StagedUpdateInfo,
   SubagentRunSummary,
+  SystemHardwareInfo,
+  TelemetrySummary,
+  TimelineEntry,
   TurnRevertResult,
   UpdateCheckResult,
   UpdateProgressEvent,
   VoiceDictationEvent,
   VoiceRecordingResult,
+  WebhookConfig,
   WorkflowCanvas,
+  WorkspaceDiagnostic,
   WorkspaceLoadResult,
+  WorktreeInfo,
+  WslDistroInfo,
 } from '../types/domain';
 
 export function formatIpcError(err: unknown): string {
@@ -174,6 +200,15 @@ export async function pickSaveChatMarkdownDialog(defaultName = 'axonweft-chat.md
     title: 'Export Chat Transcript (.md)',
     defaultPath: defaultName,
     filters: [{ name: 'Markdown', extensions: ['md'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickSaveAuditBundleDialog(defaultName = 'axonweft-audit-bundle.json'): Promise<string | null> {
+  const selected = await save({
+    title: 'Export Tamper-Evident Audit Bundle',
+    defaultPath: defaultName,
+    filters: [{ name: 'JSON Audit Bundle', extensions: ['json'] }],
   });
   return typeof selected === 'string' ? selected : null;
 }
@@ -429,6 +464,8 @@ export const tauriApi = {
     sessionTitle?: string | null;
     taggedWorkflows?: WorkflowCanvas[];
     pinnedAgents?: string[];
+    worktreeId?: string | null;
+    taggedDocIds?: string[];
   }) => invoke<ChatMessage>('send_chat_turn', params),
 
   spawnSubagentTurn: (params: {
@@ -504,6 +541,200 @@ export const tauriApi = {
 
   installUpdate: (installerPath: string) =>
     invoke<void>('install_update', { installerPath }),
+
+  tidyFlowGraph: (graph: FlowGraph) => invoke<FlowGraph>('tidy_flow_graph', { graph }),
+
+  generateFlowFromGoal: (goal: string, verifyCommand?: string | null) =>
+    invoke<FlowGraph>('generate_flow_from_goal', {
+      goal,
+      verifyCommand: verifyCommand ?? null,
+    }),
+
+  reverseMapRepoToFlow: (folderPath: string) =>
+    invoke<FlowGraph>('reverse_map_repo_to_flow', { folderPath }),
+
+  diffGraphAgainstHead: (folderPath: string, graph: FlowGraph, workflowId?: string | null) =>
+    invoke<GraphDiffSummary>('diff_graph_against_head', {
+      folderPath,
+      graph,
+      workflowId: workflowId ?? null,
+    }),
+
+  detectNodeDrift: (folderPath: string, graph: FlowGraph) =>
+    invoke<NodeDriftBadge[]>('detect_node_drift', { folderPath, graph }),
+
+  listWorkspaceSymbols: (folderPath: string, query?: string | null) =>
+    invoke<CodeSymbol[]>('list_workspace_symbols', {
+      folderPath,
+      query: query ?? null,
+    }),
+
+  findRelatedWorkspaceFiles: (folderPath: string, relPath: string) =>
+    invoke<string[]>('find_related_workspace_files', { folderPath, relPath }),
+
+  getPersonalMemory: () => invoke<PersonalMemory>('get_personal_memory'),
+
+  updatePersonalMemory: (memory: PersonalMemory) =>
+    invoke<PersonalMemory>('update_personal_memory', { memory }),
+
+  getPinnedDocs: (folderPath: string) =>
+    invoke<PinnedDoc[]>('get_pinned_docs', { folderPath }),
+
+  addPinnedDoc: (folderPath: string, url: string, title?: string | null) =>
+    invoke<PinnedDoc>('add_pinned_doc', { folderPath, url, title: title ?? null }),
+
+  removePinnedDoc: (folderPath: string, id: string) =>
+    invoke<void>('remove_pinned_doc', { folderPath, id }),
+
+  createGitWorktree: (folderPath: string, label: string) =>
+    invoke<WorktreeInfo>('create_git_worktree', { folderPath, label }),
+
+  listGitWorktrees: (folderPath: string) =>
+    invoke<WorktreeInfo[]>('list_git_worktrees', { folderPath }),
+
+  diffGitWorktree: (folderPath: string, worktreeId: string) =>
+    invoke<[string, string[]]>('diff_git_worktree', { folderPath, worktreeId }),
+
+  mergeGitWorktree: (folderPath: string, worktreeId: string) =>
+    invoke<number>('merge_git_worktree', { folderPath, worktreeId }),
+
+  removeGitWorktree: (folderPath: string, worktreeId: string) =>
+    invoke<void>('remove_git_worktree', { folderPath, worktreeId }),
+
+  startCompareArena: (params: {
+    folderPath: string;
+    prompt: string;
+    targets: CompareModelTarget[];
+    verifyCommand?: string | null;
+  }) =>
+    invoke<CompareArenaResult>('start_compare_arena', {
+      folderPath: params.folderPath,
+      prompt: params.prompt,
+      targets: params.targets,
+      verifyCommand: params.verifyCommand ?? null,
+    }),
+
+  startConsensusJury: (params: {
+    folderPath: string;
+    prompt: string;
+    targets: CompareModelTarget[];
+  }) => invoke<JuryResult>('start_consensus_jury', params),
+
+  startAdversarialLoop: (params: {
+    folderPath: string;
+    task: string;
+    builder: CompareModelTarget;
+    breaker: CompareModelTarget;
+    verifyCommand?: string | null;
+    maxRounds?: number;
+  }) =>
+    invoke<AdversarialResult>('start_adversarial_loop', {
+      folderPath: params.folderPath,
+      task: params.task,
+      builder: params.builder,
+      breaker: params.breaker,
+      verifyCommand: params.verifyCommand ?? null,
+      maxRounds: params.maxRounds ?? 2,
+    }),
+
+  getSystemHardwareInfo: () => invoke<SystemHardwareInfo>('get_system_hardware_info'),
+
+  pullLocalAiModel: (backend: string, modelTag: string, baseUrl?: string | null) =>
+    invoke<string>('pull_local_ai_model', {
+      backend,
+      modelTag,
+      baseUrl: baseUrl ?? null,
+    }),
+
+  getWslDistros: () => invoke<WslDistroInfo[]>('get_wsl_distros'),
+
+  captureScreenRegion: (x: number, y: number, width: number, height: number) =>
+    invoke<string>('capture_screen_region', { x, y, width, height }),
+
+  getWorkspaceDiagnostics: (folderPath: string) =>
+    invoke<WorkspaceDiagnostic[]>('get_workspace_diagnostics', { folderPath }),
+
+  httpPlaygroundSend: (req: HttpPlaygroundRequest) =>
+    invoke<HttpPlaygroundResponse>('http_playground_send', { req }),
+
+  checkWorkspaceEnv: (folderPath: string) =>
+    invoke<EnvCheckEntry[]>('check_workspace_env', { folderPath }),
+
+  sqliteInspectSchema: (folderPath: string, relDbPath: string) =>
+    invoke<SqliteTableSummary[]>('sqlite_inspect_schema', { folderPath, relDbPath }),
+
+  sqliteRunQuery: (folderPath: string, relDbPath: string, sql: string) =>
+    invoke<SqliteQueryResult>('sqlite_run_query', { folderPath, relDbPath, sql }),
+
+  runPrePushCiGate: (folderPath: string) =>
+    invoke<{ ok: boolean; steps: { label: string; command: string; ok: boolean; exitCode: number | null; output: string }[] }>(
+      'run_pre_push_ci_gate',
+      { folderPath }
+    ),
+
+  gitApplyHunkPatch: (folderPath: string, patch: string, reverse: boolean) =>
+    invoke<void>('git_apply_hunk_patch', { folderPath, patch, reverse }),
+
+  gitListBranches: (folderPath: string) =>
+    invoke<GitBranchInfo[]>('git_list_branches', { folderPath }),
+
+  gitCheckoutBranch: (folderPath: string, branch: string, create: boolean) =>
+    invoke<string>('git_checkout_branch', { folderPath, branch, create }),
+
+  gitCreatePr: (folderPath: string, title: string, body: string, base?: string | null) =>
+    invoke<string>('git_create_pr', { folderPath, title, body, base: base ?? null }),
+
+  gitFetchPrDiff: (folderPath: string, prRef: string) =>
+    invoke<GitPrInfo>('git_fetch_pr_diff', { folderPath, prRef }),
+
+  createWorkspaceTimelineEntry: (folderPath: string, label: string) =>
+    invoke<TimelineEntry>('create_workspace_timeline_entry', { folderPath, label }),
+
+  listWorkspaceTimelineEntries: (folderPath: string) =>
+    invoke<TimelineEntry[]>('list_workspace_timeline_entries', { folderPath }),
+
+  restoreWorkspaceTimelineEntry: (folderPath: string, entryId: string) =>
+    invoke<TurnRevertResult>('restore_workspace_timeline_entry', { folderPath, entryId }),
+
+  getRunManifests: (folderPath: string) =>
+    invoke<RunManifest[]>('get_run_manifests', { folderPath }),
+
+  getUsageTelemetry: () => invoke<TelemetrySummary>('get_usage_telemetry'),
+
+  exportWorkspaceAuditBundle: (folderPath: string, destinationPath: string) =>
+    invoke<string>('export_workspace_audit_bundle', { folderPath, destinationPath }),
+
+  auditDependencies: (folderPath: string) =>
+    invoke<DependencyAuditIssue[]>('audit_dependencies', { folderPath }),
+
+  testWebhookConfig: (config: WebhookConfig) =>
+    invoke<boolean>('test_webhook_config', { config }),
+
+  listWorkspaceMissions: (folderPath: string) =>
+    invoke<MissionRecord[]>('list_workspace_missions', { folderPath }),
+
+  saveWorkspaceMission: (folderPath: string, mission: MissionRecord) =>
+    invoke<MissionRecord>('save_workspace_mission', { folderPath, mission }),
+
+  removeWorkspaceMission: (folderPath: string, missionId: string) =>
+    invoke<void>('remove_workspace_mission', { folderPath, missionId }),
+
+  launchWorkspaceMission: (folderPath: string, mission: MissionRecord) =>
+    invoke<MissionRecord>('launch_workspace_mission', { folderPath, mission }),
+
+  requestLocalAutocomplete: (prefix: string, suffix: string, language: string) =>
+    invoke<string>('request_local_autocomplete', { prefix, suffix, language }),
+
+  onRunManifest: (handler: (manifest: RunManifest) => void): Promise<UnlistenFn> =>
+    safeListen<RunManifest>('run://manifest', handler),
+
+  onLocalModelPullProgress: (
+    handler: (payload: { backend: string; model: string; status: string; percent?: number | null }) => void
+  ): Promise<UnlistenFn> =>
+    safeListen('local-ai://pull-progress', handler),
+
+  onMissionUpdated: (handler: (mission: MissionRecord) => void): Promise<UnlistenFn> =>
+    safeListen<MissionRecord>('workspace://mission-updated', handler),
 
   onUpdateProgress: (handler: (payload: UpdateProgressEvent) => void): Promise<UnlistenFn> =>
     safeListen<UpdateProgressEvent>('updater://progress', handler),

@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, Search, Terminal } from 'lucide-react';
 import { THEME_PRESETS } from '../../lib/appearance';
 import { fileBasename } from '../../lib/mediaFiles';
+import { tauriApi } from '../../lib/tauriApi';
 import { CORE_PANEL_ORDER, PANEL_LABELS, useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import type { CodeSymbol } from '../../types/domain';
 
 interface PaletteItem {
   id: string;
@@ -84,20 +86,38 @@ export function CommandPaletteModal() {
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const createWorkflow = useWorkspaceStore((s) => s.createWorkflow);
+  const setArenaOpen = useWorkspaceStore((s) => s.setArenaOpen);
+  const reverseMapRepoToCanvas = useWorkspaceStore((s) => s.reverseMapRepoToCanvas);
+  const globalConfig = useWorkspaceStore((s) => s.globalConfig);
+  const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
+  const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
   const showToast = useWorkspaceStore((s) => s.showToast);
 
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
+  const savedProfiles = useLayoutStore((s) => s.savedProfiles);
+  const applyNamedProfile = useLayoutStore((s) => s.applyNamedProfile);
+  const saveNamedProfile = useLayoutStore((s) => s.saveNamedProfile);
 
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
+  const [symbols, setSymbols] = useState<CodeSymbol[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
-      setQuery(paletteMode === 'commands' && rootPath ? '>' : '');
+      setQuery(
+        paletteMode === 'commands' && rootPath
+          ? '>'
+          : paletteMode === 'symbols' && rootPath
+            ? '@'
+            : ''
+      );
       setIndex(0);
+      if (paletteMode === 'symbols' && rootPath) {
+        void tauriApi.listWorkspaceSymbols(rootPath, null).then(setSymbols).catch(() => {});
+      }
       window.setTimeout(() => {
         const el = inputRef.current;
         if (el) {
@@ -110,7 +130,16 @@ export function CommandPaletteModal() {
   }, [open, paletteMode, rootPath]);
 
   const isCommandQuery = !rootPath || query.startsWith('>');
-  const effectiveQuery = query.startsWith('>') ? query.slice(1).trim() : query.trim();
+  const isSymbolQuery = Boolean(rootPath && query.startsWith('@'));
+  const effectiveQuery =
+    query.startsWith('>') || query.startsWith('@') ? query.slice(1).trim() : query.trim();
+
+  useEffect(() => {
+    if (!open || !isSymbolQuery || !rootPath) return;
+    if (symbols.length === 0) {
+      void tauriApi.listWorkspaceSymbols(rootPath, effectiveQuery || null).then(setSymbols).catch(() => {});
+    }
+  }, [open, isSymbolQuery, rootPath, effectiveQuery, symbols.length]);
 
   const gitChangeMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -121,6 +150,23 @@ export function CommandPaletteModal() {
   }, [gitStatus]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (isSymbolQuery && rootPath) {
+      const q = effectiveQuery.toLowerCase();
+      return symbols
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.file.toLowerCase().includes(q))
+        .slice(0, 60)
+        .map((sym, idx) => ({
+          id: `sym:${sym.file}:${sym.line}:${idx}`,
+          kind: 'file' as const,
+          label: `${sym.name}`,
+          sublabel: `${sym.file}:${sym.line}`,
+          hint: sym.kind,
+          run: () => {
+            openPanel('editor');
+            void openMediaOrFile(sym.file, false);
+          },
+        }));
+    }
     if (!isCommandQuery && rootPath) {
       const openSet = new Set(openFilePaths);
       const scored: { score: number; item: PaletteItem }[] = [];
@@ -446,6 +492,82 @@ export function CommandPaletteModal() {
           hint: 'Layout',
           run: () => applyPreset('splitStudio'),
         },
+        {
+          id: 'jump-symbols',
+          kind: 'command',
+          label: 'Jump to Code Symbol (@)...',
+          hint: 'Ctrl+Shift+O',
+          run: () => setPaletteOpen(true, 'symbols'),
+        },
+        {
+          id: 'open-compare-arena',
+          kind: 'command',
+          label: 'Arena: Multi-Model Compare Arena (Isolated Worktrees)',
+          hint: 'Arena',
+          run: () => setArenaOpen(true, 'compare'),
+        },
+        {
+          id: 'open-consensus-jury',
+          kind: 'command',
+          label: 'Arena: Convene Consensus Jury',
+          hint: 'Jury',
+          run: () => setArenaOpen(true, 'jury'),
+        },
+        {
+          id: 'open-adversarial-loop',
+          kind: 'command',
+          label: 'Arena: Adversarial Builder vs Breaker',
+          hint: 'Swords',
+          run: () => setArenaOpen(true, 'adversarial'),
+        },
+        {
+          id: 'reverse-map-repo',
+          kind: 'command',
+          label: 'Workflow: Reverse-Map Codebase to Canvas',
+          hint: 'Workflows',
+          run: () => {
+            openPanel('canvas');
+            void reverseMapRepoToCanvas();
+          },
+        },
+        {
+          id: 'preset-pr-review',
+          kind: 'command',
+          label: 'Layout Profile: PR Review',
+          hint: 'Layout',
+          run: () => applyPreset('prReview'),
+        },
+        {
+          id: 'save-layout-profile',
+          kind: 'command',
+          label: 'Layout Profile: Save Current Workspace Layout',
+          hint: 'Layout',
+          run: () => {
+            saveNamedProfile(`Custom ${savedProfiles.length + 1}`);
+            showToast('Saved current layout profile', 'success');
+          },
+        },
+        ...savedProfiles.map((prof) => ({
+          id: `saved-profile-${prof.id}`,
+          kind: 'command' as const,
+          label: `Layout Profile: ${prof.name}`,
+          hint: 'Saved',
+          run: () => applyNamedProfile(prof.id),
+        })),
+        ...(globalConfig?.actionMacros ?? []).map((macro) => ({
+          id: `macro-${macro.id}`,
+          kind: 'command' as const,
+          label: `Macro: ${macro.name}`,
+          hint: `${macro.steps.length} steps`,
+          run: () => {
+            for (const st of macro.steps) {
+              if (st.startsWith('cmd:')) queueTerminalCommand(st.slice(4).trim());
+              else if (st.startsWith('chat:')) requestComposerDraft(st.slice(5).trim());
+              else queueTerminalCommand(st);
+            }
+            showToast(`Ran macro "${macro.name}"`, 'success');
+          },
+        })),
         {
           id: 'preset-focus',
           kind: 'command',

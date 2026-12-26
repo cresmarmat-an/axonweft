@@ -14,13 +14,14 @@ if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.proxy = false;
 }
 
-const MODEL_ID = 'Xenova/whisper-tiny.en';
+const DEFAULT_MODEL_ID = 'Xenova/whisper-tiny.en';
 
 type AsrPipeline = (
   audio: Float32Array,
   options?: Record<string, unknown>
 ) => Promise<{ text?: string } | Array<{ text?: string }>>;
 
+let activeModelId: string | null = null;
 let pipelinePromise: Promise<AsrPipeline> | null = null;
 
 interface ProgressPayload {
@@ -34,6 +35,7 @@ interface ProgressPayload {
 interface WorkerRequest {
   id: number;
   type: 'warmup' | 'transcribe';
+  modelId?: string;
   audio?: Float32Array;
 }
 
@@ -41,12 +43,14 @@ function postProgress(id: number, message: string, percent: number | null) {
   self.postMessage({ id, type: 'progress', message, percent });
 }
 
-async function getTranscriber(reqId: number): Promise<AsrPipeline> {
-  if (!pipelinePromise) {
+async function getTranscriber(reqId: number, requestedModel?: string): Promise<AsrPipeline> {
+  const targetModel = requestedModel?.trim() || DEFAULT_MODEL_ID;
+  if (!pipelinePromise || activeModelId !== targetModel) {
+    activeModelId = targetModel;
     const fileProgress = new Map<string, { loaded: number; total: number }>();
     const load = (async () => {
-      postProgress(reqId, 'Loading local Whisper model...', 5);
-      const asr = await pipeline('automatic-speech-recognition', MODEL_ID, {
+      postProgress(reqId, `Loading ${targetModel.replace('Xenova/', '')}...`, 5);
+      const asr = await pipeline('automatic-speech-recognition', targetModel, {
         dtype: 'q8',
         device: 'wasm',
         progress_callback: (info: ProgressPayload) => {
@@ -81,6 +85,7 @@ async function getTranscriber(reqId: number): Promise<AsrPipeline> {
 
     pipelinePromise = load.catch((err) => {
       pipelinePromise = null;
+      activeModelId = null;
       throw err;
     });
   }
@@ -88,9 +93,9 @@ async function getTranscriber(reqId: number): Promise<AsrPipeline> {
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
-  const { id, type, audio } = event.data;
+  const { id, type, audio, modelId } = event.data;
   try {
-    const transcriber = await getTranscriber(id);
+    const transcriber = await getTranscriber(id, modelId);
     if (type === 'warmup') {
       self.postMessage({ id, type: 'result', text: '' });
       return;

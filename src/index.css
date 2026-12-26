@@ -8,6 +8,15 @@
   ::after {
     border-color: var(--border);
   }
+
+  select {
+    cursor: pointer;
+  }
+
+  select option {
+    background-color: var(--sidebar);
+    color: var(--foreground);
+  }
 }
 
 :root {

@@ -1,23 +1,36 @@
 import { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   Circle,
   Clock,
   FileCode2,
+  Globe,
   Lightbulb,
+  Loader2,
   Plus,
   RefreshCw,
   Save,
   Sparkles,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
+import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { MarkdownView } from '../ui/MarkdownView';
 
 export function MemoryPanel() {
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
   const memory = useWorkspaceStore((s) => s.projectMemory);
+  const personalMemory = useWorkspaceStore((s) => s.personalMemory);
+  const pinnedDocs = useWorkspaceStore((s) => s.pinnedDocs);
+  const refreshPersonalMemory = useWorkspaceStore((s) => s.refreshPersonalMemory);
+  const savePersonalMemory = useWorkspaceStore((s) => s.savePersonalMemory);
+  const refreshPinnedDocs = useWorkspaceStore((s) => s.refreshPinnedDocs);
+  const toggleSessionDocTag = useWorkspaceStore((s) => s.toggleSessionDocTag);
+  const showToast = useWorkspaceStore((s) => s.showToast);
   const saveProjectMemory = useWorkspaceStore((s) => s.saveProjectMemory);
   const refreshProjectMemory = useWorkspaceStore((s) => s.refreshProjectMemory);
   const addMemoryTask = useWorkspaceStore((s) => s.addMemoryTask);
@@ -29,6 +42,7 @@ export function MemoryPanel() {
   const addMemoryDecision = useWorkspaceStore((s) => s.addMemoryDecision);
   const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
 
+  const [memTab, setMemTab] = useState<'project' | 'personal' | 'docs'>('project');
   const [overviewDraft, setOverviewDraft] = useState(memory?.overview ?? '');
   const [editingOverview, setEditingOverview] = useState(false);
   const [newRule, setNewRule] = useState('');
@@ -36,6 +50,28 @@ export function MemoryPanel() {
   const [newDecision, setNewDecision] = useState('');
   const [newRationale, setNewRationale] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [pmStyle, setPmStyle] = useState('');
+  const [pmCommit, setPmCommit] = useState('');
+  const [pmStack, setPmStack] = useState('');
+  const [pmRules, setPmRules] = useState('');
+
+  const [docUrlDraft, setDocUrlDraft] = useState('');
+  const [docTitleDraft, setDocTitleDraft] = useState('');
+  const [pinningDoc, setPinningDoc] = useState(false);
+
+  useEffect(() => {
+    void refreshPersonalMemory();
+    void refreshPinnedDocs();
+  }, [refreshPersonalMemory, refreshPinnedDocs, rootPath]);
+
+  useEffect(() => {
+    if (!personalMemory) return;
+    setPmStyle(personalMemory.codingStyle ?? '');
+    setPmCommit(personalMemory.commitConventions ?? '');
+    setPmStack((personalMemory.preferredStack ?? []).join(', '));
+    setPmRules((personalMemory.globalRules ?? []).join('\n'));
+  }, [personalMemory]);
 
   useEffect(() => {
     if (!editingOverview) {
@@ -101,25 +137,38 @@ export function MemoryPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
-      <div className="h-9 px-3.5 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3 text-[11px] font-mono text-[var(--muted-foreground)] min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
-          <span>
-            <strong className="text-[var(--foreground)] font-medium">{completedTasks}/{memory.tasks.length}</strong> tasks
-          </span>
-          <span>
-            <strong className="text-[var(--foreground)] font-medium">{memory.conventions.length}</strong> rules
-          </span>
-          <span>
-            <strong className="text-[var(--foreground)] font-medium">{memory.decisions.length}</strong> decisions
-          </span>
-          <span>
-            <strong className="text-[var(--foreground)] font-medium">{memory.recentTurns.length}</strong> turns
-          </span>
+      <div className="h-10 px-3.5 bg-white/[0.02] shadow-[0_6px_16px_-10px_rgba(0,2,12,0.55)] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1 rounded-lg glass-well p-0.5">
+          {(
+            [
+              { id: 'project', label: `Project (${completedTasks}/${memory.tasks.length})`, Icon: Sparkles },
+              { id: 'personal', label: 'Personal', Icon: User },
+              { id: 'docs', label: `@docs (${pinnedDocs.length})`, Icon: BookOpen },
+            ] as const
+          ).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setMemTab(id)}
+              className={`h-6 px-2.5 rounded-md text-[11px] flex items-center gap-1.5 transition-all ${
+                memTab === id
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Icon size={11} strokeWidth={1.75} />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
         <button
           type="button"
-          title="Reload shared memory from disk"
-          onClick={() => void refreshProjectMemory()}
+          title="Reload memory from disk"
+          onClick={() => {
+            void refreshProjectMemory();
+            void refreshPersonalMemory();
+            void refreshPinnedDocs();
+          }}
           className="h-6 px-2.5 rounded-lg glass-pill text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 shrink-0"
         >
           <RefreshCw size={11} strokeWidth={1.75} />
@@ -127,6 +176,171 @@ export function MemoryPanel() {
         </button>
       </div>
 
+      {memTab === 'personal' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-4 space-y-4 text-xs">
+          <div className="rounded-2xl glass-card p-4 space-y-3">
+            <div>
+              <div className="font-medium text-[var(--foreground)]">Personal Memory (Cross-Project)</div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                Saved globally in ~/.axonweft/personal_memory.json and injected into every project you open.
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-[var(--muted-foreground)]">Coding Style &amp; Preferences</label>
+              <textarea
+                rows={3}
+                value={pmStyle}
+                onChange={(ev) => setPmStyle(ev.target.value)}
+                placeholder="e.g. Prefer clean modular TypeScript, strict error handling, concise naming..."
+                className="w-full p-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] text-[var(--muted-foreground)]">Preferred Stack (comma-separated)</label>
+                <input
+                  type="text"
+                  value={pmStack}
+                  onChange={(ev) => setPmStack(ev.target.value)}
+                  placeholder="TypeScript, React, Rust, Tailwind"
+                  className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-[var(--muted-foreground)]">Commit Conventions</label>
+                <input
+                  type="text"
+                  value={pmCommit}
+                  onChange={(ev) => setPmCommit(ev.target.value)}
+                  placeholder="Conventional Commits (feat:, fix:, chore:)"
+                  className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-[var(--muted-foreground)]">Global Rules (one per line)</label>
+              <textarea
+                rows={4}
+                value={pmRules}
+                onChange={(ev) => setPmRules(ev.target.value)}
+                placeholder="Never commit secrets&#10;Always run tests before declaring done"
+                className="w-full p-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  void savePersonalMemory({
+                    codingStyle: pmStyle,
+                    commitConventions: pmCommit,
+                    preferredStack: pmStack
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                    globalRules: pmRules
+                      .split('\n')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                    updatedAt: new Date().toISOString(),
+                  })
+                }
+                className="h-8 px-4 rounded-xl glass-gem text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Save size={12} /> Save Personal Memory
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : memTab === 'docs' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-4 space-y-4 text-xs">
+          <div className="rounded-2xl glass-card p-4 space-y-2.5">
+            <div className="font-medium text-[var(--foreground)] flex items-center gap-1.5">
+              <Globe size={13} className="text-[var(--accent)]" />
+              <span>Pin Live Documentation URL (@docs)</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_180px_auto] gap-2">
+              <input
+                type="text"
+                value={docUrlDraft}
+                onChange={(ev) => setDocUrlDraft(ev.target.value)}
+                placeholder="https://docs.rs/... or https://react.dev/..."
+                className="h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={docTitleDraft}
+                onChange={(ev) => setDocTitleDraft(ev.target.value)}
+                placeholder="Short title (optional)"
+                className="h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={pinningDoc || !docUrlDraft.trim() || !rootPath}
+                onClick={async () => {
+                  if (!rootPath || !docUrlDraft.trim()) return;
+                  setPinningDoc(true);
+                  try {
+                    await tauriApi.addPinnedDoc(rootPath, docUrlDraft.trim(), docTitleDraft.trim() || null);
+                    setDocUrlDraft('');
+                    setDocTitleDraft('');
+                    await refreshPinnedDocs();
+                    showToast('Fetched & pinned doc locally for @docs', 'success');
+                  } catch (err) {
+                    showToast(formatIpcError(err), 'error');
+                  } finally {
+                    setPinningDoc(false);
+                  }
+                }}
+                className="h-8 px-3.5 rounded-xl glass-gem text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40"
+              >
+                {pinningDoc ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                <span>Pin Doc</span>
+              </button>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {pinnedDocs.map((doc) => (
+              <div key={doc.id} className="rounded-xl glass-card p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--foreground)] truncate">{doc.title}</div>
+                    <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                      {doc.url} · {(doc.byteSize / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleSessionDocTag(doc.id);
+                        showToast(`Toggled @${doc.title} in active Chat`, 'info');
+                      }}
+                      className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--accent)]"
+                    >
+                      Tag in Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!rootPath) return;
+                        await tauriApi.removePinnedDoc(rootPath, doc.id);
+                        await refreshPinnedDocs();
+                      }}
+                      className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[var(--muted-foreground)] line-clamp-2">
+                  {doc.excerpt}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
       <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-4 space-y-4">
         <section className="rounded-2xl glass-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -457,6 +671,7 @@ export function MemoryPanel() {
           )}
         </section>
       </div>
+      )}
     </div>
   );
 }

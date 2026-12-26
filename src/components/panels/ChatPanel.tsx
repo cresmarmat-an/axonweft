@@ -7,8 +7,10 @@ import {
   ArrowLeft,
   ArrowUp,
   Bold,
+  BookOpen,
   Bot,
   Brain,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -21,6 +23,8 @@ import {
   Eye,
   FileCode2,
   FilePenLine,
+  GitBranch,
+  GitMerge,
   Globe,
   Heading2,
   Image as ImageIcon,
@@ -40,13 +44,16 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Scale,
   Search,
   Settings,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Swords,
   Terminal,
   Trash2,
+  Trophy,
   Upload,
   Wrench,
   X,
@@ -56,11 +63,13 @@ import {
   resolveActiveModelSelection,
 } from '../../lib/providers';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { extractVideoKeyFrames } from '../../lib/videoFrames';
 import {
   BrowserMicRecorder,
   transcribeFloat32WithWhisper,
   transcribeRecordingPayload,
 } from '../../lib/voiceRecorder';
+import { ScreenAnnotateModal } from '../modals/ScreenAnnotateModal';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -101,6 +110,11 @@ interface SlashCommandItem {
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: '/compare', label: 'Open Multi-Model Compare Arena (Parallel Worktrees)', hint: 'Arena' },
+  { cmd: '/jury', label: 'Convene Consensus Jury (Multi-Model Review)', hint: 'Jury' },
+  { cmd: '/adversarial', label: 'Start Builder vs Breaker Adversarial Loop', hint: 'Swords' },
+  { cmd: '/worktree', label: 'Start Isolated Git Worktree for this Chat', hint: 'Sandbox' },
+  { cmd: '/snip', label: 'Capture & Annotate Screen Screenshot -> Chat', hint: 'Vision' },
   { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
   { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+7' },
   { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+6' },
@@ -1206,6 +1220,16 @@ export function ChatPanel() {
   const runFlow = useWorkspaceStore((s) => s.runFlow);
   const editAndResendMessage = useWorkspaceStore((s) => s.editAndResendMessage);
   const revertToBeforeMessage = useWorkspaceStore((s) => s.revertToBeforeMessage);
+  const globalConfig = useWorkspaceStore((s) => s.globalConfig);
+  const pinnedDocs = useWorkspaceStore((s) => s.pinnedDocs);
+  const refreshPinnedDocs = useWorkspaceStore((s) => s.refreshPinnedDocs);
+  const forkChatSessionFromMessage = useWorkspaceStore((s) => s.forkChatSessionFromMessage);
+  const toggleSessionDocTag = useWorkspaceStore((s) => s.toggleSessionDocTag);
+  const attachSessionWorktree = useWorkspaceStore((s) => s.attachSessionWorktree);
+  const mergeActiveSessionWorktree = useWorkspaceStore((s) => s.mergeActiveSessionWorktree);
+  const discardActiveSessionWorktree = useWorkspaceStore((s) => s.discardActiveSessionWorktree);
+  const setArenaOpen = useWorkspaceStore((s) => s.setArenaOpen);
+  const [snipModalOpen, setSnipModalOpen] = useState(false);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
   const selectChatSession = useWorkspaceStore((s) => s.selectChatSession);
   const closeChatSession = useWorkspaceStore((s) => s.closeChatSession);
@@ -1453,8 +1477,26 @@ export function ChatPanel() {
         composerRef.current?.focus();
         return;
       }
+      const customTpl = (globalConfig?.promptTemplates ?? []).find(
+        (t) => `/${t.slashName.replace(/^\//, '').toLowerCase()}` === cmd.toLowerCase()
+      );
+      if (customTpl) {
+        setInput(customTpl.body);
+        composerRef.current?.focus();
+        return;
+      }
       setInput('');
-      if (cmd === '/memory') {
+      if (cmd === '/compare') {
+        setArenaOpen(true, 'compare');
+      } else if (cmd === '/jury') {
+        setArenaOpen(true, 'jury');
+      } else if (cmd === '/adversarial') {
+        setArenaOpen(true, 'adversarial');
+      } else if (cmd === '/worktree') {
+        void attachSessionWorktree();
+      } else if (cmd === '/snip') {
+        setSnipModalOpen(true);
+      } else if (cmd === '/memory') {
         openPanel('memory');
       } else if (cmd === '/canvas') {
         openPanel('canvas');
@@ -1720,10 +1762,15 @@ export function ChatPanel() {
             (status, pct) => {
               setVoiceStatusText(status);
               setVoiceProgressPct(pct);
-            }
+            },
+            useWorkspaceStore.getState().globalConfig?.voice?.whisperModel
           );
           if (text) {
-            appendTranscribedText(text);
+            if (useWorkspaceStore.getState().globalConfig?.voice?.pushToTalkAutoSend) {
+              void sendChat(text);
+            } else {
+              appendTranscribedText(text);
+            }
           } else {
             useWorkspaceStore
               .getState()
@@ -1753,12 +1800,20 @@ export function ChatPanel() {
       setVoiceStatusText('Converting voice to text...');
       setVoiceProgressPct(null);
       try {
-        const text = await transcribeFloat32WithWhisper(samples, (status, pct) => {
-          setVoiceStatusText(status);
-          setVoiceProgressPct(pct);
-        });
+        const text = await transcribeFloat32WithWhisper(
+          samples,
+          (status, pct) => {
+            setVoiceStatusText(status);
+            setVoiceProgressPct(pct);
+          },
+          useWorkspaceStore.getState().globalConfig?.voice?.whisperModel
+        );
         if (text) {
-          appendTranscribedText(text);
+          if (useWorkspaceStore.getState().globalConfig?.voice?.pushToTalkAutoSend) {
+            void sendChat(text);
+          } else {
+            appendTranscribedText(text);
+          }
         } else {
           useWorkspaceStore
             .getState()
@@ -1819,6 +1874,9 @@ export function ChatPanel() {
   useEffect(() => {
     const onGlobalKey = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'm') {
+        ev.preventDefault();
+        void toggleVoiceDictation();
+      } else if (ev.altKey && ev.code === 'Space' && !ev.repeat) {
         ev.preventDefault();
         void toggleVoiceDictation();
       }
@@ -2095,6 +2153,20 @@ export function ChatPanel() {
           });
         };
         reader.readAsDataURL(file);
+      } else if (item.type.startsWith('video/')) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        ev.preventDefault();
+        void extractVideoKeyFrames(file, 4)
+          .then((frames) => {
+            for (const f of frames) addInlineAttachment(f);
+            useWorkspaceStore
+              .getState()
+              .showToast(`Extracted ${frames.length} vision key-frames from ${file.name}`, 'success');
+          })
+          .catch(() => {
+            useWorkspaceStore.getState().showToast('Could not extract frames from video', 'error');
+          });
       }
     }
   };
@@ -2808,6 +2880,14 @@ export function ChatPanel() {
                                     className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]"
                                   >
                                     <Pencil size={10} strokeWidth={1.75} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Fork new chat branch from here"
+                                    onClick={() => forkChatSessionFromMessage(msg.id)}
+                                    className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--accent)] hover:bg-[var(--card)]"
+                                  >
+                                    <GitBranch size={10} strokeWidth={1.75} />
                                   </button>
                                   <button
                                     type="button"
@@ -3944,6 +4024,48 @@ export function ChatPanel() {
         minWidth={204}
         sections={[
           {
+            title: 'Multi-Model Studio & Sandbox',
+            items: [
+              {
+                id: 'open-compare-arena',
+                label: 'Compare Arena (Parallel Worktrees)',
+                icon: <Trophy size={12} />,
+                onSelect: () => setArenaOpen(true, 'compare'),
+              },
+              {
+                id: 'open-consensus-jury',
+                label: 'Consensus Jury (Multi-Model Review)',
+                icon: <Scale size={12} />,
+                onSelect: () => setArenaOpen(true, 'jury'),
+              },
+              {
+                id: 'open-adversarial',
+                label: 'Adversarial Builder vs Breaker',
+                icon: <Swords size={12} />,
+                onSelect: () => setArenaOpen(true, 'adversarial'),
+              },
+              {
+                id: 'toggle-worktree',
+                label: activeSession?.worktreeId ? 'Merge Isolated Worktree' : 'Isolate Chat in Git Worktree',
+                icon: activeSession?.worktreeId ? <GitMerge size={12} /> : <GitBranch size={12} />,
+                onSelect: () =>
+                  activeSession?.worktreeId
+                    ? void mergeActiveSessionWorktree()
+                    : void attachSessionWorktree(),
+              },
+              ...(activeSession?.worktreeId
+                ? [
+                    {
+                      id: 'discard-worktree',
+                      label: 'Discard Isolated Worktree',
+                      icon: <Trash2 size={12} />,
+                      onSelect: () => void discardActiveSessionWorktree(),
+                    },
+                  ]
+                : []),
+            ],
+          },
+          {
             title: 'Session Actions',
             items: [
               ...(availableAgentsList.length > 0
@@ -4184,6 +4306,53 @@ export function ChatPanel() {
               </div>
             </div>
 
+            <div className="space-y-1.5 pt-1 border-t border-[var(--card-border)]">
+              <div className="text-[10px] font-mono uppercase text-[var(--muted-foreground)]">
+                Context X-Ray (Active Payload)
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <span className="px-1.5 py-0.5 rounded bg-[var(--background)] font-mono text-[10px] text-[var(--muted-foreground)]">
+                  {chat.length} msgs
+                </span>
+                {taggedFilePaths.map((fp) => (
+                  <button
+                    key={fp}
+                    type="button"
+                    title={`Drop ${fp} from context`}
+                    onClick={() => toggleSessionFileTag(fp)}
+                    className="px-1.5 py-0.5 rounded bg-accent/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
+                  >
+                    <span className="truncate max-w-[110px]">{fp.split('/').pop()}</span>
+                    <X size={9} />
+                  </button>
+                ))}
+                {taggedSkillIds.map((sid) => (
+                  <button
+                    key={sid}
+                    type="button"
+                    title={`Drop skill ${sid}`}
+                    onClick={() => toggleSessionSkillTag(sid)}
+                    className="px-1.5 py-0.5 rounded bg-warning/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
+                  >
+                    <span>skill:{sid}</span>
+                    <X size={9} />
+                  </button>
+                ))}
+                {(activeSession?.taggedDocIds ?? []).map((docId) => (
+                  <button
+                    key={docId}
+                    type="button"
+                    title={`Drop doc ${docId}`}
+                    onClick={() => toggleSessionDocTag(docId)}
+                    className="px-1.5 py-0.5 rounded bg-success/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
+                  >
+                    <span>doc:{docId.slice(0, 10)}</span>
+                    <X size={9} />
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-1.5 pt-1">
               <button
                 type="button"
@@ -4276,6 +4445,49 @@ export function ChatPanel() {
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
+                    setSnipModalOpen(true);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="flex items-center gap-2 text-[var(--foreground)]">
+                    <Camera size={13} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+                    <span>Capture &amp; Annotate Screen...</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--muted-foreground)]">Vision</span>
+                </button>
+
+                {pinnedDocs.length > 0 && (
+                  <div className="px-2.5 py-1.5 space-y-1">
+                    <div className="text-[10px] font-mono uppercase text-[var(--muted-foreground)] flex items-center gap-1">
+                      <BookOpen size={10} /> Pinned @docs
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {pinnedDocs.map((doc) => {
+                        const active = (activeSession?.taggedDocIds ?? []).includes(doc.id);
+                        return (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            onClick={() => toggleSessionDocTag(doc.id)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-mono transition-colors ${
+                              active
+                                ? 'bg-success/20 text-[var(--success)]'
+                                : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                            }`}
+                          >
+                            @{doc.title.slice(0, 20)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    void refreshPinnedDocs();
                     void pickChatAttachments();
                   }}
                   className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
@@ -4623,6 +4835,10 @@ export function ChatPanel() {
           document.body
         )}
       </div>
+      <ScreenAnnotateModal
+        open={snipModalOpen}
+        onClose={() => setSnipModalOpen(false)}
+      />
     </div>
   );
 }

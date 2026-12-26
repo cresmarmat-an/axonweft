@@ -60,8 +60,15 @@ export type PresetKey =
   | 'build'
   | 'architect'
   | 'splitStudio'
+  | 'prReview'
   | 'focus'
   | 'custom';
+
+export interface NamedLayoutProfile {
+  id: string;
+  name: string;
+  snapshot: DockLayoutSnapshot;
+}
 
 export type CanvasDrawerTab = 'inspector' | 'spec' | null;
 
@@ -132,6 +139,28 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
       bottomHeight: 220,
     };
   }
+  if (key === 'prReview') {
+    return {
+      layoutVersion: CURRENT_LAYOUT_VERSION,
+      panels: {
+        chat: { open: true, zone: 'right' },
+        files: { open: true, zone: 'left' },
+        editor: { open: true, zone: 'center' },
+        terminal: { open: false, zone: 'bottom' },
+        runs: { open: false, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        canvas: { open: false, zone: 'center' },
+        memory: { open: false, zone: 'right' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
+      },
+      activeTab: { left: 'files', center: 'editor', right: 'chat', bottom: null },
+      zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
+      leftWidth: 280,
+      rightWidth: 460,
+      bottomHeight: 220,
+    };
+  }
   if (key === 'focus') {
     return {
       layoutVersion: CURRENT_LAYOUT_VERSION,
@@ -185,6 +214,7 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
 interface LayoutState extends DockLayoutSnapshot {
   activePreset: PresetKey;
   customPreset: DockLayoutSnapshot | null;
+  savedProfiles: NamedLayoutProfile[];
   draggingPanel: PanelId | null;
   resizingSash: boolean;
   maximizedPanel: PanelId | null;
@@ -205,6 +235,9 @@ interface LayoutState extends DockLayoutSnapshot {
   setCanvasDrawerTab: (tab: CanvasDrawerTab) => void;
   applyPreset: (key: PresetKey) => void;
   saveCustomPreset: () => void;
+  saveNamedProfile: (name: string) => void;
+  applyNamedProfile: (id: string) => void;
+  deleteNamedProfile: (id: string) => void;
   hydrateFromJson: (raw: unknown) => void;
   exportSnapshot: () => DockLayoutSnapshot;
 }
@@ -234,6 +267,14 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   ...buildPreset('default'),
   activePreset: 'default',
   customPreset: null,
+  savedProfiles: (() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('axonweft.layoutProfiles') : null;
+      return raw ? (JSON.parse(raw) as NamedLayoutProfile[]) : [];
+    } catch {
+      return [];
+    }
+  })(),
   draggingPanel: null,
   resizingSash: false,
   maximizedPanel: null,
@@ -398,6 +439,40 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   saveCustomPreset: () => {
     const snap = get().exportSnapshot();
     set({ customPreset: snap, activePreset: 'custom' });
+  },
+
+  saveNamedProfile: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const snap = get().exportSnapshot();
+    const profile: NamedLayoutProfile = {
+      id: `prof-${Date.now().toString(36)}`,
+      name: trimmed,
+      snapshot: snap,
+    };
+    const next = [...get().savedProfiles.filter((p) => p.name !== trimmed), profile];
+    try {
+      localStorage.setItem('axonweft.layoutProfiles', JSON.stringify(next));
+    } catch {
+      /* ignore storage quota */
+    }
+    set({ savedProfiles: next, activePreset: 'custom' });
+  },
+
+  applyNamedProfile: (id) => {
+    const found = get().savedProfiles.find((p) => p.id === id);
+    if (!found) return;
+    set({ ...found.snapshot, activePreset: 'custom', maximizedPanel: null });
+  },
+
+  deleteNamedProfile: (id) => {
+    const next = get().savedProfiles.filter((p) => p.id !== id);
+    try {
+      localStorage.setItem('axonweft.layoutProfiles', JSON.stringify(next));
+    } catch {
+      /* ignore storage quota */
+    }
+    set({ savedProfiles: next });
   },
 
   hydrateFromJson: (raw) => {

@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Copy,
+  FileCheck2,
   History,
   Loader2,
   Play,
@@ -13,9 +14,11 @@ import {
   RotateCcw,
   Square,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { DevToolsDrawer } from './DevToolsDrawer';
 
 const TASK_PRESETS = [
   { label: 'Dev Server', command: 'npm run dev' },
@@ -25,6 +28,10 @@ const TASK_PRESETS = [
 
 export function RunsPanel() {
   const runs = useWorkspaceStore((s) => s.runs);
+  const runManifests = useWorkspaceStore((s) => s.runManifests);
+  const refreshRunManifests = useWorkspaceStore((s) => s.refreshRunManifests);
+  const rewindToNodeCheckpoint = useWorkspaceStore((s) => s.rewindToNodeCheckpoint);
+  const selectNode = useWorkspaceStore((s) => s.selectNode);
   const flowContinuation = useWorkspaceStore((s) => s.flowContinuation);
   const snapshots = useWorkspaceStore((s) => s.snapshots);
   const tasks = useWorkspaceStore((s) => s.tasks);
@@ -39,7 +46,8 @@ export function RunsPanel() {
   const stopBackgroundTask = useWorkspaceStore((s) => s.stopBackgroundTask);
   const removeBackgroundTask = useWorkspaceStore((s) => s.removeBackgroundTask);
 
-  const [tab, setTab] = useState<'tasks' | 'history'>('tasks');
+  const [tab, setTab] = useState<'tasks' | 'history' | 'manifests' | 'devtools'>('tasks');
+  const [replayIdx, setReplayIdx] = useState<number>(0);
   const [labelDraft, setLabelDraft] = useState('');
   const [cmdDraft, setCmdDraft] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -98,6 +106,33 @@ export function RunsPanel() {
               <History size={11} strokeWidth={1.75} />
               <span>Flow Runs ({runs.length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('manifests');
+                void refreshRunManifests();
+              }}
+              className={`h-6 px-2.5 rounded-md text-xs flex items-center gap-1.5 transition-all ${
+                tab === 'manifests'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <FileCheck2 size={11} strokeWidth={1.75} />
+              <span>Manifests ({runManifests.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('devtools')}
+              className={`h-6 px-2.5 rounded-md text-xs flex items-center gap-1.5 transition-all ${
+                tab === 'devtools'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Wrench size={11} strokeWidth={1.75} />
+              <span>DevTools</span>
+            </button>
           </div>
 
           {tab === 'tasks' && (
@@ -116,7 +151,96 @@ export function RunsPanel() {
           )}
         </div>
 
-        {tab === 'tasks' ? (
+        {tab === 'devtools' ? (
+          <DevToolsDrawer />
+        ) : tab === 'manifests' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3 space-y-3 text-xs">
+            {runManifests.length === 0 ? (
+              <div className="p-3 text-[var(--muted-foreground)]">
+                No cryptographic run manifests recorded yet. Execute a workflow in DAG mode to capture SHA-256 manifests and per-node checkpoints.
+              </div>
+            ) : (
+              runManifests.map((manifest, mIdx) => (
+                <div key={manifest.runId} className="rounded-xl glass-card p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-[var(--foreground)]">{manifest.workflowName}</span>
+                      <span className="px-1.5 py-0.5 rounded-md glass-well font-mono text-[10px]">
+                        {manifest.status}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                        {(manifest.totalDurationMs / 1000).toFixed(1)}s · {manifest.totalEstimatedTokens} tok · ${manifest.totalEstimatedCostUsd.toFixed(4)}
+                      </span>
+                    </div>
+                    <span
+                      title={`SHA-256: ${manifest.manifestSha256}`}
+                      className="font-mono text-[10px] text-[var(--accent)]"
+                    >
+                      sha256:{manifest.manifestSha256.slice(0, 12)}
+                    </span>
+                  </div>
+
+                  {mIdx === 0 && manifest.nodes.length > 0 && (
+                    <div className="rounded-lg glass-well p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-[var(--foreground)]">
+                          Time-Travel Replay Scrubber (Step {Math.min(replayIdx + 1, manifest.nodes.length)}/{manifest.nodes.length})
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {manifest.nodes[Math.min(replayIdx, manifest.nodes.length - 1)]?.title}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, manifest.nodes.length - 1)}
+                        value={Math.min(replayIdx, Math.max(0, manifest.nodes.length - 1))}
+                        onChange={(ev) => {
+                          const next = Number(ev.target.value);
+                          setReplayIdx(next);
+                          const target = manifest.nodes[next];
+                          if (target) selectNode(target.nodeId);
+                        }}
+                        className="w-full accent-[var(--accent)]"
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    {manifest.nodes.map((n, ni) => (
+                      <div
+                        key={`${n.nodeId}-${ni}`}
+                        className="px-2.5 py-1.5 rounded-lg glass-neu-slot flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--foreground)] truncate">
+                            {n.title}{' '}
+                            <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                              ({n.provider}/{n.model})
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {n.status} · {(n.durationMs / 1000).toFixed(1)}s · {n.touchedFiles.length} files
+                            {n.guardrailViolations.length > 0 ? ` · ${n.guardrailViolations.length} guardrail alert(s)` : ''}
+                          </div>
+                        </div>
+                        {n.checkpointId && (
+                          <button
+                            type="button"
+                            onClick={() => void rewindToNodeCheckpoint(n.checkpointId!)}
+                            className="h-6 px-2 rounded-lg glass-pill text-[11px] flex items-center gap-1 shrink-0"
+                          >
+                            <RotateCcw size={10} /> Rewind
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        ) : tab === 'tasks' ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <form
               onSubmit={(ev) => void handleLaunchTask(ev)}

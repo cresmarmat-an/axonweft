@@ -72,6 +72,7 @@ function MediaTabIcon({ kind }: { kind: MediaFileKind }) {
 
 export function EditorPanel() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
+  const globalConfig = useWorkspaceStore((s) => s.globalConfig);
   const files = useWorkspaceStore((s) => s.files);
   const gitStatus = useWorkspaceStore((s) => s.gitStatus);
   const openFilePaths = useWorkspaceStore((s) => s.openFilePaths);
@@ -120,6 +121,8 @@ export function EditorPanel() {
   const [diffLayout, setDiffLayout] = useState<'unified' | 'split'>('unified');
   const [fileDiffText, setFileDiffText] = useState<string | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [ghostSuggestion, setGhostSuggestion] = useState<string>('');
+  const ghostTimerRef = useRef<number | null>(null);
 
   const gutterRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
@@ -318,6 +321,63 @@ export function EditorPanel() {
     requestComposerDraft(`Inspect \`${selectedFilePath}\` and `);
     openPanel('chat');
     showToast(`Pinned ${fileBasename(selectedFilePath)} to Chat composer`, 'info');
+  };
+
+  const sendSelectionActionToChat = (actionLabel: string, promptPrefix: string) => {
+    if (!selectedFilePath || !activeDraft) return;
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? cursorInfo.selStart;
+    const end = el?.selectionEnd ?? cursorInfo.selEnd;
+    if (end <= start) return;
+    const startPos = computeCursorLineCol(activeDraft, start);
+    const endPos = computeCursorLineCol(activeDraft, end);
+    const snippet = activeDraft.slice(start, end).slice(0, 4000);
+    const lineRef =
+      startPos.line === endPos.line ? `L${startPos.line}` : `L${startPos.line}-L${endPos.line}`;
+    requestComposerDraft(
+      `${promptPrefix} in \`${selectedFilePath}\` (${lineRef}):\n\`\`\`${langInfo.id}\n${snippet}\n\`\`\`\n`
+    );
+    openPanel('chat');
+    showToast(`Sent selection to Chat (${actionLabel})`, 'info');
+  };
+
+  const triggerLocalGhostAutocomplete = (text: string, cursorOffset: number) => {
+    if (ghostTimerRef.current !== null) {
+      window.clearTimeout(ghostTimerRef.current);
+      ghostTimerRef.current = null;
+    }
+    setGhostSuggestion('');
+    if (!globalConfig?.localAutocompleteEnabled || isBinary || isExternal) return;
+    const prefix = text.slice(Math.max(0, cursorOffset - 1200), cursorOffset);
+    const suffix = text.slice(cursorOffset, cursorOffset + 400);
+    if (prefix.trim().length < 8) return;
+    ghostTimerRef.current = window.setTimeout(() => {
+      void tauriApi
+        .requestLocalAutocomplete(prefix, suffix, langInfo.id)
+        .then((suggestion) => {
+          if (suggestion && suggestion.trim()) {
+            setGhostSuggestion(suggestion);
+          }
+        })
+        .catch(() => {});
+    }, 480);
+  };
+
+  const applySingleHunkRevert = async (hunkBlock: string) => {
+    if (!rootPath || !fileDiffText) return;
+    const headerLines = fileDiffText
+      .split('\n')
+      .filter((l) => l.startsWith('diff --git') || l.startsWith('index ') || l.startsWith('--- ') || l.startsWith('+++ '))
+      .slice(0, 4);
+    const patch = `${headerLines.join('\n')}\n${hunkBlock}\n`;
+    try {
+      await tauriApi.gitApplyHunkPatch(rootPath, patch, true);
+      showToast('Reverted hunk cleanly', 'success');
+      await loadInlineDiff();
+      if (selectedFilePath) void openMediaOrFile(selectedFilePath, false);
+    } catch (err) {
+      showToast(formatIpcError(err), 'error');
+    }
   };
 
   const askAiReviewFileDiff = () => {
@@ -1060,28 +1120,66 @@ export function EditorPanel() {
           ) : (
             <div
               style={{ fontSize: 'var(--editor-font-size)' }}
-              className="flex-1 min-h-0 overflow-auto hairline-scroll p-2.5 bg-[var(--background)] font-mono leading-relaxed select-text"
+              className="flex-1 min-h-0 overflow-auto hairline-scroll p-2.5 bg-[var(--background)] font-mono leading-relaxed select-text space-y-2"
             >
-              {fileDiffText.split('\n').map((line, idx) => {
-                const isAdd = line.startsWith('+') && !line.startsWith('+++');
-                const isDel = line.startsWith('-') && !line.startsWith('---');
-                const isHunk = line.startsWith('@@');
-                const cls = isAdd
-                  ? 'bg-success/12 text-[var(--success)]'
-                  : isDel
-                    ? 'bg-error/12 text-[var(--error)]'
-                    : isHunk
-                      ? 'bg-card/50 text-[var(--accent)]'
-                      : 'text-foreground/85';
-                return (
-                  <div key={idx} className={`flex gap-3 px-2 py-0.5 rounded-sm ${cls}`}>
-                    <span className="w-8 text-right text-muted-foreground/55 select-none shrink-0 tabular-nums">
-                      {idx + 1}
-                    </span>
-                    <span className="whitespace-pre">{line}</span>
+              {(() => {
+                const rawLines = fileDiffText.split('\n');
+                const hunks: { header: string; lines: string[]; fullBlock: string }[] = [];
+                let current: { header: string; lines: string[] } | null = null;
+                for (const line of rawLines) {
+                  if (line.startsWith('@@')) {
+                    if (current) {
+                      hunks.push({ ...current, fullBlock: [current.header, ...current.lines].join('\n') });
+                    }
+                    current = { header: line, lines: [] };
+                  } else if (current) {
+                    current.lines.push(line);
+                  }
+                }
+                if (current) {
+                  hunks.push({ ...current, fullBlock: [current.header, ...current.lines].join('\n') });
+                }
+                if (hunks.length === 0) {
+                  return rawLines.map((line, idx) => (
+                    <div key={idx} className="px-2 py-0.5 text-foreground/85 whitespace-pre">
+                      {line}
+                    </div>
+                  ));
+                }
+                return hunks.map((hunk, hIdx) => (
+                  <div key={hIdx} className="rounded-xl glass-well overflow-hidden">
+                    <div className="px-2.5 py-1 bg-white/[0.04] flex items-center justify-between gap-2 text-[11px] text-[var(--accent)]">
+                      <span className="truncate">{hunk.header}</span>
+                      <button
+                        type="button"
+                        onClick={() => void applySingleHunkRevert(hunk.fullBlock)}
+                        className="h-5 px-2 rounded-md bg-error/15 hover:bg-error/25 text-[10px] text-[var(--error)] shrink-0"
+                      >
+                        Revert Hunk
+                      </button>
+                    </div>
+                    <div className="py-1">
+                      {hunk.lines.map((line, idx) => {
+                        const isAdd = line.startsWith('+') && !line.startsWith('+++');
+                        const isDel = line.startsWith('-') && !line.startsWith('---');
+                        const cls = isAdd
+                          ? 'bg-success/12 text-[var(--success)]'
+                          : isDel
+                            ? 'bg-error/12 text-[var(--error)]'
+                            : 'text-foreground/85';
+                        return (
+                          <div key={idx} className={`flex gap-3 px-2 py-0.5 ${cls}`}>
+                            <span className="w-7 text-right text-muted-foreground/50 select-none shrink-0 tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <span className="whitespace-pre">{line}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                );
-              })}
+                ));
+              })()}
             </div>
           )}
         </div>
@@ -1152,7 +1250,63 @@ export function EditorPanel() {
           <span className="font-mono">Loading {selectedFilePath}...</span>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+          {cursorInfo.selLen > 0 && !isBinary && activePreview && (
+            <div className="px-2.5 py-1.5 bg-white/[0.03] flex items-center gap-1.5 flex-wrap shrink-0">
+              <span className="text-[10px] font-mono text-[var(--muted-foreground)] mr-1">
+                Selection ({cursorInfo.selLen} chars):
+              </span>
+              {[
+                { label: 'Explain', prefix: 'Explain clearly what this code does' },
+                { label: 'Refactor', prefix: 'Refactor this code to be cleaner and safer' },
+                { label: 'Fix', prefix: 'Identify and fix any bugs or edge cases' },
+                { label: 'Write Tests', prefix: 'Write comprehensive unit tests for this code' },
+              ].map((act) => (
+                <button
+                  key={act.label}
+                  type="button"
+                  onClick={() => sendSelectionActionToChat(act.label, act.prefix)}
+                  className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--foreground)] hover:text-[var(--accent)]"
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {ghostSuggestion && (
+            <div className="px-3 py-1.5 bg-accent/12 flex items-center justify-between gap-2 text-[11px] shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 rounded bg-accent/20 text-[var(--accent)] font-mono text-[10px] shrink-0">
+                  Local AI
+                </span>
+                <span className="font-mono text-foreground/85 truncate">{ghostSuggestion}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = textareaRef.current;
+                    if (!el || !activePreview) return;
+                    const pos = el.selectionStart;
+                    const next = `${activeDraft.slice(0, pos)}${ghostSuggestion}${activeDraft.slice(pos)}`;
+                    setEditorDraft(activePreview.path, next);
+                    setGhostSuggestion('');
+                  }}
+                  className="h-5 px-2 rounded-md glass-gem text-[10px] font-medium"
+                >
+                  Tab Accept
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGhostSuggestion('')}
+                  className="h-5 px-1.5 rounded-md glass-pill text-[10px]"
+                >
+                  Esc
+                </button>
+              </div>
+            </div>
+          )}
           {activePreview.truncated && (
             <div className="px-3 py-1.5 bg-warning/15 text-[11px] text-[var(--warning)] shrink-0">
               File exceeds inline text preview limit; editing disabled to prevent truncation.
@@ -1265,6 +1419,7 @@ export function EditorPanel() {
                   onChange={(ev) => {
                     setEditorDraft(activePreview.path, ev.target.value);
                     syncSelectionState(ev.currentTarget);
+                    triggerLocalGhostAutocomplete(ev.target.value, ev.currentTarget.selectionStart);
                   }}
                   onSelect={(ev) => syncSelectionState(ev.currentTarget)}
                   onKeyUp={(ev) => syncSelectionState(ev.currentTarget)}
@@ -1292,15 +1447,20 @@ export function EditorPanel() {
                     } else if (mod && ev.key.toLowerCase() === 'l') {
                       ev.preventDefault();
                       sendSelectionToChat();
+                    } else if (ev.key === 'Escape' && ghostSuggestion) {
+                      ev.preventDefault();
+                      setGhostSuggestion('');
                     } else if (ev.key === 'Tab' && !activePreview.truncated && !isExternal) {
                       ev.preventDefault();
                       const el = ev.currentTarget;
                       const start = el.selectionStart;
                       const end = el.selectionEnd;
-                      const next = `${activeDraft.slice(0, start)}  ${activeDraft.slice(end)}`;
+                      const insertion = ghostSuggestion || '  ';
+                      const next = `${activeDraft.slice(0, start)}${insertion}${activeDraft.slice(end)}`;
                       setEditorDraft(activePreview.path, next);
+                      if (ghostSuggestion) setGhostSuggestion('');
                       window.requestAnimationFrame(() => {
-                        el.selectionStart = el.selectionEnd = start + 2;
+                        el.selectionStart = el.selectionEnd = start + insertion.length;
                         syncSelectionState(el);
                       });
                     }

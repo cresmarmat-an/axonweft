@@ -16,6 +16,7 @@ import {
   FolderPlus,
   GitBranch,
   GitCommitHorizontal,
+  GitPullRequest,
   Loader2,
   Maximize2,
   Minus,
@@ -29,9 +30,10 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { FileEntry, GitFileChange } from '../../types/domain';
+import type { FileEntry, GitBranchInfo, GitFileChange } from '../../types/domain';
 
 interface TreeNode {
   path: string;
@@ -147,6 +149,7 @@ function ancestorDirs(dirPath: string): string[] {
 }
 
 export function FilesPanel() {
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
   const files = useWorkspaceStore((s) => s.files);
   const fileFilter = useWorkspaceStore((s) => s.fileFilter);
   const selectedFilePath = useWorkspaceStore((s) => s.selectedFilePath);
@@ -197,6 +200,23 @@ export function FilesPanel() {
   const [contextMenu, setContextMenu] = useState<ExplorerMenuState | null>(null);
   const [commitMessage, setCommitMessage] = useState('');
   const [committing, setCommitting] = useState(false);
+  const [branches, setBranches] = useState<GitBranchInfo[]>([]);
+  const [newBranchDraft, setNewBranchDraft] = useState('');
+  const [prPanelOpen, setPrPanelOpen] = useState(false);
+  const [prTitleDraft, setPrTitleDraft] = useState('');
+  const [prBodyDraft, setPrBodyDraft] = useState('');
+  const [prReviewRef, setPrReviewRef] = useState('');
+  const [prBusy, setPrBusy] = useState(false);
+
+  const loadBranches = async () => {
+    if (!rootPath) return;
+    try {
+      const list = await tauriApi.gitListBranches(rootPath);
+      setBranches(list);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const menuRef = useRef<HTMLDivElement>(null);
   const cancelRenameRef = useRef(false);
@@ -754,6 +774,7 @@ export function FilesPanel() {
             onClick={() => {
               setTab('changes');
               void refreshGitStatus();
+              void loadBranches();
             }}
             className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
               tab === 'changes'
@@ -838,13 +859,153 @@ export function FilesPanel() {
             <div className="px-3 py-6 text-xs text-[var(--muted-foreground)] text-center">
               This folder is not a Git repository.
             </div>
-          ) : gitStatus.changes.length === 0 ? (
-            <div className="px-3 py-6 text-xs text-[var(--muted-foreground)] text-center space-y-1">
-              <div className="font-mono text-[var(--foreground)]">{gitStatus.branch ?? 'HEAD'}</div>
-              <div>Working tree is clean.</div>
-            </div>
           ) : (
             <>
+              <div className="px-2 py-1.5 bg-white/[0.02] space-y-1.5 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={gitStatus.branch ?? ''}
+                    onChange={async (ev) => {
+                      if (!rootPath || !ev.target.value) return;
+                      try {
+                        await tauriApi.gitCheckoutBranch(rootPath, ev.target.value, false);
+                        await Promise.all([refreshGitStatus(), refreshFiles(), loadBranches()]);
+                        showToast(`Switched to branch ${ev.target.value}`, 'success');
+                      } catch (err) {
+                        showToast(formatIpcError(err), 'error');
+                      }
+                    }}
+                    className="flex-1 min-w-0 h-6 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                  >
+                    {branches.length === 0 && (
+                      <option value={gitStatus.branch ?? ''}>{gitStatus.branch ?? 'HEAD'}</option>
+                    )}
+                    {branches.map((b) => (
+                      <option key={b.name} value={b.name}>
+                        {b.isCurrent ? `* ${b.name}` : b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    title="GitHub PR Studio (Create PR & AI PR Review)"
+                    onClick={() => setPrPanelOpen((o) => !o)}
+                    className={`h-6 px-2 rounded-lg text-[11px] flex items-center gap-1 shrink-0 ${
+                      prPanelOpen ? 'glass-gem font-medium' : 'glass-pill text-[var(--foreground)]'
+                    }`}
+                  >
+                    <GitPullRequest size={11} />
+                    <span>PR</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={newBranchDraft}
+                    onChange={(ev) => setNewBranchDraft(ev.target.value)}
+                    placeholder="New branch name..."
+                    className="flex-1 min-w-0 h-6 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newBranchDraft.trim()}
+                    onClick={async () => {
+                      if (!rootPath || !newBranchDraft.trim()) return;
+                      try {
+                        await tauriApi.gitCheckoutBranch(rootPath, newBranchDraft.trim(), true);
+                        setNewBranchDraft('');
+                        await Promise.all([refreshGitStatus(), loadBranches()]);
+                        showToast('Created & checked out branch', 'success');
+                      } catch (err) {
+                        showToast(formatIpcError(err), 'error');
+                      }
+                    }}
+                    className="h-6 px-2 rounded-lg glass-pill text-[11px] disabled:opacity-40"
+                  >
+                    + Branch
+                  </button>
+                </div>
+                {prPanelOpen && (
+                  <div className="rounded-xl glass-card p-2.5 space-y-2 text-[11px]">
+                    <div className="font-medium text-[var(--foreground)]">Create GitHub PR</div>
+                    <input
+                      type="text"
+                      value={prTitleDraft}
+                      onChange={(ev) => setPrTitleDraft(ev.target.value)}
+                      placeholder="PR title..."
+                      className="w-full h-7 px-2 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                    />
+                    <textarea
+                      rows={2}
+                      value={prBodyDraft}
+                      onChange={(ev) => setPrBodyDraft(ev.target.value)}
+                      placeholder="PR description..."
+                      className="w-full p-2 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={prBusy || !prTitleDraft.trim()}
+                      onClick={async () => {
+                        if (!rootPath || !prTitleDraft.trim()) return;
+                        setPrBusy(true);
+                        try {
+                          const url = await tauriApi.gitCreatePr(rootPath, prTitleDraft.trim(), prBodyDraft.trim());
+                          setPrTitleDraft('');
+                          setPrBodyDraft('');
+                          showToast(`Created PR: ${url}`, 'success');
+                        } catch (err) {
+                          showToast(formatIpcError(err), 'error');
+                        } finally {
+                          setPrBusy(false);
+                        }
+                      }}
+                      className="w-full h-7 rounded-lg glass-gem text-xs font-medium disabled:opacity-40"
+                    >
+                      Create PR via gh CLI
+                    </button>
+                    <div className="pt-1 font-medium text-[var(--foreground)]">AI PR Review</div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={prReviewRef}
+                        onChange={(ev) => setPrReviewRef(ev.target.value)}
+                        placeholder="PR #number or URL..."
+                        className="flex-1 h-7 px-2 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={prBusy || !prReviewRef.trim()}
+                        onClick={async () => {
+                          if (!rootPath || !prReviewRef.trim()) return;
+                          setPrBusy(true);
+                          try {
+                            const pr = await tauriApi.gitFetchPrDiff(rootPath, prReviewRef.trim());
+                            requestComposerDraft(
+                              `Review GitHub PR #${pr.number} "${pr.title}" by @${pr.author} (${pr.url}) for bugs, security risks, edge cases, and missing tests:\n\`\`\`diff\n${pr.diff.slice(0, 8000)}\n\`\`\`\n`
+                            );
+                            openPanel('chat');
+                            showToast(`Loaded PR #${pr.number} into Chat for AI review`, 'success');
+                          } catch (err) {
+                            showToast(formatIpcError(err), 'error');
+                          } finally {
+                            setPrBusy(false);
+                          }
+                        }}
+                        className="h-7 px-2.5 rounded-lg glass-pill text-xs text-[var(--accent)] disabled:opacity-40"
+                      >
+                        Review
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {gitStatus.changes.length === 0 ? (
+                <div className="px-3 py-6 text-xs text-[var(--muted-foreground)] text-center space-y-1">
+                  <div className="font-mono text-[var(--foreground)]">{gitStatus.branch ?? 'HEAD'}</div>
+                  <div>Working tree is clean.</div>
+                </div>
+              ) : (
+                <>
               <form
                 onSubmit={async (ev) => {
                   ev.preventDefault();
@@ -1042,6 +1203,8 @@ export function FilesPanel() {
                   </div>
                 )}
               </div>
+                </>
+              )}
             </>
           )}
         </div>

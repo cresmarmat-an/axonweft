@@ -6,10 +6,17 @@ import { MarkdownView } from '../ui/MarkdownView';
 
 export function SpecPanel() {
   const spec = useWorkspaceStore((s) => s.spec);
+  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
+  const highlightedSpecNodeId = useWorkspaceStore((s) => s.highlightedSpecNodeId);
+  const setHighlightedSpecNodeId = useWorkspaceStore((s) => s.setHighlightedSpecNodeId);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const openPanel = useLayoutStore((s) => s.openPanel);
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
+
+  const activeFocusNodeId = highlightedSpecNodeId ?? selectedNodeId;
+  const sections = spec?.nodeSections ?? [];
+  const activeSection = sections.find((s) => s.nodeId === activeFocusNodeId) ?? null;
 
   if (!spec) {
     return (
@@ -96,6 +103,40 @@ export function SpecPanel() {
         </div>
       )}
 
+      {sections.length > 0 && (
+        <div className="px-3 py-2 bg-white/[0.015] space-y-1.5 shrink-0">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+            Live Node &lt;-&gt; Spec X-Ray (Token Weight)
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {sections.map((sec) => {
+              const active = sec.nodeId === activeFocusNodeId;
+              const sharePct = spec.estimatedTokens > 0
+                ? Math.max(4, Math.round((sec.estimatedTokens / spec.estimatedTokens) * 100))
+                : 10;
+              return (
+                <button
+                  key={sec.nodeId}
+                  type="button"
+                  onMouseEnter={() => setHighlightedSpecNodeId(sec.nodeId)}
+                  onMouseLeave={() => setHighlightedSpecNodeId(null)}
+                  onClick={() => {
+                    selectNode(sec.nodeId);
+                    setViewMode('raw');
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 transition-all ${
+                    active ? 'glass-gem font-medium' : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <span className="truncate max-w-[110px]">{sec.heading}</span>
+                  <span className="opacity-75">~{sec.estimatedTokens}t ({sharePct}%)</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {viewMode === 'rendered' ? (
         <div className="flex-1 min-h-0 overflow-auto hairline-scroll p-4 sm:p-6 select-text bg-transparent">
           <div className="w-full max-w-[860px] mx-auto">
@@ -107,14 +148,24 @@ export function SpecPanel() {
           style={{ fontSize: 'var(--editor-font-size)' }}
           className="flex-1 min-h-0 overflow-auto hairline-scroll py-3 px-4 font-mono leading-relaxed select-text bg-transparent"
         >
-          {spec.markdown.split('\n').map((line, idx) => (
-            <div key={idx} className="flex gap-3">
-              <span className="w-7 text-right text-muted-foreground/55 select-none shrink-0 tabular-nums">
-                {idx + 1}
-              </span>
-              <span className="text-foreground/90 whitespace-pre-wrap">{line}</span>
-            </div>
-          ))}
+          {spec.markdown.split('\n').map((line, idx) => {
+            const lineNum = idx + 1;
+            const inActive =
+              activeSection !== null &&
+              lineNum >= activeSection.startLine &&
+              lineNum <= activeSection.endLine;
+            return (
+              <div
+                key={idx}
+                className={`flex gap-3 rounded-sm px-1 ${inActive ? 'bg-accent/15' : ''}`}
+              >
+                <span className="w-7 text-right text-muted-foreground/55 select-none shrink-0 tabular-nums">
+                  {lineNum}
+                </span>
+                <span className="text-foreground/90 whitespace-pre-wrap">{line}</span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

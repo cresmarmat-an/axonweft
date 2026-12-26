@@ -3,12 +3,15 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use uuid::Uuid;
 use crate::error::AxonResult;
-use crate::security::canonicalize_root;
+use crate::security::{app_config_dir, canonicalize_root};
 use crate::storage::{atomic_write_bytes, axonweft_dir, ensure_axonweft_dir};
 use crate::types::{
-    MemoryDecision, MemoryTaskItem, MemoryTurnDigest, PlanTaskEntry, ProjectMemory,
-    CURRENT_SCHEMA_VERSION,
+    MemoryDecision, MemoryTaskItem, MemoryTurnDigest, PersonalMemory, PinnedDoc, PlanTaskEntry,
+    ProjectMemory, CURRENT_SCHEMA_VERSION,
 };
+
+const PERSONAL_MEMORY_FILE: &str = "personal_memory.json";
+const DOCS_DIR: &str = "docs";
 
 const MEMORY_DIR: &str = "memory";
 const MEMORY_JSON_FILE: &str = "project_memory.json";
@@ -827,6 +830,143 @@ pub fn render_memory_markdown(memory: &ProjectMemory) -> String {
     }
 
     md
+}
+
+pub fn load_personal_memory() -> AxonResult<PersonalMemory> {
+    let path = app_config_dir()?.join(PERSONAL_MEMORY_FILE);
+    if !path.exists() {
+        return Ok(PersonalMemory::default());
+    }
+    let raw = fs::read_to_string(path)?;
+    Ok(serde_json::from_str::<PersonalMemory>(&raw).unwrap_or_default())
+}
+
+pub fn save_personal_memory(memory: &PersonalMemory) -> AxonResult<PersonalMemory> {
+    let mut clean = memory.clone();
+    clean.coding_style = clean.coding_style.trim().chars().take(2000).collect();
+    clean.commit_conventions = clean.commit_conventions.trim().chars().take(1000).collect();
+    clean.preferred_stack = clean
+        .preferred_stack
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(30)
+        .collect();
+    clean.global_rules = clean
+        .global_rules
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(30)
+        .collect();
+    clean.updated_at = Utc::now().to_rfc3339();
+    let path = app_config_dir()?.join(PERSONAL_MEMORY_FILE);
+    let bytes = serde_json::to_vec_pretty(&clean)?;
+    atomic_write_bytes(&path, &bytes)?;
+    Ok(clean)
+}
+
+pub fn build_personal_memory_prompt_block(mem: &PersonalMemory) -> String {
+    let mut out = String::new();
+    if !mem.coding_style.trim().is_empty() {
+        out.push_str(&format!("- Coding style: {}\n", mem.coding_style.trim()));
+    }
+    if !mem.preferred_stack.is_empty() {
+        out.push_str(&format!("- Preferred stack: {}\n", mem.preferred_stack.join(", ")));
+    }
+    if !mem.commit_conventions.trim().is_empty() {
+        out.push_str(&format!("- Commit conventions: {}\n", mem.commit_conventions.trim()));
+    }
+    for rule in &mem.global_rules {
+        out.push_str(&format!("- Personal rule: {rule}\n"));
+    }
+    out
+}
+
+pub fn list_pinned_docs(root: &Path) -> AxonResult<Vec<PinnedDoc>> {
+    let canonical = canonicalize_root(root)?;
+    let dir = axonweft_dir(&canonical).join(DOCS_DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut docs = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if let Ok(meta) = serde_json::from_str::<PinnedDoc>(&raw) {
+                    docs.push(meta);
+                }
+            }
+        }
+    }
+    docs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(docs)
+}
+
+pub async fn pin_doc_url(root: &Path, title: Option<&str>, url: &str) -> AxonResult<PinnedDoc> {
+    let canonical = canonicalize_root(root)?;
+    let _ = ensure_axonweft_dir(&canonical)?;
+    let fetched = crate::browser::fetch_url_preview(url).await?;
+    let dir = axonweft_dir(&canonical).join(DOCS_DIR);
+    fs::create_dir_all(&dir)?;
+
+    let id = format!("doc-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let clean_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if fetched.title.trim().is_empty() {
+                url.trim()
+            } else {
+                fetched.title.trim()
+            }
+        })
+        .chars()
+        .take(120)
+        .collect::<String>();
+
+    let body = format!(
+        "# {clean_title}\nSource: {}\n\n{}\n",
+        fetched.final_url, fetched.text_excerpt
+    );
+    atomic_write_bytes(&dir.join(format!("{id}.md")), body.as_bytes())?;
+
+    let meta = PinnedDoc {
+        id: id.clone(),
+        title: clean_title,
+        url: fetched.final_url,
+        byte_size: body.len(),
+        updated_at: Utc::now().to_rfc3339(),
+        excerpt: fetched.text_excerpt.chars().take(220).collect(),
+    };
+    let meta_bytes = serde_json::to_vec_pretty(&meta)?;
+    atomic_write_bytes(&dir.join(format!("{id}.json")), &meta_bytes)?;
+    Ok(meta)
+}
+
+pub fn delete_pinned_doc(root: &Path, id: &str) -> AxonResult<()> {
+    let canonical = canonicalize_root(root)?;
+    let dir = axonweft_dir(&canonical).join(DOCS_DIR);
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if safe_id.is_empty() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(dir.join(format!("{safe_id}.json")));
+    let _ = fs::remove_file(dir.join(format!("{safe_id}.md")));
+    Ok(())
+}
+
+pub fn read_pinned_doc_text(root: &Path, id: &str) -> Option<String> {
+    let canonical = canonicalize_root(root).ok()?;
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    fs::read_to_string(axonweft_dir(&canonical).join(DOCS_DIR).join(format!("{safe_id}.md"))).ok()
 }
 
 #[cfg(test)]

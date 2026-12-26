@@ -15,31 +15,41 @@ use uuid::Uuid;
 use crate::backends::{
     detect_all_providers_async, execute_backend_request, ApprovalBroker, BackendRequest,
 };
-use crate::compiler::compile_graph;
+use crate::compiler::{compile_graph, interpolate_variables, resolve_effective_node_context};
 use crate::diagnostics::DiagnosticsLogger;
 use crate::error::{AxonError, AxonResult};
+use crate::git::git_head_sha;
 use crate::mcp_bridge::HarnessBridgeHandle;
 use crate::memory::{
-    apply_mcp_memory_mutation, build_project_memory_prompt_block, load_or_init_project_memory,
-    reconcile_tasks_after_turn, record_turn_in_memory, sync_flow_node_task_status,
-    sync_plan_entries_to_memory,
+    apply_mcp_memory_mutation, build_personal_memory_prompt_block,
+    build_project_memory_prompt_block, load_or_init_project_memory, load_personal_memory,
+    read_pinned_doc_text, reconcile_tasks_after_turn, record_turn_in_memory,
+    sync_flow_node_task_status, sync_plan_entries_to_memory,
 };
+use crate::orchestrator::{
+    build_structured_handoff_json, evaluate_node_guardrails, execute_deterministic_gate,
+    pick_quota_failover_target, resolve_effective_provider_and_model,
+};
+use crate::privacy::{ensure_provider_allowed_by_privacy, ScrubContext};
 use crate::process::{configure_tokio_command, run_probe_command, JobProcessHandle};
 use crate::security::{canonicalize_inside_root, check_command_denied, check_path_denied};
 use crate::skills::build_active_skills_prompt;
 use crate::storage::{
     append_chat_message, append_run_record, clear_flow_continuation, clear_inflight_chat_turn,
-    create_snapshot, load_chat_messages, load_flow_continuation, load_global_config,
-    load_project_config, save_flow_continuation, save_inflight_chat_turn, save_project_config,
-    RunLockManager,
+    create_snapshot, create_turn_checkpoint, load_chat_messages, load_flow_continuation,
+    load_global_config, load_project_config, load_workflows, save_flow_continuation,
+    save_inflight_chat_turn, save_project_config, RunLockManager,
 };
 use crate::tasks::BackgroundTaskManager;
+use crate::timeline::{
+    estimate_turn_cost_usd, record_telemetry, save_run_manifest, send_webhook_notification,
+};
 use crate::types::{
     ActivityStep, AgentEvent, ApprovalMode, ChatAttachment, ChatMessage, DiffPayload,
     ExecutionMode, FlowContinuationState, FlowEdge, FlowGraph, FlowNode, FlowPatch, HookEvent,
-    InFlightChatTurn, McpServerConfig, MemoryTurnDigest, NodePort, NodeRunState, NodeType,
-    ProjectConfig, ProviderDetection, RunRecord, SubagentRunSummary, SubagentSpec,
-    TurnInterruption, TurnSegment, WorkflowCanvas,
+    InFlightChatTurn, McpServerConfig, MemoryTurnDigest, NodeManifestEntry, NodePort, NodeRunState,
+    NodeType, ProjectConfig, ProviderDetection, RunManifest, RunRecord, SubagentRunSummary,
+    SubagentSpec, TelemetryRecord, TurnInterruption, TurnSegment, WorkflowCanvas,
 };
 
 #[derive(Clone, Serialize)]
@@ -248,22 +258,31 @@ impl ExecutionEngine {
             "explore" | "plan" | "review" => spec.role.trim().to_ascii_lowercase(),
             _ => "code".to_string(),
         };
-        let is_read_only = matches!(role.as_str(), "explore" | "plan" | "review");
-        let provider_id = if spec.provider.trim().is_empty() || spec.provider.trim() == "gemini" {
-            "antigravity".to_string()
-        } else {
-            spec.provider.trim().to_string()
-        };
-        let model = spec.model.trim().to_string();
         let task_text = spec.task.trim().to_string();
         if task_text.is_empty() {
             return Err(AxonError::InvalidInput("Subagent task cannot be empty.".to_string()));
         }
-
+        let is_read_only = matches!(role.as_str(), "explore" | "plan" | "review");
         let global = load_global_config()?;
         let config = load_project_config(&root).unwrap_or_default();
+        let (provider_id, model) = if spec.provider.trim().is_empty()
+            || spec.provider.trim() == "gemini"
+            || spec.provider.trim().starts_with("@slot:")
+        {
+            let mut slot_hint = role.as_str();
+            if let Some(stripped) = spec.provider.trim().strip_prefix("@slot:") {
+                slot_hint = stripped;
+            }
+            resolve_effective_provider_and_model(&global, &config, None, None, Some(slot_hint))
+        } else {
+            (spec.provider.trim().to_string(), spec.model.trim().to_string())
+        };
+        ensure_provider_allowed_by_privacy(&global, &provider_id)?;
         let memory = load_or_init_project_memory(&root).unwrap_or_default();
         let memory_block = build_project_memory_prompt_block(&memory);
+        let personal_block = load_personal_memory()
+            .map(|pm| build_personal_memory_prompt_block(&pm))
+            .unwrap_or_default();
 
         let scope_note = if is_read_only {
             "You are running as a READ-ONLY subagent. Inspect files, search, analyze, and report concise findings. Do NOT modify workspace files.".to_string()
@@ -276,10 +295,12 @@ impl ExecutionEngine {
             )
         };
 
-        let subagent_prompt = format!(
-            "You are an Axonweft subagent (id: {}, role: {role}) collaborating with a lead agent in this workspace.\n{scope_note}\nReturn a clear, concise summary of your findings, edits, and verification results.\n\n{memory_block}## Delegated Task\n{task_text}",
+        let raw_subagent_prompt = format!(
+            "You are an Axonweft subagent (id: {}, role: {role}) collaborating with a lead agent in this workspace.\n{scope_note}\nReturn a clear, concise summary of your findings, edits, and verification results.\n\n{personal_block}{memory_block}## Delegated Task\n{task_text}",
             spec.id
         );
+        let mut scrubber = ScrubContext::default();
+        let subagent_prompt = scrubber.scrub(&raw_subagent_prompt, &global.privacy);
 
         let running_summary = SubagentRunSummary {
             id: spec.id.clone(),
@@ -416,7 +437,7 @@ impl ExecutionEngine {
                 } else {
                     text
                 };
-                let effective = strip_leaked_internal_prompt(&raw_effective);
+                let effective = scrubber.restore(&strip_leaked_internal_prompt(&raw_effective));
                 let first_line = summarize_output_line(&effective, "Subagent completed.");
                 SubagentRunSummary {
                     id: spec.id,
@@ -450,6 +471,29 @@ impl ExecutionEngine {
         };
 
         self.emit_subagent_event(&app, &final_summary);
+        let sub_in_tok = (raw_subagent_prompt.len() / 4) as u64;
+        let sub_out_tok = (final_summary.output_excerpt.len() / 4) as u64;
+        record_telemetry(TelemetryRecord {
+            timestamp: Utc::now().to_rfc3339(),
+            workspace: root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace")
+                .to_string(),
+            provider: provider_id.clone(),
+            model: display_model.clone(),
+            kind: format!("subagent:{role}"),
+            input_tokens: sub_in_tok,
+            output_tokens: sub_out_tok,
+            duration_ms: duration_ms.unwrap_or(0),
+            estimated_cost_usd: estimate_turn_cost_usd(
+                &provider_id,
+                &display_model,
+                sub_in_tok,
+                sub_out_tok,
+            ),
+            success: final_summary.status == "completed",
+        });
         let _ = reconcile_tasks_after_turn(
             &root,
             &final_summary.output_excerpt,
@@ -542,8 +586,20 @@ impl ExecutionEngine {
         session_title: Option<String>,
         tagged_workflows: Vec<WorkflowCanvas>,
         pinned_agents: Vec<String>,
+        worktree_id: Option<String>,
+        tagged_doc_ids: Vec<String>,
     ) -> AxonResult<ChatMessage> {
         let global = load_global_config()?;
+        let exec_root = if let Some(ref wt_id) = worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let wt_path = root.join(".axonweft").join("worktrees").join(wt_id);
+            if wt_path.is_dir() {
+                wt_path
+            } else {
+                root.clone()
+            }
+        } else {
+            root.clone()
+        };
         if !isolated_session {
             if let Ok(disk_cfg) = load_project_config(&root) {
                 for (k, v) in disk_cfg.session_ids {
@@ -605,11 +661,34 @@ impl ExecutionEngine {
             .collect();
 
         let memory = load_or_init_project_memory(&root).unwrap_or_default();
-        let memory_block = build_project_memory_prompt_block(&memory);
-        let before_fp = capture_workspace_file_fingerprints(&root);
+        let mut memory_block = build_project_memory_prompt_block(&memory);
+        if let Ok(pm) = load_personal_memory() {
+            let pblock = build_personal_memory_prompt_block(&pm);
+            if !pblock.is_empty() {
+                memory_block = format!("{pblock}{memory_block}");
+            }
+        }
+        if !tagged_doc_ids.is_empty() {
+            let mut docs_section = String::from("## Session-Pinned External Docs (@docs)\n");
+            let mut added_docs = false;
+            for doc_id in tagged_doc_ids.iter().take(4) {
+                if let Some(txt) = read_pinned_doc_text(&root, doc_id) {
+                    docs_section.push_str(&format!("### Doc ({doc_id})\n{}\n\n", txt.chars().take(4000).collect::<String>()));
+                    added_docs = true;
+                }
+            }
+            if added_docs {
+                memory_block.push_str(&docs_section);
+            }
+        }
+        let before_fp = capture_workspace_file_fingerprints(&exec_root);
 
-        let provider_id = config.default_provider.clone();
-        let model = config.default_model.clone();
+        let (mut provider_id, mut model) = if global.privacy.air_gapped_mode {
+            resolve_effective_provider_and_model(&global, &config, None, None, None)
+        } else {
+            (config.default_provider.clone(), config.default_model.clone())
+        };
+        ensure_provider_allowed_by_privacy(&global, &provider_id)?;
         let custom_cli = global
             .custom_clis
             .iter()
@@ -629,8 +708,8 @@ impl ExecutionEngine {
                 .or_else(|| config.session_ids.get(&provider_id).cloned())
         };
 
-        let (context_block, user_block) = build_chat_prompt_parts(
-            &root,
+        let (raw_context_block, raw_user_block) = build_chat_prompt_parts(
+            &exec_root,
             &user_prompt,
             scoped_node.as_ref(),
             &attachments,
@@ -648,9 +727,12 @@ impl ExecutionEngine {
             &config.deny_rules,
             used_session_id.is_some(),
         );
+        let mut scrubber = ScrubContext::default();
+        let context_block = scrubber.scrub(&raw_context_block, &global.privacy);
+        let user_block = scrubber.scrub(&raw_user_block, &global.privacy);
         let (req_system_prompt, req_prompt) =
             if provider_id == "direct_api" || custom_api_provider.is_some() {
-                (Some(context_block), user_block)
+                (Some(context_block.clone()), user_block.clone())
             } else {
                 (
                     None,
@@ -658,12 +740,12 @@ impl ExecutionEngine {
                 )
             };
         let req = BackendRequest {
-            workspace_root: root.clone(),
+            workspace_root: exec_root.clone(),
             provider_id: provider_id.clone(),
             model: model.clone(),
             system_prompt: req_system_prompt,
             prompt: req_prompt,
-            attachments,
+            attachments: attachments.clone(),
             effort: config.effort,
             approval_mode: config.approval_mode,
             session_id: used_session_id.clone(),
@@ -934,7 +1016,7 @@ impl ExecutionEngine {
         };
 
         let mut interrupted: Option<TurnInterruption> = None;
-        let response_text = match exec_result {
+        let mut response_text = match exec_result {
             Ok(text) => {
                 self.diagnostics.log(
                     "info",
@@ -1001,7 +1083,81 @@ impl ExecutionEngine {
             }
         };
 
-        let sanitized_response = strip_leaked_internal_prompt(&response_text);
+        let mut failover_note: Option<String> = None;
+        if interrupted.as_ref().is_some_and(|i| i.kind == "quota") {
+            let mut attempted = HashSet::new();
+            attempted.insert(format!("{provider_id}::{model}"));
+            if let Some(backup) = pick_quota_failover_target(&global, &provider_id, &model, &attempted) {
+                let prev_label = format!("{provider_id} / {display_model}");
+                provider_id = backup.provider_id.clone();
+                model = backup.model.clone();
+                let failover_custom_cli = global.custom_clis.iter().find(|c| c.id == provider_id).cloned();
+                let failover_custom_api = global.custom_api_providers.iter().find(|p| p.id == provider_id).cloned();
+                let (fo_sys, fo_prompt) = if provider_id == "direct_api" || failover_custom_api.is_some() {
+                    (Some(context_block.clone()), user_block.clone())
+                } else {
+                    (
+                        None,
+                        format!("<axonweft_context>\n{context_block}\n</axonweft_context>\n\nUser Request:\n{user_block}"),
+                    )
+                };
+                let fo_req = BackendRequest {
+                    workspace_root: exec_root.clone(),
+                    provider_id: provider_id.clone(),
+                    model: model.clone(),
+                    system_prompt: fo_sys,
+                    prompt: fo_prompt,
+                    attachments: attachments.clone(),
+                    effort: config.effort,
+                    approval_mode: config.approval_mode,
+                    session_id: None,
+                    plan_only: config.approval_mode == crate::types::ApprovalMode::Plan,
+                    strip_api_keys: config.strip_api_keys,
+                    antigravity_transport: config.antigravity_transport.clone(),
+                    custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
+                    custom_cli: failover_custom_cli,
+                    custom_api_provider: failover_custom_api,
+                    direct_api_vendor: global.direct_api_vendor,
+                    direct_api_base_url: global.direct_api_base_url.clone(),
+                    local_ai_backend: global.local_ai_backend.clone(),
+                    local_ai_base_url: global.local_ai_base_url.clone(),
+                    mcp_servers: self.effective_mcp_servers(&config),
+                };
+                let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
+                let app_fo = app.clone();
+                let fdrain = tokio::spawn(async move {
+                    let mut out = String::new();
+                    while let Some(ev) = frx.recv().await {
+                        if let AgentEvent::TextDelta { ref text, .. } = ev {
+                            out.push_str(text);
+                        }
+                        let _ = app_fo.emit("agent://event", &ev);
+                    }
+                    out
+                });
+                let fo_cancel = CancellationToken::new();
+                let fo_job = JobProcessHandle::new_kill_on_close();
+                if let Ok(fo_text) = execute_backend_request(fo_req, ftx, self.approvals.clone(), fo_job, fo_cancel).await {
+                    let fo_partial = fdrain.await.unwrap_or_default();
+                    let chosen = if fo_text.trim().is_empty() { fo_partial } else { fo_text };
+                    if !is_quota_or_rate_limit_error(&chosen) {
+                        interrupted = None;
+                        failover_note = Some(format!("Auto-failed over from {prev_label} to {provider_id} / {}", if model.is_empty() { "default" } else { model.as_str() }));
+                        response_text = chosen;
+                    }
+                } else {
+                    let _ = fdrain.await;
+                }
+            }
+        }
+
+        let display_model = if model.trim().is_empty() {
+            "default"
+        } else {
+            model.trim()
+        };
+
+        let sanitized_response = scrubber.restore(&strip_leaked_internal_prompt(&response_text));
         let flow_patch = extract_flow_patch(&sanitized_response);
         if let Some(ref patch) = flow_patch {
             let _ = app.emit(
@@ -1070,7 +1226,7 @@ impl ExecutionEngine {
             })
             .collect();
 
-        let after_fp = capture_workspace_file_fingerprints(&root);
+        let after_fp = capture_workspace_file_fingerprints(&exec_root);
         let touched_files = diff_workspace_fingerprints(&before_fp, &after_fp);
         let scoped_node_pair = scoped_node
             .as_ref()
@@ -1084,12 +1240,41 @@ impl ExecutionEngine {
             Some(display_model),
         );
 
+        let elapsed_ms = turn_started.elapsed().as_millis() as u64;
+        let est_in_tokens = ((raw_context_block.len() + raw_user_block.len()) / 4) as u64;
+        let est_out_tokens = (cleaned_text.len() / 4) as u64;
+        record_telemetry(TelemetryRecord {
+            timestamp: Utc::now().to_rfc3339(),
+            workspace: folder_name.to_string(),
+            provider: provider_id.clone(),
+            model: display_model.to_string(),
+            kind: "chat".to_string(),
+            input_tokens: est_in_tokens,
+            output_tokens: est_out_tokens,
+            duration_ms: elapsed_ms,
+            estimated_cost_usd: estimate_turn_cost_usd(
+                &provider_id,
+                display_model,
+                est_in_tokens,
+                est_out_tokens,
+            ),
+            success: interrupted.is_none(),
+        });
+
+        let mut meta_parts = vec![format!("{provider_id} / {display_model} ({:?})", config.effort)];
+        if let Some(ref fnote) = failover_note {
+            meta_parts.push(fnote.clone());
+        }
+        if scrubber.redacted_count() > 0 {
+            meta_parts.push(format!("{} secrets scrubbed", scrubber.redacted_count()));
+        }
+
         let assistant_msg = ChatMessage {
             id: format!("msg-{}", Uuid::new_v4()),
             timestamp: Utc::now().to_rfc3339(),
             role: "assistant".to_string(),
             text: cleaned_text.clone(),
-            meta: Some(format!("{provider_id} / {display_model} ({:?})", config.effort)),
+            meta: Some(meta_parts.join(" · ")),
             scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
             attachments: Vec::new(),
             thinking_text: thinking_opt,
@@ -1098,7 +1283,7 @@ impl ExecutionEngine {
             segments: cleaned_segments,
             checkpoint_id: None,
             interrupted,
-            duration_ms: Some(turn_started.elapsed().as_millis() as u64),
+            duration_ms: Some(elapsed_ms),
             diff: last_diff,
             flow_patch,
         };
@@ -1186,9 +1371,19 @@ impl ExecutionEngine {
         };
 
         let before_flow_fp = capture_workspace_file_fingerprints(&root);
-        let memory_block = load_or_init_project_memory(&root)
+        let git_head_before = git_head_sha(&root);
+        let flow_wall_start = std::time::Instant::now();
+        let mut manifest_nodes: Vec<NodeManifestEntry> = Vec::new();
+        let mut structured_handoffs: Vec<serde_json::Value> = Vec::new();
+        let mut memory_block = load_or_init_project_memory(&root)
             .map(|m| build_project_memory_prompt_block(&m))
             .unwrap_or_default();
+        if let Ok(pm) = load_personal_memory() {
+            let pblock = build_personal_memory_prompt_block(&pm);
+            if !pblock.is_empty() {
+                memory_block = format!("{pblock}{memory_block}");
+            }
+        }
 
         let cancel = CancellationToken::new();
         let job = JobProcessHandle::new_kill_on_close();
@@ -1302,8 +1497,8 @@ impl ExecutionEngine {
             .unwrap_or_else(|| Utc::now().to_rfc3339());
         let mut cont_state = FlowContinuationState {
             run_id: flow_run_id.clone(),
-            workflow_id: wf_id,
-            workflow_name: wf_name,
+            workflow_id: wf_id.clone(),
+            workflow_name: wf_name.clone(),
             spec_hash: spec.hash.clone(),
             execution_mode: config.execution_mode,
             plan_only,
@@ -1338,11 +1533,13 @@ impl ExecutionEngine {
             cont_state.verify_attempt = attempt;
             if attempt == 1 {
                 if plan_only || config.execution_mode == ExecutionMode::SingleShot {
-                    let provider_id = config.default_provider.clone();
-                    let model_name = if config.default_model.trim().is_empty() {
+                    let (provider_id, resolved_model) =
+                        resolve_effective_provider_and_model(&global, &config, None, None, None);
+                    ensure_provider_allowed_by_privacy(&global, &provider_id)?;
+                    let model_name = if resolved_model.trim().is_empty() {
                         "default".to_string()
                     } else {
-                        config.default_model.trim().to_string()
+                        resolved_model.trim().to_string()
                     };
                     last_stage_provider = provider_id.clone();
                     last_stage_model = model_name.clone();
@@ -1371,13 +1568,15 @@ impl ExecutionEngine {
                         )
                     };
 
+                    let mut single_scrubber = ScrubContext::default();
+                    let scrubbed_prompt = single_scrubber.scrub(&prompt, &global.privacy);
                     let req = build_backend_request(
                         &root,
                         &config,
                         &global,
                         &provider_id,
-                        &config.default_model,
-                        prompt,
+                        &resolved_model,
+                        scrubbed_prompt,
                         plan_only,
                         self.effective_mcp_servers(&config),
                     );
@@ -1538,27 +1737,247 @@ impl ExecutionEngine {
                 } else {
                     let total = ordered_nodes.len();
                     let mut dag_aborted = false;
+                    let mut retry_counts: HashMap<String, u8> = HashMap::new();
+                    let mut idx = start_idx;
 
-                    for (idx, node) in ordered_nodes.iter().enumerate().skip(start_idx) {
+                    while idx < ordered_nodes.len() {
+                        let node = &ordered_nodes[idx];
                         if completed_node_ids.iter().any(|id| id == &node.id) {
                             emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                            idx += 1;
                             continue;
                         }
 
-                        let provider_id = if config.per_node_routing {
-                            node.provider
-                                .clone()
-                                .filter(|p| !p.trim().is_empty())
-                                .unwrap_or_else(|| config.default_provider.clone())
-                        } else {
-                            config.default_provider.clone()
-                        };
-                        let model = node
-                            .model
-                            .clone()
-                            .filter(|m| !m.trim().is_empty())
-                            .unwrap_or_else(|| config.default_model.clone());
-                        let display_stage_model = if model.trim().is_empty() {
+                        let eff_ctx = resolve_effective_node_context(node, &graph.frames);
+                        let exec_kind = node.execution_kind.trim().to_ascii_lowercase();
+                        let node_started = std::time::Instant::now();
+
+                        if exec_kind == "gate" {
+                            let raw_cmd = node
+                                .gate_command
+                                .as_deref()
+                                .or(node.verify_command.as_deref())
+                                .unwrap_or("");
+                            let resolved_cmd = interpolate_variables(raw_cmd, &graph.variables);
+                            let progress = format!("{}/{} Gate: {}", idx + 1, total, node.title);
+                            emit_node_state(&app, &node.id, NodeRunState::Running, Some(progress));
+                            let gate_call_id = format!("gate-{}", Uuid::new_v4().simple());
+                            let _ = app.emit(
+                                "agent://event",
+                                AgentEvent::ToolCall {
+                                    provider: "gate".to_string(),
+                                    call_id: gate_call_id.clone(),
+                                    tool: format!("gate:{}", node.title),
+                                    target: Some(resolved_cmd.clone()),
+                                    input: serde_json::json!({ "command": resolved_cmd }),
+                                },
+                            );
+                            let gate_res = execute_deterministic_gate(
+                                &root,
+                                &resolved_cmd,
+                                node.gate_expect_regex.as_deref(),
+                                &config.deny_rules,
+                                180,
+                            )
+                            .await;
+                            let dur = node_started.elapsed().as_millis() as u64;
+                            match gate_res {
+                                Ok((passed, exit_code, out)) => {
+                                    tool_traces.push(format!(
+                                        "gate({}) -> {} (exit {})",
+                                        node.title,
+                                        if passed { "PASS" } else { "FAIL" },
+                                        exit_code.unwrap_or(-1)
+                                    ));
+                                    let _ = app.emit(
+                                        "agent://event",
+                                        AgentEvent::ToolResult {
+                                            provider: "gate".to_string(),
+                                            call_id: gate_call_id,
+                                            output: tail_chars(&out, 400),
+                                            is_error: !passed,
+                                        },
+                                    );
+                                    let handoff_json = build_structured_handoff_json(
+                                        node,
+                                        "gate",
+                                        "shell",
+                                        &[],
+                                        &out,
+                                        Some(passed),
+                                        &[],
+                                    );
+                                    manifest_nodes.push(NodeManifestEntry {
+                                        node_id: node.id.clone(),
+                                        title: node.title.clone(),
+                                        execution_kind: "gate".to_string(),
+                                        provider: "gate".to_string(),
+                                        model: "deterministic".to_string(),
+                                        status: if passed { "verified" } else { "failed" }.to_string(),
+                                        duration_ms: dur,
+                                        estimated_tokens: 0,
+                                        estimated_cost_usd: 0.0,
+                                        checkpoint_id: None,
+                                        verify_exit_code: exit_code,
+                                        touched_files: Vec::new(),
+                                        output_excerpt: tail_chars(&out, 600),
+                                        handoff_json: Some(handoff_json.clone()),
+                                        guardrail_violations: Vec::new(),
+                                    });
+                                    structured_handoffs.push(handoff_json);
+                                    if passed {
+                                        emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                                        completed_node_ids.push(node.id.clone());
+                                        handoff_summaries.push(format!(
+                                            "[Gate: {}] PASS (exit {})",
+                                            node.title,
+                                            exit_code.unwrap_or(0)
+                                        ));
+                                        idx += 1;
+                                        continue;
+                                    } else {
+                                        let max_loops = eff_ctx.guardrails.max_loops.unwrap_or(2).clamp(0, 3);
+                                        let loop_edge = graph.edges.iter().find(|e| {
+                                            e.source == node.id
+                                                && (e.source_port.eq_ignore_ascii_case("fail")
+                                                    || e.source_port.eq_ignore_ascii_case("false"))
+                                        });
+                                        if let Some(edge) = loop_edge {
+                                            let count = retry_counts.entry(node.id.clone()).or_insert(0);
+                                            if *count < max_loops {
+                                                if let Some(target_idx) = ordered_nodes.iter().position(|n| n.id == edge.target) {
+                                                    *count += 1;
+                                                    handoff_summaries.push(format!(
+                                                        "[Gate Retry {}/{} on {}] Command `{}` failed (exit {}): {}",
+                                                        *count,
+                                                        max_loops,
+                                                        node.title,
+                                                        resolved_cmd,
+                                                        exit_code.unwrap_or(-1),
+                                                        tail_chars(&out, 400)
+                                                    ));
+                                                    let reset_ids: HashSet<String> = ordered_nodes[target_idx..=idx]
+                                                        .iter()
+                                                        .map(|n| n.id.clone())
+                                                        .collect();
+                                                    completed_node_ids.retain(|id| !reset_ids.contains(id));
+                                                    idx = target_idx;
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                        status = "Failed".to_string();
+                                        failed_node_id = Some(node.id.clone());
+                                        error_message = Some(format!(
+                                            "Deterministic gate '{}' failed (exit {}): {}",
+                                            node.title,
+                                            exit_code.unwrap_or(-1),
+                                            tail_chars(&out, 300)
+                                        ));
+                                        dag_aborted = true;
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                    status = "Failed".to_string();
+                                    failed_node_id = Some(node.id.clone());
+                                    error_message = Some(err.to_string());
+                                    dag_aborted = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if exec_kind == "review" {
+                            let progress = format!("{}/{} Review Gate: {}", idx + 1, total, node.title);
+                            emit_node_state(&app, &node.id, NodeRunState::WaitingApproval, Some(progress));
+                            let req_id = format!("review-{}", Uuid::new_v4().simple());
+                            let rx_approval = self.approvals.register(req_id.clone());
+                            let review_body = format!(
+                                "Human Review Gate: {}\n\nContract:\n{}\n\nUpstream summary:\n{}",
+                                node.title,
+                                interpolate_variables(&node.contract, &graph.variables),
+                                handoff_summaries.last().cloned().unwrap_or_else(|| "(start of flow)".to_string())
+                            );
+                            let _ = app.emit(
+                                "agent://event",
+                                AgentEvent::ApprovalRequest {
+                                    provider: "review-gate".to_string(),
+                                    request_id: req_id.clone(),
+                                    tool: "Human Review Gate".to_string(),
+                                    file_path: node.title.clone(),
+                                    diff: review_body,
+                                },
+                            );
+                            let _ = send_webhook_notification(
+                                &global,
+                                "review_gate",
+                                &format!(
+                                    "Review Gate paused: {} - approve or reject inside Axonweft to continue.",
+                                    node.title
+                                ),
+                            )
+                            .await;
+                            let approved = tokio::select! {
+                                _ = cancel.cancelled() => false,
+                                res = rx_approval => res.unwrap_or(false),
+                            };
+                            let dur = node_started.elapsed().as_millis() as u64;
+                            manifest_nodes.push(NodeManifestEntry {
+                                node_id: node.id.clone(),
+                                title: node.title.clone(),
+                                execution_kind: "review".to_string(),
+                                provider: "human".to_string(),
+                                model: "review-gate".to_string(),
+                                status: if approved { "verified" } else { "rejected" }.to_string(),
+                                duration_ms: dur,
+                                estimated_tokens: 0,
+                                estimated_cost_usd: 0.0,
+                                checkpoint_id: None,
+                                verify_exit_code: None,
+                                touched_files: Vec::new(),
+                                output_excerpt: if approved {
+                                    "Approved by reviewer".to_string()
+                                } else {
+                                    "Rejected or canceled at review gate".to_string()
+                                },
+                                handoff_json: None,
+                                guardrail_violations: Vec::new(),
+                            });
+                            if approved {
+                                emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                                completed_node_ids.push(node.id.clone());
+                                handoff_summaries.push(format!("[Review Gate: {}] Approved", node.title));
+                                idx += 1;
+                                continue;
+                            } else {
+                                emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
+                                status = "Stopped".to_string();
+                                failed_node_id = Some(node.id.clone());
+                                error_message = Some(format!("Stopped at Human Review Gate '{}'.", node.title));
+                                dag_aborted = true;
+                                break;
+                            }
+                        }
+
+                        let (mut provider_id, mut model) = resolve_effective_provider_and_model(
+                            &global,
+                            &config,
+                            Some(node),
+                            Some(&eff_ctx),
+                            None,
+                        );
+                        if let Err(err) = ensure_provider_allowed_by_privacy(&global, &provider_id) {
+                            status = "Failed".to_string();
+                            error_message = Some(err.to_string());
+                            failed_node_id = Some(node.id.clone());
+                            emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                            dag_aborted = true;
+                            break;
+                        }
+                        let mut display_stage_model = if model.trim().is_empty() {
                             "default".to_string()
                         } else {
                             model.trim().to_string()
@@ -1568,6 +1987,9 @@ impl ExecutionEngine {
                         if !used_providers.contains(&provider_id) {
                             used_providers.push(provider_id.clone());
                         }
+
+                        let node_checkpoint_id = create_turn_checkpoint(&root, &graph).ok();
+                        let node_before_fp = capture_workspace_file_fingerprints(&root);
 
                         cont_state.provider = provider_id.clone();
                         cont_state.model = display_stage_model.clone();
@@ -1590,19 +2012,64 @@ impl ExecutionEngine {
                             let _ = app.emit("workspace://memory-updated", &updated_mem);
                         }
 
-                        let handoff_prompt = build_dag_node_handoff(
+                        let mut subflow_spec_extra = String::new();
+                        if exec_kind == "subflow" {
+                            if let Some(sub_id) = node.subflow_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                                if let Ok((all_wfs, _)) = load_workflows(&root) {
+                                    if let Some(sub_wf) = all_wfs.iter().find(|w| w.id == sub_id || w.name == sub_id) {
+                                        let compiled_sub = compile_graph(&sub_wf.name, &sub_wf.graph);
+                                        subflow_spec_extra = format!(
+                                            "\n\n### Referenced Sub-Flow ({})\n{}\n",
+                                            sub_wf.name, compiled_sub.markdown
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut effective_node = node.clone();
+                        effective_node.contract = interpolate_variables(&node.contract, &graph.variables);
+                        effective_node.notes = interpolate_variables(&node.notes, &graph.variables);
+                        effective_node.files = eff_ctx.files.clone();
+
+                        let mut raw_handoff_prompt = build_dag_node_handoff(
                             &spec.hash,
-                            node,
+                            &effective_node,
                             &handoff_summaries,
                             &memory_block,
                         );
+                        if !eff_ctx.frame_titles.is_empty() {
+                            raw_handoff_prompt.push_str(&format!(
+                                "\nContext Frames: {}\n",
+                                eff_ctx.frame_titles.join(", ")
+                            ));
+                        }
+                        if !eff_ctx.guardrails.allowed_paths.is_empty() {
+                            raw_handoff_prompt.push_str(&format!(
+                                "\nEnforced Allowed File Scope: {}\n",
+                                eff_ctx.guardrails.allowed_paths.join(", ")
+                            ));
+                        }
+                        if let Some(last_json) = structured_handoffs.last() {
+                            if let Ok(pretty) = serde_json::to_string_pretty(last_json) {
+                                raw_handoff_prompt.push_str(&format!(
+                                    "\nStructured Upstream Handoff Packet (JSON):\n```json\n{pretty}\n```\n"
+                                ));
+                            }
+                        }
+                        if !subflow_spec_extra.is_empty() {
+                            raw_handoff_prompt.push_str(&subflow_spec_extra);
+                        }
+
+                        let mut node_scrubber = ScrubContext::default();
+                        let handoff_prompt = node_scrubber.scrub(&raw_handoff_prompt, &global.privacy);
                         let req = build_backend_request(
                             &root,
                             &config,
                             &global,
                             &provider_id,
                             &model,
-                            handoff_prompt,
+                            handoff_prompt.clone(),
                             false,
                             self.effective_mcp_servers(&config),
                         );
@@ -1642,7 +2109,7 @@ impl ExecutionEngine {
                             (traces, quota_sig)
                         });
 
-                        let step_res = execute_backend_request(
+                        let mut step_res = execute_backend_request(
                             req,
                             tx,
                             self.approvals.clone(),
@@ -1656,9 +2123,71 @@ impl ExecutionEngine {
                             flow_quota_signal = stage_quota;
                         }
 
+                        let hit_quota_primary = match &step_res {
+                            Ok(txt) => {
+                                flow_quota_signal.is_some()
+                                    || (txt.trim().len() < 400 && is_quota_or_rate_limit_error(txt))
+                            }
+                            Err(err) => {
+                                flow_quota_signal.is_some()
+                                    || is_quota_or_rate_limit_error(&err.to_string())
+                            }
+                        };
+                        if hit_quota_primary {
+                            let mut attempted = HashSet::new();
+                            attempted.insert(format!("{provider_id}::{model}"));
+                            if let Some(backup) = pick_quota_failover_target(&global, &provider_id, &model, &attempted) {
+                                provider_id = backup.provider_id.clone();
+                                model = backup.model.clone();
+                                display_stage_model = if model.trim().is_empty() {
+                                    "default".to_string()
+                                } else {
+                                    model.trim().to_string()
+                                };
+                                last_stage_provider = provider_id.clone();
+                                last_stage_model = display_stage_model.clone();
+                                if !used_providers.contains(&provider_id) {
+                                    used_providers.push(provider_id.clone());
+                                }
+                                flow_quota_signal = None;
+                                emit_node_state(
+                                    &app,
+                                    &node.id,
+                                    NodeRunState::Running,
+                                    Some(format!("Failover -> {provider_id} / {display_stage_model}")),
+                                );
+                                let fo_req = build_backend_request(
+                                    &root,
+                                    &config,
+                                    &global,
+                                    &provider_id,
+                                    &model,
+                                    handoff_prompt,
+                                    false,
+                                    self.effective_mcp_servers(&config),
+                                );
+                                let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
+                                let app_fo = app.clone();
+                                let ftask = tokio::spawn(async move {
+                                    while let Some(ev) = frx.recv().await {
+                                        let _ = app_fo.emit("agent://event", &ev);
+                                    }
+                                });
+                                step_res = execute_backend_request(
+                                    fo_req,
+                                    ftx,
+                                    self.approvals.clone(),
+                                    job.clone(),
+                                    cancel.clone(),
+                                )
+                                .await;
+                                let _ = ftask.await;
+                            }
+                        }
+
                         match step_res {
                             Ok(raw_summary) => {
-                                let summary_text = strip_leaked_internal_prompt(&raw_summary);
+                                let summary_text = node_scrubber.restore(&strip_leaked_internal_prompt(&raw_summary));
                                 let quota_hit = flow_quota_signal.is_some()
                                     || (summary_text.trim().len() < 400
                                         && is_quota_or_rate_limit_error(&summary_text));
@@ -1677,6 +2206,80 @@ impl ExecutionEngine {
                                     dag_aborted = true;
                                     break;
                                 }
+                                let node_after_fp = capture_workspace_file_fingerprints(&root);
+                                let node_touched = diff_workspace_fingerprints(&node_before_fp, &node_after_fp);
+                                let violations = evaluate_node_guardrails(
+                                    &root,
+                                    &node_before_fp,
+                                    &node_after_fp,
+                                    &eff_ctx.guardrails,
+                                );
+                                let node_dur = node_started.elapsed().as_millis() as u64;
+                                let in_tok = (raw_handoff_prompt.len() / 4) as u64;
+                                let out_tok = (summary_text.len() / 4) as u64;
+                                let node_cost = estimate_turn_cost_usd(
+                                    &provider_id,
+                                    &display_stage_model,
+                                    in_tok,
+                                    out_tok,
+                                );
+                                record_telemetry(TelemetryRecord {
+                                    timestamp: Utc::now().to_rfc3339(),
+                                    workspace: folder_name.to_string(),
+                                    provider: provider_id.clone(),
+                                    model: display_stage_model.clone(),
+                                    kind: "flow_node".to_string(),
+                                    input_tokens: in_tok,
+                                    output_tokens: out_tok,
+                                    duration_ms: node_dur,
+                                    estimated_cost_usd: node_cost,
+                                    success: violations.is_empty(),
+                                });
+
+                                let handoff_json = build_structured_handoff_json(
+                                    node,
+                                    &provider_id,
+                                    &display_stage_model,
+                                    &node_touched,
+                                    &summary_text,
+                                    None,
+                                    &violations,
+                                );
+                                manifest_nodes.push(NodeManifestEntry {
+                                    node_id: node.id.clone(),
+                                    title: node.title.clone(),
+                                    execution_kind: node.execution_kind.clone(),
+                                    provider: provider_id.clone(),
+                                    model: display_stage_model.clone(),
+                                    status: if violations.is_empty() { "verified" } else { "guardrail_failed" }.to_string(),
+                                    duration_ms: node_dur,
+                                    estimated_tokens: (in_tok + out_tok) as usize,
+                                    estimated_cost_usd: node_cost,
+                                    checkpoint_id: node_checkpoint_id,
+                                    verify_exit_code: None,
+                                    touched_files: node_touched,
+                                    output_excerpt: summary_text.chars().take(600).collect(),
+                                    handoff_json: Some(handoff_json.clone()),
+                                    guardrail_violations: violations.clone(),
+                                });
+                                structured_handoffs.push(handoff_json);
+
+                                if !violations.is_empty() {
+                                    status = "Failed".to_string();
+                                    failed_node_id = Some(node.id.clone());
+                                    error_message = Some(format!(
+                                        "Node '{}' violated guardrails: {}",
+                                        node.title,
+                                        violations.join("; ")
+                                    ));
+                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                    for downstream in ordered_nodes.iter().skip(idx + 1) {
+                                        emit_node_state(&app, &downstream.id, NodeRunState::Canceled, None);
+                                    }
+                                    dag_aborted = true;
+                                    break;
+                                }
+
                                 emit_node_state(&app, &node.id, NodeRunState::Verified, None);
                                 if let Ok(Some(updated_mem)) = sync_flow_node_task_status(
                                     &root,
@@ -1698,6 +2301,7 @@ impl ExecutionEngine {
                                 cont_state.updated_at = Utc::now().to_rfc3339();
                                 let _ = save_flow_continuation(&root, &cont_state);
                                 let _ = app.emit("workspace://flow-continuation", &cont_state);
+                                idx += 1;
                             }
                             Err(AxonError::Canceled) => {
                                 status = "Stopped".to_string();
@@ -1766,11 +2370,15 @@ impl ExecutionEngine {
                     }
                 }
             } else if let Some(ref failure_report) = repair_context {
-                let provider_id = config.default_provider.clone();
-                let model_name = if config.default_model.trim().is_empty() {
+                let (provider_id, repair_model) = if global.routing.smart_verify_escalation && attempt >= 2 {
+                    resolve_effective_provider_and_model(&global, &config, None, None, Some("architect"))
+                } else {
+                    resolve_effective_provider_and_model(&global, &config, None, None, None)
+                };
+                let model_name = if repair_model.trim().is_empty() {
                     "default".to_string()
                 } else {
-                    config.default_model.trim().to_string()
+                    repair_model.trim().to_string()
                 };
                 last_stage_provider = provider_id.clone();
                 last_stage_model = model_name.clone();
@@ -1804,7 +2412,7 @@ impl ExecutionEngine {
                     &config,
                     &global,
                     &provider_id,
-                    &config.default_model,
+                    &repair_model,
                     repair_prompt,
                     false,
                     self.effective_mcp_servers(&config),
@@ -2255,7 +2863,7 @@ impl ExecutionEngine {
             timestamp: Utc::now().to_rfc3339(),
             kind: kind.clone(),
             status: status.clone(),
-            spec_hash: spec.hash,
+            spec_hash: spec.hash.clone(),
             backend_label: backend_label.clone(),
             node_count: graph.nodes.len(),
             checkpoint_id: checkpoint.as_ref().map(|c| c.id.clone()),
@@ -2265,6 +2873,44 @@ impl ExecutionEngine {
             failed_node_id,
         };
         append_run_record(&root, &record)?;
+        let total_manifest_tokens: usize = manifest_nodes.iter().map(|n| n.estimated_tokens).sum();
+        let total_manifest_cost: f64 = manifest_nodes.iter().map(|n| n.estimated_cost_usd).sum();
+        let manifest = RunManifest {
+            run_id: record.id.clone(),
+            workflow_id: wf_id,
+            workflow_name: wf_name.clone(),
+            started_at: cont_state.started_at.clone(),
+            completed_at: Utc::now().to_rfc3339(),
+            spec_hash: spec.hash,
+            git_head_before,
+            git_head_after: git_head_sha(&root),
+            status: status.clone(),
+            total_duration_ms: flow_wall_start.elapsed().as_millis() as u64,
+            total_estimated_tokens: total_manifest_tokens,
+            total_estimated_cost_usd: total_manifest_cost,
+            nodes: manifest_nodes,
+            manifest_sha256: String::new(),
+        };
+        if let Ok(saved_manifest) = save_run_manifest(&root, manifest) {
+            let _ = app.emit("run://manifest", &saved_manifest);
+        }
+        let webhook_event = if status == "Paused (Quota)" {
+            "quota"
+        } else {
+            "complete"
+        };
+        let _ = send_webhook_notification(
+            &global,
+            webhook_event,
+            &format!(
+                "Workflow '{}' finished: {status} ({} nodes via {}, {} ms)",
+                wf_name,
+                graph.nodes.len(),
+                backend_label,
+                flow_wall_start.elapsed().as_millis()
+            ),
+        )
+        .await;
         let after_flow_fp = capture_workspace_file_fingerprints(&root);
         let flow_touched = diff_workspace_fingerprints(&before_flow_fp, &after_flow_fp);
         if let Ok(updated_mem) = record_turn_in_memory(
@@ -2805,7 +3451,7 @@ fn summarize_output_line(raw: &str, fallback: &str) -> String {
     trimmed.chars().take(240).collect()
 }
 
-fn capture_workspace_file_fingerprints(root: &Path) -> BTreeMap<String, (u64, u128)> {
+pub(crate) fn capture_workspace_file_fingerprints(root: &Path) -> BTreeMap<String, (u64, u128)> {
     let mut out = BTreeMap::new();
     collect_fingerprints_rec(root, root, &mut out);
     out
@@ -2856,7 +3502,7 @@ fn collect_fingerprints_rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, 
     }
 }
 
-fn diff_workspace_fingerprints(
+pub(crate) fn diff_workspace_fingerprints(
     before: &BTreeMap<String, (u64, u128)>,
     after: &BTreeMap<String, (u64, u128)>,
 ) -> Vec<String> {
@@ -3107,6 +3753,7 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
             _ => vec![NodePort {
                 id: "in".to_string(),
                 label: "In".to_string(),
+                artifact_type: String::new(),
             }],
         });
         let derived_outputs = item.outputs.unwrap_or_else(|| match legacy_type {
@@ -3114,16 +3761,19 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
                 NodePort {
                     id: "true".to_string(),
                     label: "True".to_string(),
+                    artifact_type: String::new(),
                 },
                 NodePort {
                     id: "false".to_string(),
                     label: "False".to_string(),
+                    artifact_type: String::new(),
                 },
             ],
             NodeType::Error | NodeType::Constraint => Vec::new(),
             _ => vec![NodePort {
                 id: "out".to_string(),
                 label: "Out".to_string(),
+                artifact_type: String::new(),
             }],
         });
         nodes_to_add.push(FlowNode {
@@ -3145,6 +3795,12 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
             verify_command: item.verify_command.filter(|c| !c.trim().is_empty()),
             provider: None,
             model: None,
+            model_slot: None,
+            execution_kind: "ai".to_string(),
+            gate_command: None,
+            gate_expect_regex: None,
+            subflow_id: None,
+            guardrails: None,
             run_state: NodeRunState::Idle,
         });
     }

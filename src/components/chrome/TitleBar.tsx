@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Menu, Minus, Search, Square, X } from 'lucide-react';
+import { Copy, Lock, Menu, Minus, Search, Square, X } from 'lucide-react';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { PopoverMenu } from '../ui/PopoverMenu';
@@ -9,6 +9,7 @@ export function TitleBar() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const folderName = useWorkspaceStore((s) => s.folderName);
   const trusted = useWorkspaceStore((s) => s.trusted);
+  const airGapped = useWorkspaceStore((s) => Boolean(s.globalConfig?.privacy?.airGappedMode));
 
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
@@ -118,6 +119,18 @@ export function TitleBar() {
             className="h-5 px-2 rounded-md bg-warning/15 shadow-[0_0_8px_-3px_var(--warning)] text-[10px] font-mono text-[var(--warning)] shrink-0"
           >
             Restricted
+          </button>
+        )}
+
+        {airGapped && (
+          <button
+            type="button"
+            title="Air-Gapped Offline Lock is active (Local AI only)"
+            onClick={() => openSettings('safety')}
+            className="h-5 px-2 rounded-md bg-success/15 text-[10px] font-mono text-[var(--success)] inline-flex items-center gap-1 shrink-0"
+          >
+            <Lock size={9} />
+            <span>Local Only</span>
           </button>
         )}
 

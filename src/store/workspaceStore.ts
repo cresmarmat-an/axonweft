@@ -43,19 +43,24 @@ import type {
   FileEntry,
   FilePreview,
   FlowContinuationState,
+  FlowFrame,
   FlowGraph,
   GitWorkspaceStatus,
   GlobalConfig,
   MediaFilePayload,
   MemoryTaskStatus,
+  MissionRecord,
   ModelUsageStats,
   NodePort,
   NodeRunState,
+  PersonalMemory,
+  PinnedDoc,
   ProjectConfig,
   ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
   ReasoningEffort,
+  RunManifest,
   RunRecord,
   SearchMatch,
   SkillInfo,
@@ -66,6 +71,9 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
   WorkflowCanvas,
+  WorkflowVariable,
+  WorkspaceDiagnostic,
+  WorktreeInfo,
 } from '../types/domain';
 import { useLayoutStore } from './layoutStore';
 
@@ -200,13 +208,26 @@ interface WorkspaceStore {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   paletteOpen: boolean;
-  paletteMode: 'commands' | 'files';
+  paletteMode: 'commands' | 'files' | 'symbols';
   trustModalOpen: boolean;
   shortcutsOpen: boolean;
   overlayBlockCount: number;
   pendingTrustCallback: (() => void) | null;
   fullDiffPayload: { messageId?: string; diff: DiffPayload } | null;
   toasts: ToastItem[];
+
+  runManifests: RunManifest[];
+  nodeDriftBadges: Record<string, string[]>;
+  pinnedDocs: PinnedDoc[];
+  personalMemory: PersonalMemory | null;
+  worktrees: WorktreeInfo[];
+  diagnostics: WorkspaceDiagnostic[];
+  missions: MissionRecord[];
+  arenaOpen: boolean;
+  arenaInitialMode: 'compare' | 'jury' | 'adversarial';
+  heatmapEnabled: boolean;
+  replayStepIndex: number | null;
+  highlightedSpecNodeId: string | null;
 
   initializeApp: () => Promise<void>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<UpdateCheckResult | null>;
@@ -395,7 +416,7 @@ interface WorkspaceStore {
 
   openSettings: (tab?: SettingsTab) => void;
   closeSettings: () => void;
-  setPaletteOpen: (open: boolean, mode?: 'commands' | 'files') => void;
+  setPaletteOpen: (open: boolean, mode?: 'commands' | 'files' | 'symbols') => void;
   setTrustModalOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   pushOverlayBlock: () => void;
@@ -403,6 +424,34 @@ interface WorkspaceStore {
   setFullDiffPayload: (payload: { messageId?: string; diff: DiffPayload } | null) => void;
   showToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
+
+  forkChatSessionFromMessage: (messageId: string) => void;
+  toggleSessionDocTag: (docId: string) => void;
+  attachSessionWorktree: (label?: string) => Promise<void>;
+  mergeActiveSessionWorktree: () => Promise<void>;
+  discardActiveSessionWorktree: () => Promise<void>;
+  refreshRunManifests: () => Promise<void>;
+  refreshNodeDrift: () => Promise<void>;
+  refreshPinnedDocs: () => Promise<void>;
+  refreshPersonalMemory: () => Promise<void>;
+  savePersonalMemory: (mem: PersonalMemory) => Promise<void>;
+  refreshWorktrees: () => Promise<void>;
+  refreshDiagnostics: () => Promise<void>;
+  refreshMissions: () => Promise<void>;
+  generateFlowFromPrompt: (goal: string, verifyCmd?: string) => Promise<void>;
+  reverseMapRepoToCanvas: () => Promise<void>;
+  addFlowFrame: (title?: string) => void;
+  updateFlowFrame: (frameId: string, patch: Partial<FlowFrame>) => void;
+  deleteFlowFrame: (frameId: string) => void;
+  upsertWorkflowVariable: (variable: WorkflowVariable) => void;
+  deleteWorkflowVariable: (key: string) => void;
+  rewindToNodeCheckpoint: (checkpointId: string) => Promise<void>;
+  setArenaOpen: (open: boolean, mode?: 'compare' | 'jury' | 'adversarial') => void;
+  toggleHeatmap: () => void;
+  setReplayStepIndex: (idx: number | null) => void;
+  setHighlightedSpecNodeId: (nodeId: string | null) => void;
+  addRunManifest: (manifest: RunManifest) => void;
+  upsertMissionState: (mission: MissionRecord) => void;
 }
 
 let persistGraphTimer: number | null = null;
@@ -879,7 +928,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.1.5',
+  appVersion: '0.2.0',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -959,6 +1008,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   fullDiffPayload: null,
   toasts: [],
 
+  runManifests: [],
+  nodeDriftBadges: {},
+  pinnedDocs: [],
+  personalMemory: null,
+  worktrees: [],
+  diagnostics: [],
+  missions: [],
+  arenaOpen: false,
+  arenaInitialMode: 'compare',
+  heatmapEnabled: false,
+  replayStepIndex: null,
+  highlightedSpecNodeId: null,
+
   initializeApp: async () => {
     if (!isTauriRuntime()) {
       const appearance = applyAppearanceToDom(get().appearance);
@@ -969,7 +1031,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.1.5') : Promise.resolve('0.1.5'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.2.0') : Promise.resolve('0.2.0'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -1534,19 +1596,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       redoStack: pushUndo ? [] : state.redoStack,
     });
 
-    const folderPath = state.rootPath;
-    const activeId = state.activeWorkflowId || nextWorkflows[0].id;
-    if (persistGraphTimer !== null) {
-      window.clearTimeout(persistGraphTimer);
+    if (isTauriRuntime()) {
+      const folderPath = state.rootPath;
+      const activeId = state.activeWorkflowId || nextWorkflows[0].id;
+      if (persistGraphTimer !== null) {
+        globalThis.clearTimeout(persistGraphTimer);
+      }
+      persistGraphTimer = Number(
+        globalThis.setTimeout(() => {
+          tauriApi
+            .persistWorkflows(folderPath, nextWorkflows, activeId)
+            .then((compiled) => {
+              set({ spec: compiled });
+            })
+            .catch((err) => get().showToast(formatIpcError(err), 'error'));
+        }, 260)
+      );
     }
-    persistGraphTimer = window.setTimeout(() => {
-      tauriApi
-        .persistWorkflows(folderPath, nextWorkflows, activeId)
-        .then((compiled) => {
-          set({ spec: compiled });
-        })
-        .catch((err) => get().showToast(formatIpcError(err), 'error'));
-    }, 260);
   },
 
   createWorkflow: (name) => {
@@ -3811,6 +3877,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         sessionTitle: autoTitle,
         taggedWorkflows,
         pinnedAgents: activeSession.pinnedAgents ?? [],
+        worktreeId: activeSession.worktreeId ?? null,
+        taggedDocIds: activeSession.taggedDocIds ?? [],
       });
       set((s) => {
         const nextSessions = s.chatSessions.map((sess) => {
@@ -3845,6 +3913,29 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       }
       await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
       void get().refreshQuotaUsage();
+      if (
+        get().globalConfig?.voice?.readBackSummaries &&
+        assistant.text.trim() &&
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window
+      ) {
+        try {
+          window.speechSynthesis.cancel();
+          const spoken = assistant.text
+            .replace(/```[\s\S]*?```/g, ' code block omitted ')
+            .replace(/[#*_`>[\]()]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 320);
+          if (spoken) {
+            const utter = new SpeechSynthesisUtterance(spoken);
+            utter.rate = 1.08;
+            window.speechSynthesis.speak(utter);
+          }
+        } catch {
+          /* ignore speech synthesis errors */
+        }
+      }
       if (assistant.interrupted?.kind === 'quota') {
         get().showToast(
           'Quota limit reached. Continue anytime after reset or switch CLI/model to keep going.',
@@ -4888,7 +4979,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set((state) => ({
       toasts: [...state.toasts.slice(-3), { id, message, tone: inferredTone }],
     }));
-    window.setTimeout(() => {
+    globalThis.setTimeout(() => {
       set((state) => ({
         toasts: state.toasts.filter((t) => t.id !== id),
       }));
@@ -4898,5 +4989,313 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   dismissToast: (id) =>
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
+    })),
+
+  forkChatSessionFromMessage: (messageId) => {
+    const state = get();
+    const active = state.chatSessions.find((s) => s.id === state.activeChatSessionId);
+    if (!active) return;
+    const idx = active.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+    const sliced = active.messages.slice(0, idx + 1);
+    const now = new Date().toISOString();
+    const forked: ChatSession = {
+      ...createEmptyChatSession(state.chatSessions.length + 1, sliced),
+      title: `${active.title.slice(0, 22)} (Fork)`,
+      taggedSkills: [...active.taggedSkills],
+      taggedFiles: [...active.taggedFiles],
+      taggedNodeIds: [...active.taggedNodeIds],
+      taggedWorkflows: [...(active.taggedWorkflows ?? [])],
+      taggedDocIds: [...(active.taggedDocIds ?? [])],
+      pinnedAgents: [...(active.pinnedAgents ?? [])],
+      forkedFromSessionId: active.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextSessions = [...state.chatSessions, forked];
+    set({
+      chatSessions: nextSessions,
+      activeChatSessionId: forked.id,
+      chat: forked.messages,
+      contextPct: 0,
+      modelUsage: emptyUsage(),
+    });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+    get().showToast(`Forked chat into "${forked.title}"`, 'success');
+  },
+
+  toggleSessionDocTag: (docId) => {
+    const state = get();
+    const nextSessions = state.chatSessions.map((s) => {
+      if (s.id !== state.activeChatSessionId) return s;
+      const cur = s.taggedDocIds ?? [];
+      const taggedDocIds = cur.includes(docId)
+        ? cur.filter((id) => id !== docId)
+        : [...cur, docId];
+      return { ...s, taggedDocIds, updatedAt: new Date().toISOString() };
+    });
+    set({ chatSessions: nextSessions });
+    if (state.rootPath) {
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+    }
+  },
+
+  attachSessionWorktree: async (label) => {
+    const state = get();
+    if (!state.rootPath) return;
+    if (!get().requireTrust(() => void get().attachSessionWorktree(label))) return;
+    const active = state.chatSessions.find((s) => s.id === state.activeChatSessionId);
+    if (!active) return;
+    try {
+      const wt = await tauriApi.createGitWorktree(state.rootPath, label || active.title);
+      const nextSessions = state.chatSessions.map((s) =>
+        s.id === active.id ? { ...s, worktreeId: wt.id, updatedAt: new Date().toISOString() } : s
+      );
+      set((s) => ({ chatSessions: nextSessions, worktrees: [wt, ...s.worktrees] }));
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      get().showToast(`Isolated Git worktree ready (${wt.branch})`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  mergeActiveSessionWorktree: async () => {
+    const state = get();
+    if (!state.rootPath) return;
+    const active = state.chatSessions.find((s) => s.id === state.activeChatSessionId);
+    if (!active?.worktreeId) return;
+    try {
+      const count = await tauriApi.mergeGitWorktree(state.rootPath, active.worktreeId);
+      await tauriApi.removeGitWorktree(state.rootPath, active.worktreeId).catch(() => {});
+      const nextSessions = state.chatSessions.map((s) =>
+        s.id === active.id ? { ...s, worktreeId: null, updatedAt: new Date().toISOString() } : s
+      );
+      set({ chatSessions: nextSessions });
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      await Promise.all([get().refreshFiles(), get().refreshGitStatus(), get().refreshWorktrees()]);
+      get().showToast(`Merged ${count} changed files from worktree into workspace`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  discardActiveSessionWorktree: async () => {
+    const state = get();
+    if (!state.rootPath) return;
+    const active = state.chatSessions.find((s) => s.id === state.activeChatSessionId);
+    if (!active?.worktreeId) return;
+    try {
+      await tauriApi.removeGitWorktree(state.rootPath, active.worktreeId);
+      const nextSessions = state.chatSessions.map((s) =>
+        s.id === active.id ? { ...s, worktreeId: null, updatedAt: new Date().toISOString() } : s
+      );
+      set({ chatSessions: nextSessions });
+      void tauriApi.persistChatSessions(state.rootPath, nextSessions);
+      await get().refreshWorktrees();
+      get().showToast('Discarded isolated worktree', 'info');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshRunManifests: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const manifests = await tauriApi.getRunManifests(root);
+      set({ runManifests: manifests });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshNodeDrift: async () => {
+    const { rootPath, graph } = get();
+    if (!rootPath || !graph || !isTauriRuntime()) return;
+    try {
+      const badges = await tauriApi.detectNodeDrift(rootPath, graph);
+      const map: Record<string, string[]> = {};
+      for (const b of badges) map[b.nodeId] = b.changedFiles;
+      set({ nodeDriftBadges: map });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshPinnedDocs: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const docs = await tauriApi.getPinnedDocs(root);
+      set({ pinnedDocs: docs });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshPersonalMemory: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const mem = await tauriApi.getPersonalMemory();
+      set({ personalMemory: mem });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  savePersonalMemory: async (mem) => {
+    try {
+      const saved = await tauriApi.updatePersonalMemory(mem);
+      set({ personalMemory: saved });
+      get().showToast('Saved personal memory across projects', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshWorktrees: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const wts = await tauriApi.listGitWorktrees(root);
+      set({ worktrees: wts });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  refreshDiagnostics: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const items = await tauriApi.getWorkspaceDiagnostics(root);
+      set({ diagnostics: items });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshMissions: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const items = await tauriApi.listWorkspaceMissions(root);
+      set({ missions: items });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  generateFlowFromPrompt: async (goal, verifyCmd) => {
+    const trimmed = goal.trim();
+    if (!trimmed) return;
+    try {
+      const generated = await tauriApi.generateFlowFromGoal(trimmed, verifyCmd || null);
+      get().updateGraph(() => generated, true);
+      get().showToast(`Generated ${generated.nodes.length}-stage workflow`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  reverseMapRepoToCanvas: async () => {
+    const root = get().rootPath;
+    if (!root) return;
+    try {
+      const mapped = await tauriApi.reverseMapRepoToFlow(root);
+      get().updateGraph(() => mapped, true);
+      get().showToast(`Mapped ${mapped.nodes.length} modules from codebase`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  addFlowFrame: (title = 'Context Frame') => {
+    get().updateGraph((prev) => {
+      const count = (prev.frames ?? []).length;
+      const frame: FlowFrame = {
+        id: `frame-${Date.now().toString(36)}`,
+        title,
+        x: 48 + count * 40,
+        y: 48 + count * 30,
+        width: 580,
+        height: 360,
+        accentColor: '#5aa7e8',
+        files: [],
+        skills: [],
+        modelSlot: null,
+        localOnly: false,
+      };
+      return { ...prev, frames: [...(prev.frames ?? []), frame] };
+    }, true);
+  },
+
+  updateFlowFrame: (frameId, patch) => {
+    get().updateGraph((prev) => ({
+      ...prev,
+      frames: (prev.frames ?? []).map((f) => (f.id === frameId ? { ...f, ...patch } : f)),
+    }));
+  },
+
+  deleteFlowFrame: (frameId) => {
+    get().updateGraph((prev) => ({
+      ...prev,
+      frames: (prev.frames ?? []).filter((f) => f.id !== frameId),
+    }));
+  },
+
+  upsertWorkflowVariable: (variable) => {
+    const key = variable.key.trim();
+    if (!key) return;
+    get().updateGraph((prev) => {
+      const cur = prev.variables ?? [];
+      const exists = cur.some((v) => v.key === key);
+      const next = exists
+        ? cur.map((v) => (v.key === key ? { ...variable, key } : v))
+        : [...cur, { ...variable, key }];
+      return { ...prev, variables: next };
+    });
+  },
+
+  deleteWorkflowVariable: (key) => {
+    get().updateGraph((prev) => ({
+      ...prev,
+      variables: (prev.variables ?? []).filter((v) => v.key !== key),
+    }));
+  },
+
+  rewindToNodeCheckpoint: async (checkpointId) => {
+    const root = get().rootPath;
+    if (!root || !checkpointId) return;
+    if (!get().requireTrust(() => void get().rewindToNodeCheckpoint(checkpointId))) return;
+    try {
+      const res = await tauriApi.restoreTurnCheckpoint(root, checkpointId);
+      set({ graph: res.graph, spec: res.spec, editorDrafts: {} });
+      await Promise.all([get().refreshFiles(), get().refreshGitStatus()]);
+      get().showToast(`Rewound workspace to node checkpoint (${res.summary})`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  setArenaOpen: (arenaOpen, mode) =>
+    set((s) => ({ arenaOpen, arenaInitialMode: mode ?? s.arenaInitialMode })),
+
+  toggleHeatmap: () => set((s) => ({ heatmapEnabled: !s.heatmapEnabled })),
+
+  setReplayStepIndex: (replayStepIndex) => set({ replayStepIndex }),
+
+  setHighlightedSpecNodeId: (highlightedSpecNodeId) => set({ highlightedSpecNodeId }),
+
+  addRunManifest: (manifest) =>
+    set((s) => ({
+      runManifests: [manifest, ...s.runManifests.filter((m) => m.runId !== manifest.runId)].slice(0, 40),
+    })),
+
+  upsertMissionState: (mission) =>
+    set((s) => ({
+      missions: [mission, ...s.missions.filter((m) => m.id !== mission.id)],
     })),
 }));

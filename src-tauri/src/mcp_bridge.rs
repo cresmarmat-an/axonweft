@@ -10,11 +10,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use crate::browser::fetch_url_preview;
+use crate::devtools::run_workspace_diagnostics;
 use crate::engine::ExecutionEngine;
 use crate::memory::{apply_mcp_memory_mutation, load_or_init_project_memory};
 use crate::process::{configure_tokio_command, resolve_executable};
 use crate::security::{check_command_denied, TrustStore};
 use crate::storage::load_project_config;
+use crate::symbols::index_workspace_symbols;
+use crate::system_info::capture_screen_region_png_base64;
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
 use crate::types::{McpProbeResult, McpServerConfig, SubagentSpec};
@@ -631,6 +634,78 @@ async fn dispatch_bridge_tool(
                 },
             }
         }
+        "axonweft_browser_capture" => {
+            let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let width = args.get("width").and_then(|v| v.as_i64()).unwrap_or(1280) as i32;
+            let height = args.get("height").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
+            match capture_screen_region_png_base64(x, y, width, height) {
+                Ok(b64) => {
+                    let saved_note = if let Some(ref root) = cwd {
+                        let cap_dir = root.join(".axonweft").join("captures");
+                        let _ = std::fs::create_dir_all(&cap_dir);
+                        let cap_path = cap_dir.join(format!("capture-{}.png", &Uuid::new_v4().simple().to_string()[..8]));
+                        if let Ok(raw) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64) {
+                            if std::fs::write(&cap_path, raw).is_ok() {
+                                format!("Saved screenshot to {}", cap_path.display())
+                            } else {
+                                "Captured screenshot (base64 returned).".to_string()
+                            }
+                        } else {
+                            "Captured screenshot.".to_string()
+                        }
+                    } else {
+                        "Captured screenshot.".to_string()
+                    };
+                    BridgeRpcResponse {
+                        ok: true,
+                        text: format!("{saved_note}\nBytes(base64): {}", b64.len()),
+                    }
+                }
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_symbols_search" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            let query = args.get("query").and_then(|v| v.as_str());
+            match index_workspace_symbols(&root, query) {
+                Ok(syms) => BridgeRpcResponse {
+                    ok: true,
+                    text: serde_json::to_string_pretty(&syms.into_iter().take(60).collect::<Vec<_>>())
+                        .unwrap_or_else(|_| "[]".to_string()),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
+        "axonweft_diagnostics" => {
+            let Some(root) = cwd else {
+                return BridgeRpcResponse {
+                    ok: false,
+                    text: "No active workspace open in Axonweft.".to_string(),
+                };
+            };
+            match run_workspace_diagnostics(&root) {
+                Ok(diags) => BridgeRpcResponse {
+                    ok: true,
+                    text: serde_json::to_string_pretty(&diags).unwrap_or_else(|_| "[]".to_string()),
+                },
+                Err(err) => BridgeRpcResponse {
+                    ok: false,
+                    text: err.to_string(),
+                },
+            }
+        }
         other => BridgeRpcResponse {
             ok: false,
             text: format!("Unknown Axonweft bridge tool: {other}"),
@@ -830,6 +905,37 @@ pub fn mcp_tool_definitions() -> serde_json::Value {
                     "note": { "type": "string", "description": "Short decision or pitfall note to record." },
                     "authorModel": { "type": "string" }
                 }
+            }
+        },
+        {
+            "name": "axonweft_browser_capture",
+            "description": "Capture a PNG screenshot of the desktop or Built-in Browser region and save it inside .axonweft/captures/ for visual UI inspection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Left screen coordinate (default 0)." },
+                    "y": { "type": "integer", "description": "Top screen coordinate (default 0)." },
+                    "width": { "type": "integer", "description": "Capture width in pixels (default 1280)." },
+                    "height": { "type": "integer", "description": "Capture height in pixels (default 800)." }
+                }
+            }
+        },
+        {
+            "name": "axonweft_symbols_search",
+            "description": "Search indexed code symbols (functions, classes, structs, traits, interfaces) across the workspace with file paths and exact line numbers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional symbol name filter." }
+                }
+            }
+        },
+        {
+            "name": "axonweft_diagnostics",
+            "description": "Run live compiler and linter diagnostics (tsc, cargo check, ruff) in the workspace and return structured file/line errors.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
             }
         }
     ])

@@ -102,9 +102,43 @@ function getWhisperWorker(): Worker {
   return sharedWorker;
 }
 
+export function warmupWhisperModel(
+  modelId?: string,
+  onProgress?: (statusText: string, percent: number | null) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const worker = getWhisperWorker();
+    const reqId = nextReqId++;
+    const handleMessage = (ev: MessageEvent<WorkerResponse>) => {
+      const msg = ev.data;
+      if (!msg || msg.id !== reqId) return;
+      if (msg.type === 'progress') {
+        onProgress?.(msg.message ?? 'Downloading speech model...', msg.percent ?? null);
+      } else if (msg.type === 'result') {
+        worker.removeEventListener('message', handleMessage);
+        worker.removeEventListener('error', handleError);
+        resolve();
+      } else if (msg.type === 'error') {
+        worker.removeEventListener('message', handleMessage);
+        worker.removeEventListener('error', handleError);
+        reject(new Error(msg.error || 'Failed to warm up speech model'));
+      }
+    };
+    const handleError = (err: ErrorEvent) => {
+      worker.removeEventListener('message', handleMessage);
+      worker.removeEventListener('error', handleError);
+      reject(new Error(err.message || 'Speech worker crashed'));
+    };
+    worker.addEventListener('message', handleMessage);
+    worker.addEventListener('error', handleError);
+    worker.postMessage({ id: reqId, type: 'warmup', modelId });
+  });
+}
+
 export function transcribeFloat32WithWhisper(
   audio: Float32Array,
-  onProgress?: (statusText: string, percent: number | null) => void
+  onProgress?: (statusText: string, percent: number | null) => void,
+  modelId?: string
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const worker = getWhisperWorker();
@@ -136,7 +170,7 @@ export function transcribeFloat32WithWhisper(
     worker.addEventListener('error', handleError);
 
     const prepared = prepareAudioForWhisper(audio);
-    worker.postMessage({ id: reqId, type: 'transcribe', audio: prepared }, [prepared.buffer]);
+    worker.postMessage({ id: reqId, type: 'transcribe', modelId, audio: prepared }, [prepared.buffer]);
   });
 }
 
@@ -148,14 +182,15 @@ export function transcribeFloat32WithWhisper(
 export async function transcribeRecordingPayload(
   payload: VoiceRecordingResult,
   language: string | null,
-  onProgress?: (statusText: string, percent: number | null) => void
+  onProgress?: (statusText: string, percent: number | null) => void,
+  modelId?: string
 ): Promise<string> {
   const floatSamples = pcmInt16Base64ToFloat32(payload.pcmBase64);
   if (floatSamples.length < 1200) {
     return '';
   }
   try {
-    return await transcribeFloat32WithWhisper(floatSamples, onProgress);
+    return await transcribeFloat32WithWhisper(floatSamples, onProgress, modelId);
   } catch (whisperErr) {
     const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
     if (inTauri && payload.wavBase64) {

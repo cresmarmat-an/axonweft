@@ -42,6 +42,7 @@ const ACCENT_SWATCHES: { label: string; value: string | null }[] = [
 
 export function InspectorPanel() {
   const graph = useWorkspaceStore((s) => s.graph);
+  const workflows = useWorkspaceStore((s) => s.workflows);
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedNodeIds = useWorkspaceStore((s) => s.selectedNodeIds);
   const providers = useWorkspaceStore((s) => s.providers);
@@ -358,6 +359,93 @@ export function InspectorPanel() {
       </div>
 
       <div className="space-y-1">
+        <label className="text-xs text-[var(--muted-foreground)]">Execution Kind</label>
+        <div className="grid grid-cols-5 gap-1">
+          {(
+            [
+              { id: 'ai', label: 'AI' },
+              { id: 'gate', label: 'Gate' },
+              { id: 'review', label: 'Review' },
+              { id: 'fanout', label: 'Fan' },
+              { id: 'subflow', label: 'Sub' },
+            ] as const
+          ).map((k) => {
+            const active = (node.executionKind || 'ai') === k.id;
+            return (
+              <button
+                key={k.id}
+                type="button"
+                onClick={() => updateField({ executionKind: k.id })}
+                className={`h-7 rounded-lg text-[11px] transition-all ${
+                  active
+                    ? 'glass-gem font-medium'
+                    : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                {k.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {(node.executionKind || 'ai') === 'gate' && (
+        <div className="rounded-xl glass-card p-3 space-y-2">
+          <div className="text-xs font-medium text-[var(--accent)]">
+            Deterministic Gate (Zero LLM Tokens)
+          </div>
+          <input
+            type="text"
+            value={node.gateCommand ?? ''}
+            onChange={(ev) => updateField({ gateCommand: ev.target.value || null })}
+            placeholder="Shell command (e.g. npm test or cargo check)"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+          />
+          <input
+            type="text"
+            value={node.gateExpectRegex ?? ''}
+            onChange={(ev) => updateField({ gateExpectRegex: ev.target.value || null })}
+            placeholder="Optional stdout regex (e.g. PASS|0 failed)"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+          />
+        </div>
+      )}
+
+      {(node.executionKind || 'ai') === 'subflow' && (
+        <div className="space-y-1">
+          <label className="text-xs text-[var(--muted-foreground)]">Referenced Sub-Flow</label>
+          <select
+            value={node.subflowId ?? ''}
+            onChange={(ev) => updateField({ subflowId: ev.target.value || null })}
+            className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+          >
+            <option value="">Select workflow canvas...</option>
+            {workflows.map((wf) => (
+              <option key={wf.id} value={wf.id}>
+                {wf.name} ({wf.graph.nodes.length} nodes)
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div className="space-y-1">
+        <label className="text-xs text-[var(--muted-foreground)]">Role Slot (Model-Agnostic)</label>
+        <select
+          value={node.modelSlot ?? ''}
+          onChange={(ev) => updateField({ modelSlot: ev.target.value || null })}
+          className="w-full h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+        >
+          <option value="">None (use direct model below)</option>
+          <option value="@slot:architect">@slot:architect</option>
+          <option value="@slot:coder">@slot:coder</option>
+          <option value="@slot:fast">@slot:fast</option>
+          <option value="@slot:reviewer">@slot:reviewer</option>
+          <option value="@slot:local">@slot:local</option>
+        </select>
+      </div>
+
+      <div className="space-y-1">
         <label className="text-xs text-[var(--muted-foreground)]">Backend &amp; Model</label>
         <button
           ref={modelRef}
@@ -510,6 +598,84 @@ export function InspectorPanel() {
         <p className="text-[11px] text-[var(--muted-foreground)] leading-snug">
           Optional check run automatically when Verify-Until-Pass Loop is enabled.
         </p>
+      </div>
+
+      <div className="rounded-xl glass-card p-3 space-y-2">
+        <div className="text-xs font-medium text-[var(--foreground)]">Enforced Node Guardrails</div>
+        <div className="space-y-1">
+          <label className="text-[11px] text-[var(--muted-foreground)]">
+            Allowed File Paths (comma-separated globs)
+          </label>
+          <input
+            type="text"
+            value={(node.guardrails?.allowedPaths ?? []).join(', ')}
+            onChange={(ev) => {
+              const paths = ev.target.value
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              updateField({
+                guardrails: { ...(node.guardrails ?? {}), allowedPaths: paths },
+              });
+            }}
+            placeholder="e.g. src/components/**, src/lib/**"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <label className="text-[11px] text-[var(--muted-foreground)]">Max Lines</label>
+            <input
+              type="number"
+              min={0}
+              value={node.guardrails?.maxChangedLines ?? ''}
+              onChange={(ev) =>
+                updateField({
+                  guardrails: {
+                    ...(node.guardrails ?? {}),
+                    maxChangedLines: ev.target.value ? Number(ev.target.value) : null,
+                  },
+                })
+              }
+              placeholder="Unlimited"
+              className="w-full h-7 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] text-[var(--muted-foreground)]">Max Loops (0-3)</label>
+            <input
+              type="number"
+              min={0}
+              max={3}
+              value={node.guardrails?.maxLoops ?? ''}
+              onChange={(ev) =>
+                updateField({
+                  guardrails: {
+                    ...(node.guardrails ?? {}),
+                    maxLoops: ev.target.value ? Math.min(3, Math.max(0, Number(ev.target.value))) : null,
+                  },
+                })
+              }
+              placeholder="2"
+              className="w-full h-7 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+            />
+          </div>
+        </div>
+        <label className="flex items-center gap-2 text-[11px] text-[var(--muted-foreground)] cursor-pointer pt-0.5">
+          <input
+            type="checkbox"
+            checked={Boolean(node.guardrails?.forbidNewDependencies)}
+            onChange={(ev) =>
+              updateField({
+                guardrails: {
+                  ...(node.guardrails ?? {}),
+                  forbidNewDependencies: ev.target.checked,
+                },
+              })
+            }
+          />
+          <span>Forbid new package dependencies (package.json / Cargo.toml)</span>
+        </label>
       </div>
 
       <div className="pt-2">

@@ -3,9 +3,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import {
+  AlertTriangle,
+  Columns2,
+  FileCode2,
   Pencil,
   Plus,
   RotateCw,
+  Search,
   ShieldAlert,
   Sparkles,
   Terminal as TermIcon,
@@ -254,6 +258,7 @@ export function TerminalPanel() {
   const consumeTerminalCommand = useWorkspaceStore((s) => s.consumeTerminalCommand);
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
   const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
+  const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const openPanel = useLayoutStore((s) => s.openPanel);
 
@@ -263,6 +268,11 @@ export function TerminalPanel() {
 
   const [tabs, setTabs] = useState<TerminalTabMeta[]>([{ id: 'term-1', label: 'Terminal 1' }]);
   const [activeId, setActiveId] = useState('term-1');
+  const [splitMode, setSplitMode] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [detectedErrorLine, setDetectedErrorLine] = useState<string | null>(null);
+  const [detectedFileRef, setDetectedFileRef] = useState<{ path: string; line: number } | null>(null);
   const [restartMap, setRestartMap] = useState<Record<string, number>>({});
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [tabTitleDraft, setTabTitleDraft] = useState('');
@@ -309,10 +319,47 @@ export function TerminalPanel() {
   }, [terminalCommandQueue, activeId, trusted, rootPath, consumeTerminalCommand]);
 
   const appendTailBuffer = (tabId: string, chunk: string) => {
+    const cleanChunk = stripAnsi(chunk);
     const prev = tailBuffersRef.current[tabId] ?? '';
-    const next = prev + stripAnsi(chunk);
-    tailBuffersRef.current[tabId] = next.length > 6000 ? next.slice(next.length - 6000) : next;
+    const next = prev + cleanChunk;
+    tailBuffersRef.current[tabId] = next.length > 10000 ? next.slice(next.length - 10000) : next;
+
+    const lines = cleanChunk.split('\n');
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/(?:error\[E\d+\]|error TS\d+|SyntaxError|TypeError|ReferenceError|FAIL\s|panicked at|Traceback)/i.test(trimmed)) {
+        setDetectedErrorLine(trimmed.slice(0, 140));
+      }
+      const locMatch = trimmed.match(/([A-Za-z0-9_./\\-]+\.(?:ts|tsx|js|jsx|rs|py|go|css|json)):(\d+)/);
+      if (locMatch) {
+        const relPath = locMatch[1].replace(/\\/g, '/').replace(/^\.\//, '');
+        const lineNum = Number(locMatch[2]);
+        if (relPath && Number.isFinite(lineNum)) {
+          setDetectedFileRef({ path: relPath, line: lineNum });
+        }
+      }
+    }
   };
+
+  const toggleSplitPane = () => {
+    if (!splitMode && tabs.length < 2) {
+      counterRef.current += 1;
+      const newId = `term-${counterRef.current}`;
+      setTabs((prev) => [...prev, { id: newId, label: `Terminal ${counterRef.current}` }]);
+    }
+    setSplitMode((s) => !s);
+  };
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!searchOpen || !q) return [];
+    const buf = tailBuffersRef.current[activeId] ?? '';
+    return buf
+      .split('\n')
+      .filter((l) => l.toLowerCase().includes(q))
+      .slice(-15);
+  }, [searchOpen, searchQuery, activeId, detectedErrorLine]);
 
   const debugRecentOutputInChat = () => {
     const raw = (tailBuffersRef.current[activeId] ?? '').trim();
@@ -503,6 +550,30 @@ export function TerminalPanel() {
           </div>
           <button
             type="button"
+            title="Split Terminal Side-by-Side"
+            onClick={toggleSplitPane}
+            className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+              splitMode
+                ? 'glass-neu-tile-active text-[var(--accent)]'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]'
+            }`}
+          >
+            <Columns2 size={12} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            title="Search Terminal Output"
+            onClick={() => setSearchOpen((o) => !o)}
+            className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+              searchOpen
+                ? 'glass-neu-tile-active text-[var(--accent)]'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]'
+            }`}
+          >
+            <Search size={12} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
             title="Send recent terminal output to AI Chat for debugging"
             onClick={debugRecentOutputInChat}
             className="h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/22 shadow-[0_1px_5px_-1px_rgba(0,1,10,0.42)] text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 transition-colors shrink-0"
@@ -521,16 +592,111 @@ export function TerminalPanel() {
         </div>
       </div>
 
-      {tabs.map((tab) => (
-        <TerminalInstance
-          key={tab.id}
-          tabId={tab.id}
-          rootPath={rootPath}
-          active={tab.id === activeId}
-          restartToken={restartMap[tab.id] ?? 0}
-          onOutputChunk={appendTailBuffer}
-        />
-      ))}
+      {searchOpen && (
+        <div className="px-3 py-1.5 bg-white/[0.03] flex flex-col gap-1.5 shrink-0">
+          <div className="flex items-center gap-2">
+            <Search size={11} className="text-[var(--muted-foreground)]" />
+            <input
+              autoFocus
+              type="text"
+              value={searchQuery}
+              onChange={(ev) => setSearchQuery(ev.target.value)}
+              placeholder="Search captured terminal scrollback..."
+              className="flex-1 h-6 px-2 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+            />
+            <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+              {searchMatches.length} matches
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(false)}
+              className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {searchMatches.length > 0 && (
+            <div className="max-h-24 overflow-y-auto hairline-scroll rounded-lg glass-well p-1.5 font-mono text-[10px] space-y-0.5">
+              {searchMatches.map((m, i) => (
+                <div key={i} className="truncate text-foreground/85">
+                  {m}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={`flex-1 min-h-0 flex ${splitMode && tabs.length >= 2 ? 'flex-row gap-1' : 'flex-col'} overflow-hidden`}>
+        {(() => {
+          const secondId =
+            splitMode && tabs.length >= 2
+              ? tabs.find((t) => t.id !== activeId)?.id ?? null
+              : null;
+          return tabs.map((tab) => {
+            const visible = tab.id === activeId || tab.id === secondId;
+            return (
+              <TerminalInstance
+                key={tab.id}
+                tabId={tab.id}
+                rootPath={rootPath}
+                active={visible}
+                restartToken={restartMap[tab.id] ?? 0}
+                onOutputChunk={appendTailBuffer}
+              />
+            );
+          });
+        })()}
+      </div>
+
+      {(detectedErrorLine || detectedFileRef) && (
+        <div className="px-3 py-1.5 bg-white/[0.03] flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {detectedErrorLine && (
+              <span className="inline-flex items-center gap-1.5 text-[var(--error)] truncate">
+                <AlertTriangle size={11} className="shrink-0" />
+                <span className="font-mono truncate">{detectedErrorLine}</span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {detectedFileRef && (
+              <button
+                type="button"
+                onClick={() => void openMediaOrFile(detectedFileRef.path, true)}
+                className="h-6 px-2 rounded-lg glass-pill font-mono text-[10px] text-[var(--foreground)] flex items-center gap-1"
+              >
+                <FileCode2 size={10} />
+                <span>
+                  {detectedFileRef.path.split('/').pop()}:{detectedFileRef.line}
+                </span>
+              </button>
+            )}
+            {detectedErrorLine && (
+              <button
+                type="button"
+                onClick={() => {
+                  debugRecentOutputInChat();
+                  setDetectedErrorLine(null);
+                }}
+                className="h-6 px-2.5 rounded-lg glass-gem text-[10px] font-medium flex items-center gap-1"
+              >
+                <Sparkles size={10} /> Fix in Chat
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setDetectedErrorLine(null);
+                setDetectedFileRef(null);
+              }}
+              className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -21,6 +21,9 @@ import {
   Copy,
   Eraser,
   FileCode2,
+  Flame,
+  GitCompare,
+  Layers,
   LayoutTemplate,
   Map as MapIcon,
   Maximize2,
@@ -30,12 +33,16 @@ import {
   Redo2,
   Repeat,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Undo2,
+  Variable,
+  Wand2,
   X,
 } from 'lucide-react';
 import { getThemePreset } from '../../lib/appearance';
+import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import {
   buildPortList,
   getNodeOutputs,
@@ -45,7 +52,7 @@ import {
 import { getConnectedProviders, resolveActiveModelSelection } from '../../lib/providers';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { NodePort } from '../../types/domain';
+import type { GraphDiffSummary, NodePort } from '../../types/domain';
 import { PopoverMenu, type PopoverSection } from '../ui/PopoverMenu';
 import { nodeAccentColor, ProviderIcon } from '../ui/ProviderIcon';
 import { InspectorPanel } from './InspectorPanel';
@@ -122,6 +129,18 @@ function CanvasInner() {
   const updateProjectConfig = useWorkspaceStore((s) => s.updateProjectConfig);
   const exportFlowJson = useWorkspaceStore((s) => s.exportFlowJson);
   const importFlowJson = useWorkspaceStore((s) => s.importFlowJson);
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
+  const heatmapEnabled = useWorkspaceStore((s) => s.heatmapEnabled);
+  const toggleHeatmap = useWorkspaceStore((s) => s.toggleHeatmap);
+  const generateFlowFromPrompt = useWorkspaceStore((s) => s.generateFlowFromPrompt);
+  const reverseMapRepoToCanvas = useWorkspaceStore((s) => s.reverseMapRepoToCanvas);
+  const addFlowFrame = useWorkspaceStore((s) => s.addFlowFrame);
+  const updateFlowFrame = useWorkspaceStore((s) => s.updateFlowFrame);
+  const deleteFlowFrame = useWorkspaceStore((s) => s.deleteFlowFrame);
+  const upsertWorkflowVariable = useWorkspaceStore((s) => s.upsertWorkflowVariable);
+  const deleteWorkflowVariable = useWorkspaceStore((s) => s.deleteWorkflowVariable);
+  const refreshNodeDrift = useWorkspaceStore((s) => s.refreshNodeDrift);
+  const showToast = useWorkspaceStore((s) => s.showToast);
 
   const openPanel = useLayoutStore((s) => s.openPanel);
   const canvasDrawerTab = useLayoutStore((s) => s.canvasDrawerTab);
@@ -132,6 +151,15 @@ function CanvasInner() {
   const [zoomPct, setZoomPct] = useState(100);
   const [spacePanning, setSpacePanning] = useState(false);
   const [lintOpen, setLintOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [promptGenOpen, setPromptGenOpen] = useState(false);
+  const [promptGoalDraft, setPromptGoalDraft] = useState('');
+  const [promptVerifyDraft, setPromptVerifyDraft] = useState('');
+  const [varsOpen, setVarsOpen] = useState(false);
+  const [newVarKey, setNewVarKey] = useState('');
+  const [newVarVal, setNewVarVal] = useState('');
+  const [framesOpen, setFramesOpen] = useState(false);
+  const [graphDiff, setGraphDiff] = useState<GraphDiffSummary | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [switchModelOpen, setSwitchModelOpen] = useState(false);
   const [verifyCmdDraft, setVerifyCmdDraft] = useState('');
@@ -151,6 +179,7 @@ function CanvasInner() {
   const [draftVerifyCmd, setDraftVerifyCmd] = useState('');
 
   const lintBtnRef = useRef<HTMLButtonElement>(null);
+  const toolsBtnRef = useRef<HTMLButtonElement>(null);
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
   const switchModelBtnRef = useRef<HTMLButtonElement>(null);
   const verifyPopRef = useRef<HTMLDivElement>(null);
@@ -596,10 +625,32 @@ function CanvasInner() {
             type="button"
             title="Auto-Layout Flow"
             disabled={isEmpty}
-            onClick={tidyGraph}
+            onClick={async () => {
+              if (!graph) return;
+              try {
+                const laid = await tauriApi.tidyFlowGraph(graph);
+                updateGraph(() => laid, true);
+              } catch {
+                tidyGraph();
+              }
+            }}
             className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors disabled:opacity-30"
           >
             <LayoutTemplate size={13} strokeWidth={1.75} />
+          </button>
+          <button
+            ref={toolsBtnRef}
+            type="button"
+            title="Canvas Power Tools (Generate, Reverse Map, Frames, Vars, Diff, Heatmap)"
+            onClick={() => setToolsOpen((o) => !o)}
+            className={`h-6 px-2 rounded-lg text-xs flex items-center gap-1 transition-all ${
+              toolsOpen || heatmapEnabled
+                ? 'glass-neu-tile-active text-[var(--accent)] font-medium'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <Wand2 size={11} strokeWidth={1.75} />
+            <span className="hidden lg:inline">Tools</span>
           </button>
           <button
             type="button"
@@ -727,6 +778,116 @@ function CanvasInner() {
           )}
         </div>
       </div>
+
+      {(varsOpen || (graph?.variables?.length ?? 0) > 0) && (
+        <div className="px-3 py-1.5 bg-white/[0.02] flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+          <span className="font-mono text-[10px] text-[var(--accent)] flex items-center gap-1 mr-1">
+            <Variable size={11} /> Vars:
+          </span>
+          {(graph?.variables ?? []).map((v) => (
+            <div key={v.key} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg glass-well">
+              <span className="font-mono text-[var(--muted-foreground)]">{`{{${v.key}}}`}=</span>
+              <input
+                type="text"
+                value={v.value}
+                onChange={(ev) => upsertWorkflowVariable({ ...v, value: ev.target.value })}
+                placeholder={v.defaultValue || 'value'}
+                className="w-24 bg-transparent font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => deleteWorkflowVariable(v.key)}
+                className="text-[var(--muted-foreground)] hover:text-[var(--error)]"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          ))}
+          <input
+            type="text"
+            value={newVarKey}
+            onChange={(ev) => setNewVarKey(ev.target.value)}
+            placeholder="key"
+            className="w-20 h-6 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+          />
+          <input
+            type="text"
+            value={newVarVal}
+            onChange={(ev) => setNewVarVal(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Enter' && newVarKey.trim()) {
+                upsertWorkflowVariable({
+                  key: newVarKey.trim(),
+                  description: newVarKey.trim(),
+                  defaultValue: newVarVal.trim(),
+                  value: newVarVal.trim(),
+                });
+                setNewVarKey('');
+                setNewVarVal('');
+              }
+            }}
+            placeholder="value"
+            className="w-24 h-6 px-2 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (!newVarKey.trim()) return;
+              upsertWorkflowVariable({
+                key: newVarKey.trim(),
+                description: newVarKey.trim(),
+                defaultValue: newVarVal.trim(),
+                value: newVarVal.trim(),
+              });
+              setNewVarKey('');
+              setNewVarVal('');
+            }}
+            className="h-6 px-2 rounded-lg glass-pill text-[11px]"
+          >
+            + Var
+          </button>
+        </div>
+      )}
+
+      {(framesOpen || (graph?.frames?.length ?? 0) > 0) && (
+        <div className="px-3 py-1.5 bg-white/[0.015] flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+          <span className="font-mono text-[10px] text-[var(--accent)] flex items-center gap-1 mr-1">
+            <Layers size={11} /> Context Frames:
+          </span>
+          {(graph?.frames ?? []).map((f) => (
+            <div key={f.id} className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg glass-well">
+              <input
+                type="text"
+                value={f.title}
+                onChange={(ev) => updateFlowFrame(f.id, { title: ev.target.value })}
+                className="w-28 bg-transparent text-[11px] font-medium text-[var(--foreground)] focus:outline-none"
+              />
+              <label className="flex items-center gap-1 text-[10px] text-[var(--muted-foreground)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(f.localOnly)}
+                  onChange={(ev) => updateFlowFrame(f.id, { localOnly: ev.target.checked })}
+                />
+                Local-Only
+              </label>
+              <button
+                type="button"
+                onClick={() => deleteFlowFrame(f.id)}
+                className="text-[var(--muted-foreground)] hover:text-[var(--error)]"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => addFlowFrame(`Zone ${(graph?.frames?.length ?? 0) + 1}`)}
+            className="h-6 px-2 rounded-lg glass-pill text-[11px]"
+          >
+            + Frame
+          </button>
+        </div>
+      )}
 
       {flowContinuation && !isRunning && flowContinuation.status !== 'running' && (() => {
         const isQuota = flowContinuation.reasonKind === 'quota';
@@ -1075,6 +1236,217 @@ function CanvasInner() {
           </aside>
         )}
       </div>
+
+      <PopoverMenu
+        open={toolsOpen}
+        anchorRef={toolsBtnRef}
+        onClose={() => setToolsOpen(false)}
+        minWidth={256}
+        sections={[
+          {
+            title: 'AI & Codebase Architecture',
+            items: [
+              {
+                id: 'prompt-to-flow',
+                label: 'Generate Flow from Prompt...',
+                icon: <Sparkles size={12} />,
+                onSelect: () => setPromptGenOpen(true),
+              },
+              {
+                id: 'reverse-map',
+                label: 'Map Codebase to Canvas',
+                icon: <Layers size={12} />,
+                onSelect: () => void reverseMapRepoToCanvas(),
+              },
+              {
+                id: 'check-drift',
+                label: 'Detect Spec-vs-Code Drift',
+                icon: <AlertTriangle size={12} />,
+                onSelect: () => void refreshNodeDrift().then(() => showToast('Checked attached files for drift')),
+              },
+            ],
+          },
+          {
+            title: 'Parameterized Flows & Zones',
+            items: [
+              {
+                id: 'toggle-vars',
+                label: varsOpen ? 'Hide Workflow Variables' : 'Workflow Variables ({{var}})',
+                icon: <Variable size={12} />,
+                onSelect: () => setVarsOpen((v) => !v),
+              },
+              {
+                id: 'add-frame',
+                label: 'Add Context Frame Zone',
+                icon: <Layers size={12} />,
+                onSelect: () => {
+                  setFramesOpen(true);
+                  addFlowFrame(`Zone ${(graph?.frames?.length ?? 0) + 1}`);
+                },
+              },
+            ],
+          },
+          {
+            title: 'Inspection & Sharing',
+            items: [
+              {
+                id: 'toggle-heatmap',
+                label: heatmapEnabled ? 'Hide Cost/Speed Heatmap' : 'Show Cost/Speed Heatmap',
+                icon: <Flame size={12} />,
+                active: heatmapEnabled,
+                onSelect: toggleHeatmap,
+              },
+              {
+                id: 'graph-diff',
+                label: 'Visual Graph Diff vs Git HEAD',
+                icon: <GitCompare size={12} />,
+                onSelect: async () => {
+                  if (!rootPath || !graph) return;
+                  try {
+                    const diff = await tauriApi.diffGraphAgainstHead(rootPath, graph, activeWorkflowId);
+                    setGraphDiff(diff);
+                  } catch (err) {
+                    showToast(formatIpcError(err), 'error');
+                  }
+                },
+              },
+              {
+                id: 'export-flow',
+                label: 'Export Portable Flow (.json)',
+                onSelect: () => void exportFlowJson(),
+              },
+              {
+                id: 'import-flow',
+                label: 'Import Portable Flow (.json)',
+                onSelect: () => void importFlowJson(),
+              },
+            ],
+          },
+        ]}
+      />
+
+      {promptGenOpen &&
+        createPortal(
+          <div
+            onClick={(ev) => {
+              if (ev.target === ev.currentTarget) setPromptGenOpen(false);
+            }}
+            className="fixed inset-0 z-[90] bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <form
+              onSubmit={async (ev) => {
+                ev.preventDefault();
+                if (!promptGoalDraft.trim()) return;
+                await generateFlowFromPrompt(promptGoalDraft, promptVerifyDraft || undefined);
+                setPromptGoalDraft('');
+                setPromptGenOpen(false);
+              }}
+              className="w-full max-w-md rounded-2xl glass-modal p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <Sparkles size={13} className="text-[var(--accent)]" />
+                  <span>Generate Workflow from Goal</span>
+                </div>
+                <button type="button" onClick={() => setPromptGenOpen(false)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                autoFocus
+                value={promptGoalDraft}
+                onChange={(ev) => setPromptGoalDraft(ev.target.value)}
+                placeholder="e.g. Build JWT authentication middleware with refresh tokens, rate limiting, and unit tests..."
+                className="w-full p-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={promptVerifyDraft}
+                onChange={(ev) => setPromptVerifyDraft(ev.target.value)}
+                placeholder="Optional verify gate command (e.g. npm test)"
+                className="w-full h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPromptGenOpen(false)}
+                  className="h-8 px-3 rounded-xl glass-pill text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!promptGoalDraft.trim()}
+                  className="h-8 px-4 rounded-xl glass-gem text-xs font-medium disabled:opacity-40"
+                >
+                  Generate Flow
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {graphDiff &&
+        createPortal(
+          <div
+            onClick={(ev) => {
+              if (ev.target === ev.currentTarget) setGraphDiff(null);
+            }}
+            className="fixed inset-0 z-[90] bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-lg max-h-[75vh] rounded-2xl glass-modal p-5 flex flex-col gap-3 overflow-hidden">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <GitCompare size={13} className="text-[var(--accent)]" />
+                  <span>Visual Graph Diff vs Git HEAD</span>
+                </div>
+                <button type="button" onClick={() => setGraphDiff(null)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+                <span className="px-2 py-0.5 rounded-md bg-success/15 text-[var(--success)]">
+                  +{graphDiff.addedNodes} nodes
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-error/15 text-[var(--error)]">
+                  -{graphDiff.removedNodes} nodes
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-warning/15 text-[var(--warning)]">
+                  ~{graphDiff.modifiedNodes} modified
+                </span>
+                <span className="px-2 py-0.5 rounded-md glass-well text-[var(--muted-foreground)]">
+                  +{graphDiff.addedEdges}/-{graphDiff.removedEdges} edges
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll space-y-1.5">
+                {graphDiff.changes.length === 0 ? (
+                  <div className="text-xs text-[var(--muted-foreground)]">
+                    No structural node changes compared to Git HEAD.
+                  </div>
+                ) : (
+                  graphDiff.changes.map((c) => (
+                    <div key={c.nodeId} className="rounded-xl glass-card p-2.5 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-[var(--foreground)]">{c.title}</span>
+                        <span className="font-mono text-[10px] uppercase text-[var(--accent)]">
+                          {c.change}
+                        </span>
+                      </div>
+                      {c.details.length > 0 && (
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          {c.details.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       <PopoverMenu
         open={switchModelOpen}

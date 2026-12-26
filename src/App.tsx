@@ -5,6 +5,7 @@ import { TitleBar } from './components/chrome/TitleBar';
 import { TrustBanner, TrustModal } from './components/chrome/TrustModal';
 import { UpdateBanner } from './components/chrome/UpdateBanner';
 import { DockWorkspace } from './components/dock/DockWorkspace';
+import { ArenaModal } from './components/modals/ArenaModal';
 import { CommandPaletteModal } from './components/modals/CommandPaletteModal';
 import { FullDiffModal } from './components/modals/FullDiffModal';
 import { SettingsModal } from './components/modals/SettingsModal';
@@ -46,6 +47,8 @@ export function App() {
   const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
   const setProjectMemory = useWorkspaceStore((s) => s.setProjectMemory);
   const setFlowContinuation = useWorkspaceStore((s) => s.setFlowContinuation);
+  const addRunManifest = useWorkspaceStore((s) => s.addRunManifest);
+  const upsertMissionState = useWorkspaceStore((s) => s.upsertMissionState);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
@@ -121,6 +124,8 @@ export function App() {
         setFlowContinuation(cont);
       })
     );
+    bind(tauriApi.onRunManifest(addRunManifest));
+    bind(tauriApi.onMissionUpdated(upsertMissionState));
     bind(tauriApi.onUpdateProgress(handleUpdateProgress));
 
     return () => {
@@ -144,6 +149,8 @@ export function App() {
     refreshFiles,
     setProjectMemory,
     setFlowContinuation,
+    addRunManifest,
+    upsertMissionState,
     handleUpdateProgress,
   ]);
 
@@ -222,6 +229,9 @@ export function App() {
       ) {
         ev.preventDefault();
         void resetAppZoom();
+      } else if (mod && ev.shiftKey && ev.key.toLowerCase() === 'o' && rootPath) {
+        ev.preventDefault();
+        setPaletteOpen(true, 'symbols');
       } else if (mod && !ev.shiftKey && ev.key.toLowerCase() === 'p' && rootPath) {
         ev.preventDefault();
         setPaletteOpen(true, 'files');
@@ -320,6 +330,7 @@ export function App() {
 
       <TrustModal />
       <SettingsModal />
+      <ArenaModal />
       <CommandPaletteModal />
       <ShortcutsModal />
       <FullDiffModal />

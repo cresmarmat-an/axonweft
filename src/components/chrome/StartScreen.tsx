@@ -1,11 +1,16 @@
+import { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   FolderOpen,
   Loader2,
   SlidersHorizontal,
+  Sparkles,
+  Terminal,
   X,
 } from 'lucide-react';
+import { tauriApi } from '../../lib/tauriApi';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import type { WslDistroInfo } from '../../types/domain';
 import { ProviderIcon } from '../ui/ProviderIcon';
 import { AxonweftLogoMark } from '../ui/StudioArtwork';
 
@@ -26,9 +31,17 @@ export function StartScreen() {
   const openWorkspaceFolder = useWorkspaceStore((s) => s.openWorkspaceFolder);
   const removeRecentFolder = useWorkspaceStore((s) => s.removeRecentFolder);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const updateGlobalConfig = useWorkspaceStore((s) => s.updateGlobalConfig);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const downloadAndInstallUpdate = useWorkspaceStore((s) => s.downloadAndInstallUpdate);
   const applyStagedUpdate = useWorkspaceStore((s) => s.applyStagedUpdate);
+
+  const [wslDistros, setWslDistros] = useState<WslDistroInfo[]>([]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    void tauriApi.getWslDistros().then(setWslDistros).catch(() => {});
+  }, []);
 
   const recent = globalConfig?.recentFolders ?? [];
   const enabledProviders = providers.filter((p) => p.enabled);
@@ -82,6 +95,35 @@ export function StartScreen() {
             <AxonweftLogoMark size={58} glow />
           </div>
         </div>
+
+        {/* 30-second first-run onboarding nudge when no provider is ready yet */}
+        {readyCount === 0 && globalConfig && !globalConfig.onboardingCompleted && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-accent/10 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Sparkles size={14} className="text-[var(--accent)] shrink-0" />
+              <span className="text-foreground/90 truncate">
+                Quick start: connect a local CLI, Ollama/LM Studio, or API key in 30 seconds.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSettings('providers')}
+                className="h-6 px-2.5 rounded-lg glass-gem text-[11px] font-medium"
+              >
+                Setup AI
+              </button>
+              <button
+                type="button"
+                title="Dismiss quick start"
+                onClick={() => void updateGlobalConfig({ onboardingCompleted: true })}
+                className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Open-air primary actions */}
         <nav aria-label="Start actions" className="space-y-1">
@@ -231,6 +273,33 @@ export function StartScreen() {
                   </div>
                 );
               })}
+            </div>
+          </section>
+        )}
+
+        {/* Open-air WSL2 distros quick-open when installed on Windows */}
+        {wslDistros.length > 0 && (
+          <section aria-label="WSL2 Environments" className="space-y-1.5">
+            <div className="px-3.5 text-[12.5px] text-muted-foreground/80">WSL2 Environments</div>
+            <div className="space-y-0.5">
+              {wslDistros.slice(0, 4).map((d) => (
+                <button
+                  key={d.name}
+                  type="button"
+                  onClick={() => void openWorkspaceFolder(d.uncRoot)}
+                  className="group w-full flex items-center justify-between gap-4 px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.42)] transition-all duration-150 text-left"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Terminal size={13} className="text-[var(--accent)] opacity-80 shrink-0" />
+                    <span className="text-[13.5px] font-medium text-[var(--foreground)] group-hover:text-[var(--accent)] truncate">
+                      {d.name}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11.5px] text-muted-foreground/75 truncate">
+                    {d.uncRoot}
+                  </span>
+                </button>
+              ))}
             </div>
           </section>
         )}

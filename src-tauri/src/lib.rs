@@ -1,6 +1,7 @@
 pub mod backends;
 pub mod browser;
 pub mod compiler;
+pub mod devtools;
 pub mod diagnostics;
 pub mod engine;
 pub mod error;
@@ -8,16 +9,22 @@ pub mod files;
 pub mod git;
 pub mod mcp_bridge;
 pub mod memory;
+pub mod orchestrator;
+pub mod privacy;
 pub mod process;
 pub mod security;
 pub mod skills;
 pub mod storage;
+pub mod symbols;
+pub mod system_info;
 pub mod tasks;
 pub mod terminal;
+pub mod timeline;
 pub mod types;
 pub mod updater;
 pub mod usage;
 pub mod voice;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,7 +39,13 @@ use crate::browser::{
     hide_all_browser_webviews, navigate_browser_webview, set_browser_webview_zoom,
     sync_browser_webview,
 };
-use crate::compiler::compile_graph;
+use crate::compiler::{
+    auto_layout_graph, compile_graph, diff_flow_graphs, generate_flow_from_prompt,
+};
+use crate::devtools::{
+    execute_http_playground, inspect_sqlite_schema, inspect_workspace_env, run_local_ci_gate,
+    run_workspace_diagnostics, run_sqlite_readonly_query,
+};
 use crate::diagnostics::DiagnosticsLogger;
 use crate::engine::ExecutionEngine;
 use crate::error::{AxonError, AxonResult};
@@ -49,15 +62,26 @@ use crate::files::{
     write_workspace_file as fs_write_workspace_file, WorkspaceWatcher,
 };
 use crate::git::{
-    git_commit as git_commit_impl, git_discard_file as git_discard_impl,
-    git_file_diff as git_diff_impl, git_stage_all as git_stage_all_impl,
-    git_stage_file as git_stage_impl, git_unstage_file as git_unstage_impl,
-    git_workspace_status as git_status_impl,
+    detect_canvas_node_drift, git_apply_patch_text as git_apply_patch_impl,
+    git_checkout_branch as git_checkout_impl, git_commit as git_commit_impl,
+    git_create_pr as git_create_pr_impl, git_discard_file as git_discard_impl,
+    git_fetch_pr_diff as git_fetch_pr_impl, git_file_diff as git_diff_impl,
+    git_list_branches as git_list_branches_impl, git_load_graph_at_head,
+    git_stage_all as git_stage_all_impl, git_stage_file as git_stage_impl,
+    git_unstage_file as git_unstage_impl, git_workspace_status as git_status_impl,
 };
 use crate::mcp_bridge::{
     probe_mcp_server as bridge_probe_mcp_server, start_harness_bridge, HarnessBridgeHandle,
 };
-use crate::memory::{load_or_init_project_memory, save_project_memory};
+use crate::memory::{
+    delete_pinned_doc, list_pinned_docs, load_or_init_project_memory, load_personal_memory,
+    pin_doc_url, save_personal_memory, save_project_memory,
+};
+use crate::orchestrator::{
+    local_fim_autocomplete, run_adversarial_loop, run_autonomous_mission, run_compare_arena,
+    run_consensus_jury,
+};
+use crate::privacy::audit_workspace_dependencies;
 use crate::security::{
     canonicalize_root, check_command_denied, check_path_denied, SecretVault, TrustStore,
 };
@@ -75,23 +99,45 @@ use crate::storage::{
     restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
     save_chat_sessions, save_global_config, save_graph, save_project_config, save_workflows,
 };
+use crate::symbols::{
+    find_related_files, index_workspace_symbols, reverse_map_workspace_to_graph,
+};
+use crate::system_info::{
+    capture_screen_region_png_base64, detect_system_hardware, list_wsl_distros,
+    pull_or_load_local_model,
+};
 use crate::tasks::BackgroundTaskManager;
 use crate::terminal::TerminalManager;
+use crate::timeline::{
+    create_timeline_entry, delete_mission, export_audit_bundle, get_telemetry_summary,
+    list_missions, list_run_manifests, list_timeline_entries, restore_timeline_entry,
+    send_webhook_notification, upsert_mission,
+};
 use crate::types::{
-    ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage,
-    ChatSession, CompiledSpec, CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult,
-    FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode, GitWorkspaceStatus,
-    GlobalConfig, LocalAiActionResult, LocalAiEndpointStatus, McpProbeResult, McpServerConfig,
-    MediaFilePayload, ProjectConfig, ProjectMemory, ProviderDetection, ProviderQuotaUsage,
-    RunRecord, SearchMatch, SkillInfo, SnapshotMeta, StagedUpdateInfo, SubagentRunSummary,
-    SubagentSpec, TurnRevertResult, UpdateCheckResult, VoiceRecordingResult, WorkflowCanvas,
-    WorkspaceLoadResult,
+    AdversarialResult, ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult,
+    ChatAttachment, ChatMessage, ChatSession, CodeSymbol, CompareArenaResult, CompareModelTarget,
+    CompiledSpec, CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult,
+    DependencyAuditIssue, EnvCheckEntry, FileEntry, FilePreview, FlowContinuationState, FlowGraph,
+    FlowNode, GitBranchInfo, GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary,
+    HttpPlaygroundRequest, HttpPlaygroundResponse, JuryResult, LocalAiActionResult,
+    LocalAiEndpointStatus, McpProbeResult, McpServerConfig, MediaFilePayload, MissionRecord,
+    NodeDriftBadge, PersonalMemory, PinnedDoc, ProjectConfig, ProjectMemory, ProviderDetection,
+    ProviderQuotaUsage, RunManifest, RunRecord, SearchMatch, SkillInfo, SnapshotMeta,
+    SqliteQueryResult, SqliteTableSummary, StagedUpdateInfo, SubagentRunSummary, SubagentSpec,
+    SystemHardwareInfo, TelemetrySummary, TimelineEntry, TurnRevertResult, UpdateCheckResult,
+    VoiceRecordingResult, WebhookConfig, WorkflowCanvas, WorkspaceDiagnostic, WorkspaceLoadResult,
+    WslDistroInfo,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
 };
 use crate::usage::fetch_provider_quota_usage;
 use crate::voice::{transcribe_wav_offline, VoiceDictationManager};
+use crate::worktree::{
+    create_worktree as wt_create_worktree, get_worktree_diff as wt_get_diff,
+    list_worktrees as wt_list_worktrees, merge_worktree_into_workspace as wt_merge_worktree,
+    remove_worktree as wt_remove_worktree,
+};
 
 pub struct AppState {
     pub trust_store: TrustStore,
@@ -841,6 +887,8 @@ async fn send_chat_turn(
     session_title: Option<String>,
     tagged_workflows: Option<Vec<WorkflowCanvas>>,
     pinned_agents: Option<Vec<String>>,
+    worktree_id: Option<String>,
+    tagged_doc_ids: Option<Vec<String>>,
 ) -> AxonResult<ChatMessage> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
@@ -863,6 +911,8 @@ async fn send_chat_turn(
             session_title,
             tagged_workflows.unwrap_or_default(),
             pinned_agents.unwrap_or_default(),
+            worktree_id,
+            tagged_doc_ids.unwrap_or_default(),
         )
         .await
 }
@@ -1056,6 +1106,430 @@ async fn install_update(
     install_staged_update(app, &state.diagnostics, &installer_path)
 }
 
+#[tauri::command]
+fn tidy_flow_graph(graph: FlowGraph) -> FlowGraph {
+    auto_layout_graph(&graph)
+}
+
+#[tauri::command]
+fn generate_flow_from_goal(goal: String, verify_command: Option<String>) -> FlowGraph {
+    generate_flow_from_prompt(&goal, verify_command.as_deref())
+}
+
+#[tauri::command]
+fn reverse_map_repo_to_flow(folder_path: String) -> AxonResult<FlowGraph> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    reverse_map_workspace_to_graph(&root)
+}
+
+#[tauri::command]
+fn diff_graph_against_head(
+    folder_path: String,
+    graph: FlowGraph,
+    workflow_id: Option<String>,
+) -> AxonResult<GraphDiffSummary> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    let head_graph = git_load_graph_at_head(&root, workflow_id.as_deref()).unwrap_or_default();
+    Ok(diff_flow_graphs(&head_graph, &graph))
+}
+
+#[tauri::command]
+fn detect_node_drift(folder_path: String, graph: FlowGraph) -> AxonResult<Vec<NodeDriftBadge>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    detect_canvas_node_drift(&root, &graph)
+}
+
+#[tauri::command]
+fn list_workspace_symbols(
+    folder_path: String,
+    query: Option<String>,
+) -> AxonResult<Vec<CodeSymbol>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    index_workspace_symbols(&root, query.as_deref())
+}
+
+#[tauri::command]
+fn find_related_workspace_files(
+    folder_path: String,
+    rel_path: String,
+) -> AxonResult<Vec<String>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    find_related_files(&root, &rel_path)
+}
+
+#[tauri::command]
+fn get_personal_memory() -> AxonResult<PersonalMemory> {
+    load_personal_memory()
+}
+
+#[tauri::command]
+fn update_personal_memory(memory: PersonalMemory) -> AxonResult<PersonalMemory> {
+    save_personal_memory(&memory)
+}
+
+#[tauri::command]
+fn get_pinned_docs(folder_path: String) -> AxonResult<Vec<PinnedDoc>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    list_pinned_docs(&root)
+}
+
+#[tauri::command]
+async fn add_pinned_doc(
+    folder_path: String,
+    url: String,
+    title: Option<String>,
+) -> AxonResult<PinnedDoc> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    pin_doc_url(&root, title.as_deref(), &url).await
+}
+
+#[tauri::command]
+fn remove_pinned_doc(folder_path: String, id: String) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    delete_pinned_doc(&root, &id)
+}
+
+#[tauri::command]
+fn create_git_worktree(
+    state: State<'_, AppState>,
+    folder_path: String,
+    label: String,
+) -> AxonResult<crate::types::WorktreeInfo> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    wt_create_worktree(&root, &label)
+}
+
+#[tauri::command]
+fn list_git_worktrees(folder_path: String) -> AxonResult<Vec<crate::types::WorktreeInfo>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    wt_list_worktrees(&root)
+}
+
+#[tauri::command]
+fn diff_git_worktree(
+    folder_path: String,
+    worktree_id: String,
+) -> AxonResult<(String, Vec<String>)> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    wt_get_diff(&root, &worktree_id)
+}
+
+#[tauri::command]
+fn merge_git_worktree(
+    state: State<'_, AppState>,
+    folder_path: String,
+    worktree_id: String,
+) -> AxonResult<usize> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    wt_merge_worktree(&root, &worktree_id)
+}
+
+#[tauri::command]
+fn remove_git_worktree(
+    state: State<'_, AppState>,
+    folder_path: String,
+    worktree_id: String,
+) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    wt_remove_worktree(&root, &worktree_id)
+}
+
+#[tauri::command]
+async fn start_compare_arena(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    prompt: String,
+    targets: Vec<CompareModelTarget>,
+    verify_command: Option<String>,
+) -> AxonResult<CompareArenaResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    run_compare_arena(&state.engine, Some(app), root, prompt, targets, verify_command).await
+}
+
+#[tauri::command]
+async fn start_consensus_jury(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    prompt: String,
+    targets: Vec<CompareModelTarget>,
+) -> AxonResult<JuryResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    run_consensus_jury(&state.engine, Some(app), root, prompt, targets).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_adversarial_loop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    task: String,
+    builder: CompareModelTarget,
+    breaker: CompareModelTarget,
+    verify_command: Option<String>,
+    max_rounds: Option<u8>,
+) -> AxonResult<AdversarialResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    run_adversarial_loop(
+        &state.engine,
+        Some(app),
+        root,
+        task,
+        builder,
+        breaker,
+        verify_command,
+        max_rounds.unwrap_or(2),
+    )
+    .await
+}
+
+#[tauri::command]
+fn get_system_hardware_info() -> SystemHardwareInfo {
+    detect_system_hardware()
+}
+
+#[tauri::command]
+async fn pull_local_ai_model(
+    app: AppHandle,
+    backend: String,
+    model_tag: String,
+    base_url: Option<String>,
+) -> AxonResult<String> {
+    let _ = base_url;
+    tokio::task::spawn_blocking(move || pull_or_load_local_model(&app, &backend, &model_tag))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Local model pull task failed: {e}")))?
+}
+
+#[tauri::command]
+fn get_wsl_distros() -> Vec<WslDistroInfo> {
+    list_wsl_distros()
+}
+
+#[tauri::command]
+fn capture_screen_region(x: i32, y: i32, width: i32, height: i32) -> AxonResult<String> {
+    capture_screen_region_png_base64(x, y, width, height)
+}
+
+#[tauri::command]
+async fn get_workspace_diagnostics(folder_path: String) -> AxonResult<Vec<WorkspaceDiagnostic>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    tokio::task::spawn_blocking(move || run_workspace_diagnostics(&root))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Diagnostics task failed: {e}")))?
+}
+
+#[tauri::command]
+async fn http_playground_send(req: HttpPlaygroundRequest) -> AxonResult<HttpPlaygroundResponse> {
+    let global = load_global_config()?;
+    execute_http_playground(req, &global).await
+}
+
+#[tauri::command]
+fn check_workspace_env(folder_path: String) -> AxonResult<Vec<EnvCheckEntry>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    inspect_workspace_env(&root)
+}
+
+#[tauri::command]
+fn sqlite_inspect_schema(
+    folder_path: String,
+    rel_db_path: String,
+) -> AxonResult<Vec<SqliteTableSummary>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    inspect_sqlite_schema(&root, &rel_db_path)
+}
+
+#[tauri::command]
+fn sqlite_run_query(
+    folder_path: String,
+    rel_db_path: String,
+    sql: String,
+) -> AxonResult<SqliteQueryResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    run_sqlite_readonly_query(&root, &rel_db_path, &sql)
+}
+
+#[tauri::command]
+async fn run_pre_push_ci_gate(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> AxonResult<serde_json::Value> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    tokio::task::spawn_blocking(move || run_local_ci_gate(&root))
+        .await
+        .map_err(|e| AxonError::ProcessFailed(format!("Local CI gate task failed: {e}")))?
+}
+
+#[tauri::command]
+fn git_apply_hunk_patch(
+    state: State<'_, AppState>,
+    folder_path: String,
+    patch: String,
+    reverse: bool,
+) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    git_apply_patch_impl(&root, &patch, reverse)
+}
+
+#[tauri::command]
+fn git_list_branches(folder_path: String) -> AxonResult<Vec<GitBranchInfo>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    git_list_branches_impl(&root)
+}
+
+#[tauri::command]
+fn git_checkout_branch(
+    state: State<'_, AppState>,
+    folder_path: String,
+    branch: String,
+    create: bool,
+) -> AxonResult<String> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    git_checkout_impl(&root, &branch, create)
+}
+
+#[tauri::command]
+fn git_create_pr(
+    state: State<'_, AppState>,
+    folder_path: String,
+    title: String,
+    body: String,
+    base: Option<String>,
+) -> AxonResult<String> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    git_create_pr_impl(&root, &title, &body, base.as_deref())
+}
+
+#[tauri::command]
+fn git_fetch_pr_diff(folder_path: String, pr_ref: String) -> AxonResult<GitPrInfo> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    git_fetch_pr_impl(&root, &pr_ref)
+}
+
+#[tauri::command]
+fn create_workspace_timeline_entry(
+    state: State<'_, AppState>,
+    folder_path: String,
+    label: String,
+) -> AxonResult<TimelineEntry> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    create_timeline_entry(&root, &label)
+}
+
+#[tauri::command]
+fn list_workspace_timeline_entries(folder_path: String) -> AxonResult<Vec<TimelineEntry>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    list_timeline_entries(&root)
+}
+
+#[tauri::command]
+fn restore_workspace_timeline_entry(
+    state: State<'_, AppState>,
+    folder_path: String,
+    entry_id: String,
+) -> AxonResult<TurnRevertResult> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    restore_timeline_entry(&root, &entry_id)
+}
+
+#[tauri::command]
+fn get_run_manifests(folder_path: String) -> AxonResult<Vec<RunManifest>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    list_run_manifests(&root)
+}
+
+#[tauri::command]
+fn get_usage_telemetry() -> AxonResult<TelemetrySummary> {
+    get_telemetry_summary()
+}
+
+#[tauri::command]
+fn export_workspace_audit_bundle(
+    folder_path: String,
+    destination_path: String,
+) -> AxonResult<String> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    export_audit_bundle(&root, Path::new(&destination_path))
+}
+
+#[tauri::command]
+fn audit_dependencies(folder_path: String) -> AxonResult<Vec<DependencyAuditIssue>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    audit_workspace_dependencies(&root)
+}
+
+#[tauri::command]
+async fn test_webhook_config(config: WebhookConfig) -> AxonResult<bool> {
+    let mut global = load_global_config().unwrap_or_default();
+    global.webhook = config;
+    global.webhook.enabled = true;
+    global.webhook.notify_on_complete = true;
+    send_webhook_notification(
+        &global,
+        "complete",
+        "Axonweft Webhook Test: connection verified from settings.",
+    )
+    .await?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn list_workspace_missions(folder_path: String) -> AxonResult<Vec<MissionRecord>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    list_missions(&root)
+}
+
+#[tauri::command]
+fn save_workspace_mission(
+    folder_path: String,
+    mission: MissionRecord,
+) -> AxonResult<MissionRecord> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    upsert_mission(&root, mission)
+}
+
+#[tauri::command]
+fn remove_workspace_mission(folder_path: String, mission_id: String) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    delete_mission(&root, &mission_id)
+}
+
+#[tauri::command]
+async fn launch_workspace_mission(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+    mission: MissionRecord,
+) -> AxonResult<MissionRecord> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    require_trusted(&state, &root)?;
+    run_autonomous_mission(&state.engine, Some(app), root, mission).await
+}
+
+#[tauri::command]
+async fn request_local_autocomplete(
+    prefix: String,
+    suffix: String,
+    language: String,
+) -> AxonResult<String> {
+    let global = load_global_config()?;
+    local_fim_autocomplete(&global, &prefix, &suffix, &language).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let diagnostics = Arc::new(
@@ -1198,6 +1672,54 @@ pub fn run() {
             check_updates,
             download_update,
             install_update,
+            tidy_flow_graph,
+            generate_flow_from_goal,
+            reverse_map_repo_to_flow,
+            diff_graph_against_head,
+            detect_node_drift,
+            list_workspace_symbols,
+            find_related_workspace_files,
+            get_personal_memory,
+            update_personal_memory,
+            get_pinned_docs,
+            add_pinned_doc,
+            remove_pinned_doc,
+            create_git_worktree,
+            list_git_worktrees,
+            diff_git_worktree,
+            merge_git_worktree,
+            remove_git_worktree,
+            start_compare_arena,
+            start_consensus_jury,
+            start_adversarial_loop,
+            get_system_hardware_info,
+            pull_local_ai_model,
+            get_wsl_distros,
+            capture_screen_region,
+            get_workspace_diagnostics,
+            http_playground_send,
+            check_workspace_env,
+            sqlite_inspect_schema,
+            sqlite_run_query,
+            run_pre_push_ci_gate,
+            git_apply_hunk_patch,
+            git_list_branches,
+            git_checkout_branch,
+            git_create_pr,
+            git_fetch_pr_diff,
+            create_workspace_timeline_entry,
+            list_workspace_timeline_entries,
+            restore_workspace_timeline_entry,
+            get_run_manifests,
+            get_usage_telemetry,
+            export_workspace_audit_bundle,
+            audit_dependencies,
+            test_webhook_config,
+            list_workspace_missions,
+            save_workspace_mission,
+            remove_workspace_mission,
+            launch_workspace_mission,
+            request_local_autocomplete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Axonweft");

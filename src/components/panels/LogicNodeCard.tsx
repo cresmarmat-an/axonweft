@@ -71,6 +71,10 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const providers = useWorkspaceStore((s) => s.providers);
   const config = useWorkspaceStore((s) => s.config);
   const selectedCount = useWorkspaceStore((s) => s.selectedNodeIds.length);
+  const nodeDriftBadges = useWorkspaceStore((s) => s.nodeDriftBadges);
+  const heatmapEnabled = useWorkspaceStore((s) => s.heatmapEnabled);
+  const runManifests = useWorkspaceStore((s) => s.runManifests);
+  const setHighlightedSpecNodeId = useWorkspaceStore((s) => s.setHighlightedSpecNodeId);
   const updateGraph = useWorkspaceStore((s) => s.updateGraph);
   const setNodePorts = useWorkspaceStore((s) => s.setNodePorts);
   const duplicateNode = useWorkspaceStore((s) => s.duplicateNode);
@@ -188,17 +192,22 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     setEditingPort(null);
   };
 
-  const setNodeRoute = (providerId: string | null, modelName: string | null) => {
+  const setNodeRoute = (providerId: string | null, modelName: string | null, modelSlot: string | null = null) => {
     updateGraph((prev) => ({
       ...prev,
       nodes: prev.nodes.map((n) =>
-        n.id === node.id ? { ...n, provider: providerId, model: modelName } : n
+        n.id === node.id ? { ...n, provider: providerId, model: modelName, modelSlot } : n
       ),
     }));
   };
 
   const connectedProviders = getConnectedProviders(providers);
   const resolvedDefault = resolveActiveModelSelection(providers, config);
+  const driftFiles = nodeDriftBadges[node.id] ?? [];
+  const heatEntry = heatmapEnabled
+    ? runManifests[0]?.nodes.find((m) => m.nodeId === node.id) ?? null
+    : null;
+  const execKind = (node.executionKind || 'ai').toLowerCase();
 
   const modelSections: PopoverSection[] = [
     {
@@ -206,10 +215,19 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         {
           id: 'inherit',
           label: `Inherit Default (${resolvedDefault.model || 'Connect CLI'})`,
-          active: !node.provider && !node.model,
-          onSelect: () => setNodeRoute(null, null),
+          active: !node.provider && !node.model && !node.modelSlot,
+          onSelect: () => setNodeRoute(null, null, null),
         },
       ],
+    },
+    {
+      title: 'Role Slots (Model-Agnostic)',
+      items: ['architect', 'coder', 'fast', 'reviewer', 'local'].map((slot) => ({
+        id: `slot:${slot}`,
+        label: `@slot:${slot}`,
+        active: node.modelSlot === `@slot:${slot}` || node.modelSlot === slot,
+        onSelect: () => setNodeRoute(null, null, `@slot:${slot}`),
+      })),
     },
     ...connectedProviders.map((p) => ({
       title: `${p.name} (${p.models.length})`,
@@ -218,8 +236,8 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         label: m,
         icon: <ProviderIcon providerId={p.id} size={12} />,
         statusDot: 'ready' as const,
-        active: node.provider === p.id && node.model === m,
-        onSelect: () => setNodeRoute(p.id, m),
+        active: !node.modelSlot && node.provider === p.id && node.model === m,
+        onSelect: () => setNodeRoute(p.id, m, null),
       })),
     })),
   ];
@@ -236,14 +254,24 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             : '';
 
   const activeProviderId = node.provider ?? resolvedDefault.providerId;
-  const activeModelLabel = node.model
-    ? node.model
-    : `Inherit (${resolvedDefault.model || 'Connect CLI'})`;
+  const activeModelLabel = node.modelSlot
+    ? node.modelSlot
+    : execKind === 'gate'
+      ? 'Zero-LLM Shell Gate'
+      : execKind === 'review'
+        ? 'Human Review Gate'
+        : node.model
+          ? node.model
+          : `Inherit (${resolvedDefault.model || 'Connect CLI'})`;
 
   const showPlugsSection = inputs.length > 0 || outputs.length > 0 || Boolean(selected);
 
   return (
-    <div className="relative w-[268px]">
+    <div
+      onMouseEnter={() => setHighlightedSpecNodeId(node.id)}
+      onMouseLeave={() => setHighlightedSpecNodeId(null)}
+      className="relative w-[268px]"
+    >
       {selected && selectedCount <= 1 && (
         <div
           onMouseDown={(ev) => ev.stopPropagation()}
@@ -346,6 +374,19 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {execKind !== 'ai' && (
+              <span className="px-1.5 py-0.5 rounded-md bg-accent/20 text-[var(--accent)] font-mono text-[10px] leading-none uppercase">
+                {execKind === 'fanout' ? 'FAN' : execKind === 'subflow' ? 'SUB' : execKind}
+              </span>
+            )}
+            {driftFiles.length > 0 && (
+              <span
+                title={`Attached files changed since last run: ${driftFiles.join(', ')}`}
+                className="px-1.5 py-0.5 rounded-md bg-warning/20 text-[var(--warning)] font-mono text-[10px] leading-none"
+              >
+                DRIFT
+              </span>
+            )}
             {badge && (
               <span className={`px-1.5 py-0.5 rounded-md font-mono text-xs leading-none ${badge.cls}`}>
                 {badge.label}
@@ -481,6 +522,14 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             >
               <Terminal size={10} strokeWidth={1.75} className="shrink-0" />
               <span className="truncate">{node.verifyCommand}</span>
+            </div>
+          )}
+
+          {heatEntry && (
+            <div className="mt-1.5 px-2 py-1 rounded-lg bg-accent/15 font-mono text-[10px] text-[var(--foreground)] flex items-center justify-between gap-2">
+              <span>{(heatEntry.durationMs / 1000).toFixed(1)}s</span>
+              <span>{heatEntry.estimatedTokens} tok</span>
+              <span>${heatEntry.estimatedCostUsd.toFixed(4)}</span>
             </div>
           )}
         </div>

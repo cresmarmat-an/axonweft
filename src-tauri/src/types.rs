@@ -33,6 +33,22 @@ impl NodeType {
 pub struct NodePort {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub artifact_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NodeGuardrails {
+    pub allowed_paths: Vec<String>,
+    pub max_changed_lines: Option<u32>,
+    pub forbid_new_dependencies: bool,
+    pub require_verify_pass: bool,
+    pub max_loops: Option<u8>,
+}
+
+fn default_execution_kind() -> String {
+    "ai".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -80,6 +96,18 @@ pub struct FlowNode {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub model_slot: Option<String>,
+    #[serde(default = "default_execution_kind")]
+    pub execution_kind: String,
+    #[serde(default)]
+    pub gate_command: Option<String>,
+    #[serde(default)]
+    pub gate_expect_regex: Option<String>,
+    #[serde(default)]
+    pub subflow_id: Option<String>,
+    #[serde(default)]
+    pub guardrails: Option<NodeGuardrails>,
+    #[serde(default)]
     pub run_state: NodeRunState,
 }
 
@@ -93,6 +121,7 @@ impl FlowNode {
             _ => vec![NodePort {
                 id: "in".to_string(),
                 label: "In".to_string(),
+                artifact_type: String::new(),
             }],
         }
     }
@@ -101,24 +130,80 @@ impl FlowNode {
         if let Some(ref custom) = self.outputs {
             return custom.clone();
         }
+        if self.execution_kind == "gate" {
+            return vec![
+                NodePort {
+                    id: "pass".to_string(),
+                    label: "Pass".to_string(),
+                    artifact_type: "test_report".to_string(),
+                },
+                NodePort {
+                    id: "fail".to_string(),
+                    label: "Fail".to_string(),
+                    artifact_type: "error_trace".to_string(),
+                },
+            ];
+        }
         match self.node_type {
             NodeType::Decision => vec![
                 NodePort {
                     id: "true".to_string(),
                     label: "True".to_string(),
+                    artifact_type: String::new(),
                 },
                 NodePort {
                     id: "false".to_string(),
                     label: "False".to_string(),
+                    artifact_type: String::new(),
                 },
             ],
             NodeType::Error | NodeType::Constraint => Vec::new(),
             _ => vec![NodePort {
                 id: "out".to_string(),
                 label: "Out".to_string(),
+                artifact_type: String::new(),
             }],
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowFrame {
+    pub id: String,
+    pub title: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub model_slot: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub local_only: bool,
+    #[serde(default)]
+    pub guardrails: Option<NodeGuardrails>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowVariable {
+    pub key: String,
+    #[serde(default)]
+    pub default_value: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +223,10 @@ pub struct FlowGraph {
     pub schema_version: String,
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
+    #[serde(default)]
+    pub frames: Vec<FlowFrame>,
+    #[serde(default)]
+    pub variables: Vec<WorkflowVariable>,
 }
 
 fn default_schema_version() -> String {
@@ -157,6 +246,8 @@ impl Default for FlowGraph {
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            frames: Vec::new(),
+            variables: Vec::new(),
         }
     }
 }
@@ -165,6 +256,8 @@ impl FlowGraph {
     pub fn starter_template() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            frames: Vec::new(),
+            variables: Vec::new(),
             nodes: vec![
                 FlowNode {
                     id: "node-trigger-1".to_string(),
@@ -178,6 +271,7 @@ impl FlowGraph {
                     outputs: Some(vec![NodePort {
                         id: "out".to_string(),
                         label: "Payload".to_string(),
+                        artifact_type: "json".to_string(),
                     }]),
                     file: None,
                     files: Vec::new(),
@@ -186,6 +280,12 @@ impl FlowGraph {
                     verify_command: None,
                     provider: None,
                     model: None,
+                    model_slot: Some("architect".to_string()),
+                    execution_kind: "ai".to_string(),
+                    gate_command: None,
+                    gate_expect_regex: None,
+                    subflow_id: None,
+                    guardrails: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -199,15 +299,18 @@ impl FlowGraph {
                     inputs: Some(vec![NodePort {
                         id: "in".to_string(),
                         label: "Payload".to_string(),
+                        artifact_type: "json".to_string(),
                     }]),
                     outputs: Some(vec![
                         NodePort {
                             id: "true".to_string(),
                             label: "Valid".to_string(),
+                            artifact_type: "plan".to_string(),
                         },
                         NodePort {
                             id: "false".to_string(),
                             label: "Invalid".to_string(),
+                            artifact_type: "error_trace".to_string(),
                         },
                     ]),
                     file: None,
@@ -217,6 +320,12 @@ impl FlowGraph {
                     verify_command: None,
                     provider: None,
                     model: None,
+                    model_slot: Some("coder".to_string()),
+                    execution_kind: "ai".to_string(),
+                    gate_command: None,
+                    gate_expect_regex: None,
+                    subflow_id: None,
+                    guardrails: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -230,10 +339,12 @@ impl FlowGraph {
                     inputs: Some(vec![NodePort {
                         id: "in".to_string(),
                         label: "In".to_string(),
+                        artifact_type: "plan".to_string(),
                     }]),
                     outputs: Some(vec![NodePort {
                         id: "out".to_string(),
                         label: "Result".to_string(),
+                        artifact_type: "diff".to_string(),
                     }]),
                     file: None,
                     files: Vec::new(),
@@ -242,6 +353,12 @@ impl FlowGraph {
                     verify_command: None,
                     provider: None,
                     model: None,
+                    model_slot: Some("coder".to_string()),
+                    execution_kind: "ai".to_string(),
+                    gate_command: None,
+                    gate_expect_regex: None,
+                    subflow_id: None,
+                    guardrails: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -255,6 +372,7 @@ impl FlowGraph {
                     inputs: Some(vec![NodePort {
                         id: "in".to_string(),
                         label: "Error".to_string(),
+                        artifact_type: "error_trace".to_string(),
                     }]),
                     outputs: Some(Vec::new()),
                     file: None,
@@ -264,6 +382,12 @@ impl FlowGraph {
                     verify_command: None,
                     provider: None,
                     model: None,
+                    model_slot: Some("coder".to_string()),
+                    execution_kind: "ai".to_string(),
+                    gate_command: None,
+                    gate_expect_regex: None,
+                    subflow_id: None,
+                    guardrails: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -277,6 +401,7 @@ impl FlowGraph {
                     inputs: Some(vec![NodePort {
                         id: "in".to_string(),
                         label: "In".to_string(),
+                        artifact_type: "diff".to_string(),
                     }]),
                     outputs: Some(Vec::new()),
                     file: None,
@@ -286,6 +411,12 @@ impl FlowGraph {
                     verify_command: None,
                     provider: None,
                     model: None,
+                    model_slot: Some("reviewer".to_string()),
+                    execution_kind: "ai".to_string(),
+                    gate_command: None,
+                    gate_expect_regex: None,
+                    subflow_id: None,
+                    guardrails: None,
                     run_state: NodeRunState::Idle,
                 },
             ],
@@ -611,6 +742,82 @@ fn default_local_ai_backend() -> String {
     "auto".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoleSlotBinding {
+    pub provider_id: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoutingConfig {
+    pub role_slots: HashMap<String, RoleSlotBinding>,
+    pub failover_chain: Vec<RoleSlotBinding>,
+    pub auto_failover_on_quota: bool,
+    pub auto_route_explore_to_fast: bool,
+    pub smart_verify_escalation: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrivacyConfig {
+    pub scrub_outbound_secrets: bool,
+    pub custom_scrub_patterns: Vec<String>,
+    pub air_gapped_mode: bool,
+}
+
+fn default_whisper_model() -> String {
+    "Xenova/whisper-tiny.en".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceConfig {
+    #[serde(default = "default_whisper_model")]
+    pub whisper_model: String,
+    pub push_to_talk_auto_send: bool,
+    pub read_back_summaries: bool,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            whisper_model: default_whisper_model(),
+            push_to_talk_auto_send: false,
+            read_back_summaries: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebhookConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub notify_on_complete: bool,
+    pub notify_on_quota: bool,
+    pub notify_on_review_gate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTemplate {
+    pub id: String,
+    pub slash_name: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionMacro {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfig {
@@ -637,6 +844,24 @@ pub struct GlobalConfig {
     pub layout_json: Option<serde_json::Value>,
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub routing: RoutingConfig,
+    #[serde(default)]
+    pub privacy: PrivacyConfig,
+    #[serde(default)]
+    pub voice: VoiceConfig,
+    #[serde(default)]
+    pub webhook: WebhookConfig,
+    #[serde(default)]
+    pub prompt_templates: Vec<PromptTemplate>,
+    #[serde(default)]
+    pub action_macros: Vec<ActionMacro>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default)]
+    pub local_autocomplete_enabled: bool,
+    #[serde(default)]
+    pub local_autocomplete_model: String,
 }
 
 impl Default for GlobalConfig {
@@ -665,6 +890,15 @@ impl Default for GlobalConfig {
             auto_update: true,
             layout_json: None,
             appearance: AppearanceConfig::default(),
+            routing: RoutingConfig::default(),
+            privacy: PrivacyConfig::default(),
+            voice: VoiceConfig::default(),
+            webhook: WebhookConfig::default(),
+            prompt_templates: Vec::new(),
+            action_macros: Vec::new(),
+            onboarding_completed: false,
+            local_autocomplete_enabled: false,
+            local_autocomplete_model: String::new(),
         }
     }
 }
@@ -1105,12 +1339,24 @@ pub struct LintIssue {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompiledNodeSection {
+    pub node_id: String,
+    pub heading: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub estimated_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompiledSpec {
     pub markdown: String,
     pub hash: String,
     pub estimated_tokens: usize,
     pub lint_issues: Vec<LintIssue>,
     pub ordered_node_ids: Vec<String>,
+    #[serde(default)]
+    pub node_sections: Vec<CompiledNodeSection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1460,4 +1706,367 @@ pub struct GitWorkspaceStatus {
     pub is_repo: bool,
     pub branch: Option<String>,
     pub changes: Vec<GitFileChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeManifestEntry {
+    pub node_id: String,
+    pub title: String,
+    pub execution_kind: String,
+    pub provider: String,
+    pub model: String,
+    pub status: String,
+    pub duration_ms: u64,
+    pub estimated_tokens: usize,
+    pub estimated_cost_usd: f64,
+    pub checkpoint_id: Option<String>,
+    pub verify_exit_code: Option<i32>,
+    pub touched_files: Vec<String>,
+    pub output_excerpt: String,
+    pub handoff_json: Option<serde_json::Value>,
+    pub guardrail_violations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunManifest {
+    pub run_id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub spec_hash: String,
+    pub git_head_before: Option<String>,
+    pub git_head_after: Option<String>,
+    pub status: String,
+    pub total_duration_ms: u64,
+    pub total_estimated_tokens: usize,
+    pub total_estimated_cost_usd: f64,
+    pub nodes: Vec<NodeManifestEntry>,
+    pub manifest_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub branch: String,
+    pub created_at: String,
+    pub changed_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareModelTarget {
+    pub provider: String,
+    pub model: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareModelResult {
+    pub provider: String,
+    pub model: String,
+    pub label: String,
+    pub worktree_id: Option<String>,
+    pub status: String,
+    pub output: String,
+    pub diff: String,
+    pub touched_files: Vec<String>,
+    pub verify_passed: Option<bool>,
+    pub verify_output: Option<String>,
+    pub duration_ms: u64,
+    pub estimated_tokens: usize,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareArenaResult {
+    pub id: String,
+    pub prompt: String,
+    pub verify_command: Option<String>,
+    pub results: Vec<CompareModelResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JuryModelAnswer {
+    pub provider: String,
+    pub model: String,
+    pub response: String,
+    pub duration_ms: u64,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JuryResult {
+    pub prompt: String,
+    pub answers: Vec<JuryModelAnswer>,
+    pub synthesis: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdversarialRound {
+    pub round: u8,
+    pub builder_summary: String,
+    pub breaker_findings: String,
+    pub issues_found: bool,
+    pub verify_passed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdversarialResult {
+    pub builder_label: String,
+    pub breaker_label: String,
+    pub status: String,
+    pub rounds: Vec<AdversarialRound>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersonalMemory {
+    pub coding_style: String,
+    pub preferred_stack: Vec<String>,
+    pub commit_conventions: String,
+    pub global_rules: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedDoc {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub byte_size: usize,
+    pub updated_at: String,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSymbol {
+    pub name: String,
+    pub kind: String,
+    pub file: String,
+    pub line: usize,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDiagnostic {
+    pub tool: String,
+    pub severity: String,
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelRecommendation {
+    pub name: String,
+    pub ollama_tag: String,
+    pub role: String,
+    pub min_vram_gb: f64,
+    pub size_label: String,
+    pub fits_hardware: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemHardwareInfo {
+    pub cpu_name: String,
+    pub cpu_cores: usize,
+    pub total_ram_gb: f64,
+    pub gpu_name: Option<String>,
+    pub gpu_vram_gb: Option<f64>,
+    pub recommendations: Vec<LocalModelRecommendation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryRecord {
+    pub timestamp: String,
+    pub workspace: String,
+    pub provider: String,
+    pub model: String,
+    pub kind: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub duration_ms: u64,
+    pub estimated_cost_usd: f64,
+    pub success: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryProviderRollup {
+    pub provider: String,
+    pub runs: usize,
+    pub tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub avg_duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySummary {
+    pub total_runs: usize,
+    pub total_tokens: u64,
+    pub total_estimated_cost_usd: f64,
+    pub success_rate_pct: f64,
+    pub by_provider: Vec<TelemetryProviderRollup>,
+    pub recent: Vec<TelemetryRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub label: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyAuditIssue {
+    pub ecosystem: String,
+    pub package: String,
+    pub version: String,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpPlaygroundRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpPlaygroundResponse {
+    pub status: u16,
+    pub duration_ms: u64,
+    pub headers: HashMap<String, String>,
+    pub body: String,
+    pub content_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvCheckEntry {
+    pub key: String,
+    pub in_env: bool,
+    pub in_example: bool,
+    pub masked_value: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableSummary {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub row_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteQueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchInfo {
+    pub name: String,
+    pub is_current: bool,
+    pub upstream: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPrInfo {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub state: String,
+    pub url: String,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphDiffNodeChange {
+    pub node_id: String,
+    pub title: String,
+    pub change: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphDiffSummary {
+    pub added_nodes: usize,
+    pub removed_nodes: usize,
+    pub modified_nodes: usize,
+    pub added_edges: usize,
+    pub removed_edges: usize,
+    pub changes: Vec<GraphDiffNodeChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDriftBadge {
+    pub node_id: String,
+    pub changed_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissionRecord {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    pub provider: String,
+    pub model: String,
+    pub use_worktree: bool,
+    pub worktree_id: Option<String>,
+    pub verify_command: Option<String>,
+    pub max_turns: u32,
+    pub max_minutes: u32,
+    pub status: String,
+    pub summary: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslDistroInfo {
+    pub name: String,
+    pub unc_root: String,
+    pub is_default: bool,
 }
