@@ -761,7 +761,7 @@ async fn detect_claude_async(global: GlobalConfig, strip_api_key: bool) -> Provi
             if !cached.is_empty() {
                 probe.detection.models = cached;
                 probe.detection.status_detail = format!(
-                    "Ready ({} cached models · click Refresh to sync)",
+                    "Ready ({} cached models, click Refresh to sync)",
                     probe.detection.models.len()
                 );
             }
@@ -900,7 +900,7 @@ fn detect_claude_blocking(global: &GlobalConfig, strip_api_key: bool) -> ClaudeP
                 if disk_authed || !models.is_empty() {
                     authenticated = true;
                     status_detail = format!(
-                        "Ready ({} cached models · auth check timed out)",
+                        "Ready ({} cached models, auth check timed out)",
                         models.len()
                     );
                 } else {
@@ -997,7 +997,7 @@ fn detect_antigravity(global: &GlobalConfig) -> ProviderDetection {
                         authenticated = true;
                         models = cached;
                         status_detail = format!(
-                            "Ready ({} cached models · click Retry to sync)",
+                            "Ready ({} cached models, click Retry to sync)",
                             models.len()
                         );
                     } else {
@@ -1016,7 +1016,7 @@ fn detect_antigravity(global: &GlobalConfig) -> ProviderDetection {
                     authenticated = true;
                     models = cached;
                     status_detail = format!(
-                        "Ready ({} cached models · live probe timed out)",
+                        "Ready ({} cached models, live probe timed out)",
                         models.len()
                     );
                 } else {
@@ -1134,7 +1134,7 @@ fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection
             status_detail = if models.is_empty() {
                 "Ready (Codex login)".to_string()
             } else if timed_out {
-                format!("Ready ({} cached models · auth check timed out)", models.len())
+                format!("Ready ({} cached models, auth check timed out)", models.len())
             } else {
                 format!("Ready ({} live models from Codex CLI)", models.len())
             };
@@ -1143,7 +1143,7 @@ fn detect_codex(global: &GlobalConfig, strip_api_key: bool) -> ProviderDetection
             if !cached.is_empty() {
                 authenticated = true;
                 models = cached;
-                status_detail = format!("Ready ({} cached models · click Retry to sync)", models.len());
+                status_detail = format!("Ready ({} cached models, click Retry to sync)", models.len());
             } else {
                 status_detail = "Probe timed out waiting for `codex login status`; click Retry".to_string();
             }
@@ -1182,14 +1182,14 @@ pub fn test_custom_cli_blocking(custom: &CustomCliConfig) -> CustomCliTestResult
     }
     let msg = if let Some(ref v) = det.version {
         format!(
-            "Found {} ({}) · {} model(s)",
+            "Found {} ({}) / {} model(s)",
             det.binary_path.as_deref().unwrap_or(&custom.binary),
             v.lines().next().unwrap_or(v),
             det.models.len()
         )
     } else {
         format!(
-            "Found {} · {} model(s)",
+            "Found {} / {} model(s)",
             det.binary_path.as_deref().unwrap_or(&custom.binary),
             det.models.len()
         )
@@ -1361,10 +1361,10 @@ async fn detect_custom_api_provider(prov: CustomApiProviderConfig) -> ProviderDe
     let status_detail = if !authenticated {
         "Add API key in Settings > Providers".to_string()
     } else if live_count > 0 {
-        format!("Connected ({protocol_label} · {} models)", models.len())
+        format!("Connected ({protocol_label}, {} models)", models.len())
     } else if !models.is_empty() {
         if let Some(ref e) = fetch_err {
-            format!("Ready ({} manual/cached models · {e})", models.len())
+            format!("Ready ({} manual/cached models, {e})", models.len())
         } else {
             format!("Ready ({} configured models)", models.len())
         }
@@ -1442,7 +1442,7 @@ pub async fn test_api_provider_async(
                     format!("Endpoint reachable in {latency_ms}ms (no models listed; add a manual model ID).")
                 } else {
                     format!(
-                        "Connected in {latency_ms}ms · discovered {} model(s).",
+                        "Connected in {latency_ms}ms, discovered {} model(s).",
                         merged.len()
                     )
                 },
@@ -1501,7 +1501,7 @@ async fn detect_direct_api(global: &GlobalConfig) -> ProviderDetection {
     let status_detail = if has_key {
         if !models.is_empty() {
             format!(
-                "Key in Credential Manager ({vendor_name} · {} live API models)",
+                "Key in Credential Manager ({vendor_name}, {} live API models)",
                 models.len()
             )
         } else {

@@ -11,8 +11,8 @@ use crate::storage::{atomic_write_bytes, axonweft_dir, ensure_axonweft_dir};
 use crate::types::{CodeIndexStatus, SemanticCodeChunk};
 
 const INDEX_FILE: &str = "code-index.json";
-const MAX_INDEXED_FILES: usize = 600;
-const MAX_FILE_BYTES: u64 = 180_000;
+const MAX_INDEXED_FILES: usize = 25_000;
+const MAX_FILE_BYTES: u64 = 524_288;
 const CHUNK_LINES: usize = 55;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,7 +229,7 @@ pub fn build_or_refresh_code_index(root: &Path) -> AxonResult<CodeIndexStatus> {
         .hidden(false)
         .git_ignore(true)
         .git_exclude(true)
-        .max_depth(Some(8))
+        .max_depth(Some(24))
         .build();
 
     let mut visited = 0usize;

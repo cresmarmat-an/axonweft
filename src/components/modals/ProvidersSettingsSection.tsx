@@ -1229,7 +1229,7 @@ export function ProvidersSettingsSection({
               </span>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[var(--foreground)]">
-                  Local AI Runtimes (Offline · Zero API Key)
+                  Local AI Runtimes (Offline / Zero API Key)
                 </div>
                 <div className="text-[11px] text-[var(--muted-foreground)]">
                   Auto-detect LM Studio, Ollama, llama.cpp, vLLM, Jan, or any LAN server.
@@ -1397,7 +1397,7 @@ export function ProvidersSettingsSection({
           <div className="text-xs font-medium text-[var(--foreground)]">
             Configured Providers{' '}
             <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-              · {readyCount} ready
+              ({readyCount} ready)
             </span>
           </div>
           <div className="text-[11px] text-[var(--muted-foreground)]">
@@ -1500,7 +1500,7 @@ export function ProvidersSettingsSection({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
-                          {customApiCfg.baseUrl} · {customApiCfg.protocol}
+                          {customApiCfg.baseUrl} ({customApiCfg.protocol})
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button

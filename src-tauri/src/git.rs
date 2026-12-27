@@ -49,9 +49,9 @@ pub fn git_workspace_status(root: &Path) -> AxonResult<GitWorkspaceStatus> {
 
     let status_probe = run_probe_command(
         "git",
-        &["status", "--porcelain=v1", "-uall"],
+        &["status", "--porcelain=v1", "-unormal"],
         Some(&canonical),
-        8,
+        20,
     )?;
 
     let mut changes = Vec::new();
@@ -82,7 +82,7 @@ pub fn git_workspace_status(root: &Path) -> AxonResult<GitWorkspaceStatus> {
             staged,
             untracked,
         });
-        if changes.len() >= 250 {
+        if changes.len() >= 20_000 {
             break;
         }
     }
@@ -480,6 +480,30 @@ pub fn git_head_sha(root: &Path) -> Option<String> {
         .filter(|o| o.success)
         .map(|o| o.stdout.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+pub fn git_blame_context(root: &Path, rel_path: &str, max_entries: usize) -> AxonResult<Vec<String>> {
+    let canonical = canonicalize_root(root)?;
+    let normalized = rel_path.trim().replace('\\', "/");
+    let cap = max_entries.clamp(1, 12).to_string();
+    let out = run_probe_command(
+        "git",
+        &["log", "-n", &cap, "--pretty=format:%h %ad %s", "--date=short", "--", &normalized],
+        Some(&canonical),
+        8,
+    );
+    let Ok(res) = out else {
+        return Ok(Vec::new());
+    };
+    if !res.success {
+        return Ok(Vec::new());
+    }
+    Ok(res
+        .stdout
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 #[cfg(test)]

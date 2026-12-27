@@ -54,6 +54,8 @@ export function App() {
   const addRunManifest = useWorkspaceStore((s) => s.addRunManifest);
   const upsertMissionState = useWorkspaceStore((s) => s.upsertMissionState);
   const handleSwarmUpdated = useWorkspaceStore((s) => s.handleSwarmUpdated);
+  const handleWirePacketEvent = useWorkspaceStore((s) => s.handleWirePacketEvent);
+  const handleFlowDebugStateEvent = useWorkspaceStore((s) => s.handleFlowDebugStateEvent);
   const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
   const pushInboxAlert = useWorkspaceStore((s) => s.pushInboxAlert);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
@@ -68,6 +70,7 @@ export function App() {
 
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
+  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
 
   useEffect(() => {
     void initializeApp();
@@ -134,6 +137,8 @@ export function App() {
     bind(tauriApi.onRunManifest(addRunManifest));
     bind(tauriApi.onMissionUpdated(upsertMissionState));
     bind(tauriApi.onSwarmUpdated(handleSwarmUpdated));
+    bind(tauriApi.onWirePacket(handleWirePacketEvent));
+    bind(tauriApi.onFlowDebugState(handleFlowDebugStateEvent));
     bind(tauriApi.onOpenQuickLauncher(() => setQuickLauncherOpen(true)));
     bind(
       tauriApi.onInboxAlert((ev) => {
@@ -174,6 +179,8 @@ export function App() {
     addRunManifest,
     upsertMissionState,
     handleSwarmUpdated,
+    handleWirePacketEvent,
+    handleFlowDebugStateEvent,
     setQuickLauncherOpen,
     pushInboxAlert,
     handleUpdateProgress,
@@ -292,10 +299,15 @@ export function App() {
       } else if (mod && ev.key.toLowerCase() === 'o') {
         ev.preventDefault();
         void openFolderPicker();
+      } else if (mod && rootPath && ['1', '2', '3', '4'].includes(ev.key)) {
+        ev.preventDefault();
+        const modeOrder = ['canvas', 'chat', 'build', 'review'] as const;
+        const target = modeOrder[Number(ev.key) - 1];
+        if (target) setWorkspaceMode(target);
       } else if (
         mod &&
         rootPath &&
-        ['1', '2', '3', '4', '5', '6', '7', '8'].includes(ev.key)
+        ['5', '6', '7', '8'].includes(ev.key)
       ) {
         ev.preventDefault();
         const targetPanel = CORE_PANEL_ORDER[Number(ev.key) - 1];
@@ -321,6 +333,7 @@ export function App() {
     openSettings,
     togglePanel,
     openPanel,
+    setWorkspaceMode,
     undo,
     redo,
   ]);

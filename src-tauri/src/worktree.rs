@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use chrono::Utc;
@@ -207,6 +208,25 @@ pub fn remove_worktree(root: &Path, worktree_id: &str) -> AxonResult<()> {
     let _ = run_probe_command("git", &["worktree", "prune"], Some(&canonical), 8);
     save_meta(&canonical, &list)?;
     Ok(())
+}
+
+pub fn isolated_worktree_env(root: &Path, worktree_id: &str) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    let wt_cache = axonweft_dir(root).join("worktree_cache").join(worktree_id);
+    let cargo_target = wt_cache.join("cargo-target");
+    let _ = fs::create_dir_all(&cargo_target);
+    env.insert(
+        "CARGO_TARGET_DIR".to_string(),
+        cargo_target.display().to_string(),
+    );
+    env.insert("AXONWEFT_WORKTREE_ID".to_string(), worktree_id.to_string());
+    let port_offset: u16 = worktree_id
+        .bytes()
+        .fold(0u16, |acc, b| acc.wrapping_add(u16::from(b)))
+        % 200
+        + 10;
+    env.insert("AXONWEFT_PORT_OFFSET".to_string(), port_offset.to_string());
+    env
 }
 
 #[cfg(test)]

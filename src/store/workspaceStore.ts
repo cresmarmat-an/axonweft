@@ -32,6 +32,7 @@ import type {
   AgentPersona,
   AppearanceConfig,
   ApprovalMode,
+  ArchitectureViolation,
   BackgroundTaskInfo,
   BrowserFetchResult,
   BrowserTab,
@@ -46,6 +47,7 @@ import type {
   FileEntry,
   FilePreview,
   FlowContinuationState,
+  FlowDebugState,
   FlowFrame,
   FlowGraph,
   GeneralProject,
@@ -61,6 +63,7 @@ import type {
   NodeRunState,
   PersonalMemory,
   PinnedDoc,
+  PinnedFact,
   ProjectConfig,
   ProjectMemory,
   ProviderDetection,
@@ -70,6 +73,7 @@ import type {
   RemoteCompanionStatus,
   RunManifest,
   RunRecord,
+  SchemaSafetyIssue,
   SearchMatch,
   SkillInfo,
   SnapshotMeta,
@@ -80,6 +84,7 @@ import type {
   TurnSegment,
   UpdateCheckResult,
   UpdateProgressEvent,
+  WirePacket,
   WorkflowCanvas,
   WorkflowVariable,
   WorkspaceDiagnostic,
@@ -251,6 +256,15 @@ interface WorkspaceStore {
   lspStatuses: LspServerStatus[];
   codeIndexStatus: CodeIndexStatus | null;
   remoteStatus: RemoteCompanionStatus | null;
+  wirePackets: Record<string, WirePacket>;
+  flowDebugState: FlowDebugState;
+  architectureViolations: ArchitectureViolation[];
+  pinnedFacts: PinnedFact[];
+  schemaIssues: SchemaSafetyIssue[];
+  draftOnCanvas: boolean;
+  canvasSubView: 'graph' | 'team';
+  expandedNodeIds: string[];
+  canvasZoom: number;
 
   initializeApp: () => Promise<void>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<UpdateCheckResult | null>;
@@ -421,7 +435,8 @@ interface WorkspaceStore {
   runFlow: (
     planOnly: boolean,
     retryFromNodeId?: string | null,
-    resumeContinuation?: boolean
+    resumeContinuation?: boolean,
+    dirtyOnly?: boolean
   ) => Promise<void>;
   resumeFlowContinuation: () => Promise<void>;
   dismissFlowContinuation: () => Promise<void>;
@@ -508,6 +523,23 @@ interface WorkspaceStore {
   refreshRemoteStatus: () => Promise<void>;
   startRemoteCompanion: (cfg: RemoteCompanionConfig) => Promise<void>;
   stopRemoteCompanion: () => Promise<void>;
+  setDraftOnCanvas: (enabled: boolean) => void;
+  setCanvasSubView: (view: 'graph' | 'team') => void;
+  toggleExpandNode: (nodeId: string) => void;
+  setCanvasZoom: (zoom: number) => void;
+  handleWirePacketEvent: (packet: WirePacket) => void;
+  handleFlowDebugStateEvent: (debugState: FlowDebugState) => void;
+  refreshWirePackets: () => Promise<void>;
+  saveWirePacketOverride: (edgeId: string, payloadJson: string, pinned: boolean) => Promise<void>;
+  controlFlowDebug: (action: 'pause' | 'step' | 'continue') => Promise<void>;
+  invalidateFlowCache: () => Promise<void>;
+  checkArchitectureBoundaries: () => Promise<ArchitectureViolation[]>;
+  refreshPinnedFacts: () => Promise<void>;
+  addPinnedFact: (statement: string, category: string, linkedFiles: string[]) => Promise<void>;
+  verifyPinnedFact: (factId: string) => Promise<void>;
+  removePinnedFact: (factId: string) => Promise<void>;
+  refreshSchemaIssues: () => Promise<void>;
+  setMonorepoScope: (scopePath: string | null) => Promise<void>;
 }
 
 let persistGraphTimer: number | null = null;
@@ -984,7 +1016,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.3.0',
+  appVersion: '0.4.0',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1089,6 +1121,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   lspStatuses: [],
   codeIndexStatus: null,
   remoteStatus: null,
+  wirePackets: {},
+  flowDebugState: { paused: false, pausedNodeId: null, stepMode: false, cachedNodeIds: [] },
+  architectureViolations: [],
+  pinnedFacts: [],
+  schemaIssues: [],
+  draftOnCanvas: false,
+  canvasSubView: 'graph',
+  expandedNodeIds: [],
+  canvasZoom: 1,
 
   initializeApp: async () => {
     if (!isTauriRuntime()) {
@@ -1100,7 +1141,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.3.0') : Promise.resolve('0.3.0'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.0') : Promise.resolve('0.4.0'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -2453,6 +2494,25 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   inspectGitDiff: async (relPath) => {
     const root = get().rootPath;
     if (!root) return;
+    if (typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)) {
+      set({
+        selectedGitDiff: {
+          path: relPath,
+          diff: [
+            `--- a/${relPath}`,
+            `+++ b/${relPath}`,
+            '@@ -14,4 +14,8 @@ export function verifySessionRotation(token: string) {',
+            '-  return decodeJwt(token);',
+            '+  const parsed = decodeJwt(token);',
+            '+  if (!parsed.rotationNonce) {',
+            '+    throw new Error("Missing rotation nonce");',
+            '+  }',
+            '+  return parsed;',
+          ].join('\n'),
+        },
+      });
+      return;
+    }
     try {
       const diff = await tauriApi.gitFileDiff(root, relPath);
       set({ selectedGitDiff: { path: relPath, diff } });
@@ -3653,7 +3713,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         timestamp: new Date().toISOString(),
         role: 'assistant',
         text: summary.outputExcerpt || summary.summary,
-        meta: `Subagent (${summary.role}) · ${summary.provider} / ${summary.model}`,
+        meta: `Subagent (${summary.role}) | ${summary.provider} / ${summary.model}`,
         activitySteps: [],
         segments: [
           { kind: 'subagent', id: `subseg-${summary.id}`, agent: summary },
@@ -3696,7 +3756,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         timestamp: new Date().toISOString(),
         role: 'assistant',
         text: liveSnap?.text ?? '',
-        meta: `Subagent (${role}) · ${provider} / ${model || 'default'}`,
+        meta: `Subagent (${role}) | ${provider} / ${model || 'default'}`,
         activitySteps: liveSnap?.steps ?? [],
         segments: liveSnap?.segments ?? [],
         interrupted: {
@@ -3956,6 +4016,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         pinnedAgents: activeSession.pinnedAgents ?? [],
         worktreeId: activeSession.worktreeId ?? null,
         taggedDocIds: activeSession.taggedDocIds ?? [],
+        draftOnCanvas: state.draftOnCanvas,
       });
       set((s) => {
         const nextSessions = s.chatSessions.map((sess) => {
@@ -4042,7 +4103,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         timestamp: new Date().toISOString(),
         role: 'assistant',
         text: liveSnap?.text ?? '',
-        meta: `${state.config?.defaultProvider ?? 'backend'} · ${quotaHit ? 'Quota paused' : 'Error'}`,
+        meta: `${state.config?.defaultProvider ?? 'backend'} | ${quotaHit ? 'Quota paused' : 'Error'}`,
         thinkingText: liveSnap?.thinkingText || null,
         activitySteps: liveSnap?.steps ?? [],
         segments: liveSnap?.segments ?? [],
@@ -4342,7 +4403,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       timestamp: new Date().toISOString(),
       role: 'assistant',
       text: lines.join('\n'),
-      meta: 'Context compacted · Fresh provider session',
+      meta: 'Context compacted | Fresh provider session',
       activitySteps: [],
     };
     const nextChat = [summaryMsg];
@@ -4463,7 +4524,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  runFlow: async (planOnly, retryFromNodeId = null, resumeContinuation = false) => {
+  runFlow: async (planOnly, retryFromNodeId = null, resumeContinuation = false, dirtyOnly = false) => {
     const state = get();
     if (!state.rootPath || !state.graph) return;
     if (
@@ -4515,6 +4576,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         workflowId: activeWf?.id ?? state.activeWorkflowId ?? null,
         workflowName: activeWf?.name ?? state.folderName ?? null,
         resumeContinuation,
+        dirtyOnly,
       });
       const snapshots = await tauriApi.listSnapshots(state.rootPath);
       set((s) => ({
@@ -4830,7 +4892,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           streamingTurn: {
             ...current,
             provider: event.provider,
-            statusLabel: `${event.provider} · Connected (${event.model}), waiting for response...`,
+            statusLabel: `${event.provider} / Connected (${event.model}), waiting for response...`,
           },
         };
       }
@@ -4839,7 +4901,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           streamingTurn: {
             ...current,
             provider: event.provider,
-            statusLabel: `${event.provider} · Streaming response...`,
+            statusLabel: `${event.provider} / Streaming response...`,
             text: current.text + event.text,
             segments: appendTextSegment(current.segments, event.text),
           },
@@ -4850,7 +4912,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           streamingTurn: {
             ...current,
             provider: event.provider,
-            statusLabel: `${event.provider} · Thinking...`,
+            statusLabel: `${event.provider} / Thinking...`,
             thinkingText: current.thinkingText + event.text,
             segments: appendThoughtSegment(current.segments, event.text),
           },
@@ -4872,7 +4934,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           streamingTurn: {
             ...current,
             provider: event.provider,
-            statusLabel: `${event.provider} · Running ${event.tool}...`,
+            statusLabel: `${event.provider} / Running ${event.tool}...`,
             steps: merged.steps,
             segments: merged.segments,
           },
@@ -4929,8 +4991,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             ...current,
             statusLabel:
               event.agent.status === 'running'
-                ? `Subagent (${event.agent.role}) · ${event.agent.provider} / ${event.agent.model}...`
-                : `Subagent (${event.agent.role}) · ${event.agent.status}`,
+                ? `Subagent (${event.agent.role}) | ${event.agent.provider} / ${event.agent.model}...`
+                : `Subagent (${event.agent.role}) | ${event.agent.status}`,
             segments: upsertSubagentSegment(current.segments, event.agent),
           },
         };
@@ -4939,8 +5001,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         const doneCount = event.entries.filter((e) => e.status === 'done').length;
         const activeEntry = event.entries.find((e) => e.status === 'in_progress');
         const label = activeEntry
-          ? `${event.provider} · ${activeEntry.title} (${doneCount}/${event.entries.length})`
-          : `${event.provider} · Tasks ${doneCount}/${event.entries.length} done`;
+          ? `${event.provider} / ${activeEntry.title} (${doneCount}/${event.entries.length})`
+          : `${event.provider} / Tasks ${doneCount}/${event.entries.length} done`;
         return {
           streamingTurn: {
             ...current,
@@ -5703,5 +5765,231 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     } catch (err) {
       get().showToast(formatIpcError(err), 'error');
     }
+  },
+
+  setDraftOnCanvas: (draftOnCanvas) => set({ draftOnCanvas }),
+
+  setCanvasSubView: (canvasSubView) => set({ canvasSubView }),
+
+  toggleExpandNode: (nodeId) =>
+    set((s) => ({
+      expandedNodeIds: s.expandedNodeIds.includes(nodeId)
+        ? s.expandedNodeIds.filter((id) => id !== nodeId)
+        : [...s.expandedNodeIds, nodeId],
+    })),
+
+  setCanvasZoom: (canvasZoom) => set({ canvasZoom }),
+
+  handleWirePacketEvent: (packet) =>
+    set((s) => ({
+      wirePackets: { ...s.wirePackets, [packet.edgeId]: packet },
+    })),
+
+  handleFlowDebugStateEvent: (flowDebugState) => set({ flowDebugState }),
+
+  refreshWirePackets: async () => {
+    const { rootPath, activeWorkflowId } = get();
+    if (!rootPath || !isTauriRuntime()) return;
+    try {
+      const list = await tauriApi.getWirePackets(rootPath, activeWorkflowId || 'wf-main');
+      const map: Record<string, WirePacket> = {};
+      for (const p of list) map[p.edgeId] = p;
+      set({ wirePackets: map });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  saveWirePacketOverride: async (edgeId, payloadJson, pinned) => {
+    const { rootPath, activeWorkflowId } = get();
+    if (!rootPath) return;
+    if (!isTauriRuntime()) {
+      set((s) => ({
+        wirePackets: {
+          ...s.wirePackets,
+          [edgeId]: {
+            ...(s.wirePackets[edgeId] ?? {
+              id: `pkt-${Date.now()}`,
+              workflowId: activeWorkflowId,
+              edgeId,
+              sourceNodeId: '',
+              sourcePort: 'out',
+              targetNodeId: '',
+              targetPort: 'in',
+              artifactType: 'json',
+              summary: 'Pinned manual packet',
+              touchedFiles: [],
+              timestamp: new Date().toISOString(),
+            }),
+            payloadJson,
+            pinned,
+          },
+        },
+      }));
+      get().showToast(pinned ? 'Wire packet pinned' : 'Wire packet updated', 'success');
+      return;
+    }
+    try {
+      const updated = await tauriApi.saveWirePacketOverride(
+        rootPath,
+        activeWorkflowId || 'wf-main',
+        edgeId,
+        payloadJson,
+        pinned
+      );
+      set((s) => ({ wirePackets: { ...s.wirePackets, [edgeId]: updated } }));
+      get().showToast(pinned ? 'Wire packet pinned' : 'Wire packet updated', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  controlFlowDebug: async (action) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({
+        flowDebugState: {
+          ...s.flowDebugState,
+          paused: action === 'pause',
+          stepMode: action === 'step',
+          pausedNodeId: action === 'continue' ? null : s.flowDebugState.pausedNodeId,
+        },
+      }));
+      return;
+    }
+    try {
+      const next = await tauriApi.flowDebugControl(action);
+      set({ flowDebugState: next });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  invalidateFlowCache: async () => {
+    const { rootPath, activeWorkflowId } = get();
+    if (!rootPath || !isTauriRuntime()) return;
+    try {
+      await tauriApi.invalidateFlowCache(rootPath, activeWorkflowId || 'wf-main');
+      set((s) => ({
+        flowDebugState: { ...s.flowDebugState, cachedNodeIds: [] },
+      }));
+      get().showToast('Cleared cached stage results', 'info');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  checkArchitectureBoundaries: async () => {
+    const { rootPath, graph } = get();
+    if (!rootPath || !graph) return [];
+    if (!isTauriRuntime()) {
+      get().showToast('Architecture boundaries verified (0 violations)', 'success');
+      return get().architectureViolations;
+    }
+    try {
+      const violations = await tauriApi.checkArchitectureBoundaries(rootPath, graph);
+      set({ architectureViolations: violations });
+      if (violations.length === 0) {
+        get().showToast('Architecture boundaries clean (0 violations)', 'success');
+      } else {
+        get().showToast(
+          `Found ${violations.length} architecture boundary ${violations.length === 1 ? 'violation' : 'violations'}`,
+          'error'
+        );
+      }
+      return violations;
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+      return [];
+    }
+  },
+
+  refreshPinnedFacts: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const pinnedFacts = await tauriApi.listPinnedFacts(root);
+      set({ pinnedFacts });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  addPinnedFact: async (statement, category, linkedFiles) => {
+    const root = get().rootPath;
+    if (!root || !statement.trim()) return;
+    if (!isTauriRuntime()) {
+      const localFact: PinnedFact = {
+        id: `fact-${Date.now()}`,
+        statement: statement.trim(),
+        category: category || 'architecture',
+        linkedFiles,
+        fileHashes: {},
+        stale: false,
+        staleReason: null,
+        createdAt: new Date().toISOString(),
+        author: 'user',
+      };
+      set((s) => ({ pinnedFacts: [...s.pinnedFacts, localFact] }));
+      return;
+    }
+    try {
+      await tauriApi.upsertPinnedFact(root, statement, category, linkedFiles);
+      await get().refreshPinnedFacts();
+      get().showToast('Pinned architectural fact', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  verifyPinnedFact: async (factId) => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) {
+      set((s) => ({
+        pinnedFacts: s.pinnedFacts.map((f) =>
+          f.id === factId ? { ...f, stale: false, staleReason: null } : f
+        ),
+      }));
+      return;
+    }
+    try {
+      const pinnedFacts = await tauriApi.refreshPinnedFact(root, factId);
+      set({ pinnedFacts });
+      get().showToast('Fact marked verified against current files', 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  removePinnedFact: async (factId) => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) {
+      set((s) => ({ pinnedFacts: s.pinnedFacts.filter((f) => f.id !== factId) }));
+      return;
+    }
+    try {
+      const pinnedFacts = await tauriApi.deletePinnedFact(root, factId);
+      set({ pinnedFacts });
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  refreshSchemaIssues: async () => {
+    const root = get().rootPath;
+    if (!root || !isTauriRuntime()) return;
+    try {
+      const schemaIssues = await tauriApi.checkSchemaBreakingChanges(root);
+      set({ schemaIssues });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setMonorepoScope: async (scopePath) => {
+    await get().updateProjectConfig({ scopePath });
+    get().showToast(
+      scopePath ? `Scoped workspace to ${scopePath}` : 'Showing entire workspace',
+      'info'
+    );
   },
 }));

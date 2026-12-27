@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Check, Code2, Copy, Download, Eye, Send, Sparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Code2, Copy, Download, Eye, MousePointerClick, Send, X } from 'lucide-react';
 import { buildArtifactSrcDoc } from '../../lib/artifacts';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
@@ -9,18 +9,43 @@ export function ArtifactPreviewDrawer() {
   const openArtifact = useWorkspaceStore((s) => s.openArtifact);
   const closeArtifact = useWorkspaceStore((s) => s.closeArtifact);
   const sendChat = useWorkspaceStore((s) => s.sendChat);
+  const requestComposerDraft = useWorkspaceStore((s) => s.requestComposerDraft);
   const saveWorkspaceFile = useWorkspaceStore((s) => s.saveWorkspaceFile);
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const showToast = useWorkspaceStore((s) => s.showToast);
 
   const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview');
+  const [inspectMode, setInspectMode] = useState(false);
   const [editPrompt, setEditPrompt] = useState('');
   const [copied, setCopied] = useState(false);
 
   const srcDoc = useMemo(
-    () => (activeArtifact ? buildArtifactSrcDoc(activeArtifact) : ''),
-    [activeArtifact]
+    () => (activeArtifact ? buildArtifactSrcDoc(activeArtifact, inspectMode) : ''),
+    [activeArtifact, inspectMode]
   );
+
+  useEffect(() => {
+    if (!inspectMode) return;
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as {
+        type?: string;
+        tag?: string;
+        id?: string;
+        className?: string;
+        text?: string;
+      } | null;
+      if (!data || data.type !== 'axonweft-inspect-element') return;
+      const selector = `<${data.tag || 'div'}${data.id ? `#${data.id}` : ''}${data.className ? ` class="${data.className}"` : ''}>`;
+      const textHint = data.text ? ` "${data.text}"` : '';
+      const snippet = `Selected UI element ${selector}${textHint} in "${activeArtifact?.title ?? 'preview'}": `;
+      setEditPrompt(snippet);
+      requestComposerDraft(snippet);
+      setInspectMode(false);
+      showToast('Attached clicked UI element to prompt', 'info');
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [inspectMode, activeArtifact?.title, requestComposerDraft, showToast]);
 
   if (!activeArtifact) return null;
 
@@ -77,7 +102,7 @@ export function ArtifactPreviewDrawer() {
     <aside className="w-[44%] min-w-[340px] max-w-[680px] h-full flex flex-col glass-dock-pane shadow-[-6px_0_18px_-6px_rgba(0,1,10,0.48)] overflow-hidden shrink-0">
       <div className="h-11 px-3.5 flex items-center justify-between gap-2 shrink-0 bg-white/[0.02]">
         <div className="flex items-center gap-2 min-w-0">
-          <Sparkles size={13} className="text-[var(--accent)] shrink-0" />
+          <Eye size={13} className="text-[var(--accent)] shrink-0" />
           <span className="text-xs font-semibold text-[var(--foreground)] truncate">
             {activeArtifact.title}
           </span>
@@ -128,6 +153,22 @@ export function ArtifactPreviewDrawer() {
               <span>Code</span>
             </button>
           </div>
+
+          {viewMode === 'preview' && activeArtifact.kind !== 'code' && (
+            <button
+              type="button"
+              title="Inspect Element: click any rendered UI element to attach it to Chat"
+              onClick={() => setInspectMode((v) => !v)}
+              className={`h-7 px-2 rounded-lg text-[11px] flex items-center gap-1 transition-all ${
+                inspectMode
+                  ? 'glass-gem font-medium'
+                  : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <MousePointerClick size={12} />
+              <span>Inspect</span>
+            </button>
+          )}
 
           <button
             type="button"

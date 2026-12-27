@@ -16,7 +16,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
-  Sparkles,
+  Wrench as FixIcon,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -300,7 +300,7 @@ export function DevToolsDrawer() {
                     }}
                     className="h-7 px-2.5 rounded-lg glass-gem text-[11px] flex items-center gap-1"
                   >
-                    <Sparkles size={11} /> Fix All in Chat
+                    <FixIcon size={11} /> Fix All in Chat
                   </button>
                 )}
                 <button
@@ -408,7 +408,7 @@ export function DevToolsDrawer() {
                         : 'text-[var(--error)] font-semibold'
                     }
                   >
-                    HTTP {httpRes.status} · {httpRes.durationMs}ms · {httpRes.contentType}
+                    HTTP {httpRes.status} / {httpRes.durationMs}ms / {httpRes.contentType}
                   </span>
                   <button
                     type="button"
@@ -631,7 +631,7 @@ export function DevToolsDrawer() {
                   <div>
                     <div className="font-medium text-[var(--foreground)]">{entry.label}</div>
                     <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                      {new Date(entry.timestamp).toLocaleString()} · {entry.fileCount} files
+                      {new Date(entry.timestamp).toLocaleString()} ({entry.fileCount} files)
                     </div>
                   </div>
                   <button

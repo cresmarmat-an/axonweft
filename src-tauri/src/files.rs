@@ -15,7 +15,8 @@ use crate::types::{
     ChatAttachment, FileEntry, FilePreview, MediaFileKind, MediaFilePayload, SearchMatch,
 };
 
-const MAX_LISTED_FILES: usize = 1500;
+const MAX_LISTED_FILES: usize = 100_000;
+const MAX_SEARCH_MATCHES: usize = 500;
 const MAX_PREVIEW_BYTES: usize = 512 * 1024;
 const MAX_MEDIA_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_MEDIA_BINARY_BYTES: u64 = 64 * 1024 * 1024;
@@ -40,7 +41,7 @@ pub fn list_workspace_files(root: &Path, filter: Option<&str>) -> AxonResult<Vec
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .max_depth(Some(8))
+        .max_depth(Some(24))
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
             name != ".git"
@@ -86,12 +87,66 @@ pub fn list_workspace_files(root: &Path, filter: Option<&str>) -> AxonResult<Vec
     Ok(entries)
 }
 
+pub fn is_git_lfs_pointer(bytes: &[u8]) -> bool {
+    if bytes.len() > 512 {
+        return false;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    text.starts_with("version https://git-lfs.github.com/spec/v1") && text.contains("oid sha256:")
+}
+
+pub fn list_workspace_dir_children(root: &Path, rel_dir: Option<&str>) -> AxonResult<Vec<FileEntry>> {
+    let canonical = canonicalize_root(root)?;
+    let clean_rel = rel_dir
+        .map(|s| s.trim().trim_matches('/').replace('\\', "/"))
+        .unwrap_or_default();
+    let target_dir = if clean_rel.is_empty() || clean_rel == "." {
+        canonical.clone()
+    } else {
+        canonicalize_inside_root(&canonical, Path::new(&clean_rel))?
+    };
+    if !target_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&target_dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(name.as_str(), ".git" | "node_modules" | "target" | ".axonweft" | "dist") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(&canonical) else {
+            continue;
+        };
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let depth = rel.components().count().saturating_sub(1);
+        entries.push(FileEntry {
+            path: rel.to_string_lossy().replace('\\', "/"),
+            name,
+            is_dir,
+            depth,
+            is_axonweft: false,
+        });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(entries)
+}
+
 pub fn read_workspace_file_preview(root: &Path, rel_path: &str) -> AxonResult<FilePreview> {
     let target = canonicalize_inside_root(root, Path::new(rel_path))?;
     let meta = fs::metadata(&target)?;
     let byte_size = meta.len();
 
     let raw_bytes = fs::read(&target)?;
+    if is_git_lfs_pointer(&raw_bytes) {
+        let pointer_text = String::from_utf8_lossy(&raw_bytes).into_owned();
+        return Ok(FilePreview {
+            path: rel_path.replace('\\', "/"),
+            content: format!("[Git LFS pointer file - do not overwrite directly]\n{pointer_text}"),
+            truncated: false,
+            byte_size,
+        });
+    }
     let truncated = raw_bytes.len() > MAX_PREVIEW_BYTES;
     let slice = if truncated {
         &raw_bytes[..MAX_PREVIEW_BYTES]
@@ -197,7 +252,7 @@ pub fn search_workspace_files(root: &Path, query: &str) -> AxonResult<Vec<Search
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .max_depth(Some(8))
+        .max_depth(Some(24))
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
             name != ".git"
@@ -209,7 +264,7 @@ pub fn search_workspace_files(root: &Path, query: &str) -> AxonResult<Vec<Search
         .build();
 
     for result in walker {
-        if matches.len() >= 150 {
+        if matches.len() >= MAX_SEARCH_MATCHES {
             break;
         }
         let Ok(entry) = result else {
@@ -228,7 +283,7 @@ pub fn search_workspace_files(root: &Path, query: &str) -> AxonResult<Vec<Search
         let Ok(bytes) = fs::read(path) else {
             continue;
         };
-        if bytes.iter().take(4096).any(|&b| b == 0) {
+        if bytes.iter().take(4096).any(|&b| b == 0) || is_git_lfs_pointer(&bytes) {
             continue;
         }
         let Ok(rel) = path.strip_prefix(&canonical) else {
@@ -243,7 +298,7 @@ pub fn search_workspace_files(root: &Path, query: &str) -> AxonResult<Vec<Search
                     line: idx + 1,
                     preview: line.trim().chars().take(180).collect(),
                 });
-                if matches.len() >= 150 {
+                if matches.len() >= MAX_SEARCH_MATCHES {
                     break;
                 }
             }

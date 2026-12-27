@@ -6,6 +6,7 @@ import type {
   AgentEvent,
   AgentPersona,
   ApiProviderTestResult,
+  ArchitectureViolation,
   BackgroundTaskInfo,
   BrowserFetchResult,
   ChatAttachment,
@@ -26,6 +27,7 @@ import type {
   FileEntry,
   FilePreview,
   FlowContinuationState,
+  FlowDebugState,
   FlowGraph,
   FlowNode,
   GeneralProject,
@@ -36,6 +38,7 @@ import type {
   GraphDiffSummary,
   HttpPlaygroundRequest,
   HttpPlaygroundResponse,
+  ImpactReport,
   JuryResult,
   LocalAiActionResult,
   LocalAiEndpointStatus,
@@ -49,6 +52,7 @@ import type {
   NodeStateEvent,
   PersonalMemory,
   PinnedDoc,
+  PinnedFact,
   ProjectConfig,
   ProjectMemory,
   ProviderDetection,
@@ -57,6 +61,7 @@ import type {
   RemoteCompanionStatus,
   RunManifest,
   RunRecord,
+  SchemaSafetyIssue,
   SearchMatch,
   SemanticCodeChunk,
   SkillInfo,
@@ -76,6 +81,7 @@ import type {
   VoiceDictationEvent,
   VoiceRecordingResult,
   WebhookConfig,
+  WirePacket,
   WorkflowCanvas,
   WorkspaceDiagnostic,
   WorkspaceLoadResult,
@@ -478,6 +484,7 @@ export const tauriApi = {
     pinnedAgents?: string[];
     worktreeId?: string | null;
     taggedDocIds?: string[];
+    draftOnCanvas?: boolean;
   }) => invoke<ChatMessage>('send_chat_turn', params),
 
   spawnSubagentTurn: (params: {
@@ -497,6 +504,7 @@ export const tauriApi = {
     workflowId?: string | null;
     workflowName?: string | null;
     resumeContinuation?: boolean;
+    dirtyOnly?: boolean;
   }) =>
     invoke<RunRecord>('execute_flow_run', {
       folderPath: params.folderPath,
@@ -506,7 +514,63 @@ export const tauriApi = {
       workflowId: params.workflowId ?? null,
       workflowName: params.workflowName ?? null,
       resumeContinuation: params.resumeContinuation ?? false,
+      dirtyOnly: params.dirtyOnly ?? false,
     }),
+
+  flowDebugControl: (action: 'pause' | 'step' | 'continue') =>
+    invoke<FlowDebugState>('flow_debug_control', { action }),
+
+  getWirePackets: (folderPath: string, workflowId: string) =>
+    invoke<WirePacket[]>('get_wire_packets', { folderPath, workflowId }),
+
+  saveWirePacketOverride: (
+    folderPath: string,
+    workflowId: string,
+    edgeId: string,
+    payloadJson: string,
+    pinned: boolean
+  ) =>
+    invoke<WirePacket>('save_wire_packet_override', {
+      folderPath,
+      workflowId,
+      edgeId,
+      payloadJson,
+      pinned,
+    }),
+
+  invalidateFlowCache: (folderPath: string, workflowId: string) =>
+    invoke<void>('invalidate_flow_cache', { folderPath, workflowId }),
+
+  checkArchitectureBoundaries: (folderPath: string, graph: FlowGraph) =>
+    invoke<ArchitectureViolation[]>('check_architecture_boundaries', { folderPath, graph }),
+
+  analyzeFilesImpact: (folderPath: string, files: string[]) =>
+    invoke<ImpactReport>('analyze_files_impact', { folderPath, files }),
+
+  checkSchemaBreakingChanges: (folderPath: string) =>
+    invoke<SchemaSafetyIssue[]>('check_schema_breaking_changes', { folderPath }),
+
+  listPinnedFacts: (folderPath: string) =>
+    invoke<PinnedFact[]>('list_pinned_facts', { folderPath }),
+
+  upsertPinnedFact: (
+    folderPath: string,
+    statement: string,
+    category: string,
+    linkedFiles: string[]
+  ) =>
+    invoke<PinnedFact>('upsert_pinned_fact', {
+      folderPath,
+      statement,
+      category,
+      linkedFiles,
+    }),
+
+  refreshPinnedFact: (folderPath: string, factId: string) =>
+    invoke<PinnedFact[]>('refresh_pinned_fact', { folderPath, factId }),
+
+  deletePinnedFact: (folderPath: string, factId: string) =>
+    invoke<PinnedFact[]>('delete_pinned_fact', { folderPath, factId }),
 
   dismissFlowContinuation: (folderPath: string) =>
     invoke<void>('dismiss_flow_continuation', { folderPath }),
@@ -938,6 +1002,12 @@ export const tauriApi = {
     handler: (continuation: FlowContinuationState | null) => void
   ): Promise<UnlistenFn> =>
     safeListen<FlowContinuationState | null>('workspace://flow-continuation', handler),
+
+  onWirePacket: (handler: (packet: WirePacket) => void): Promise<UnlistenFn> =>
+    safeListen<WirePacket>('flow://wire-packet', handler),
+
+  onFlowDebugState: (handler: (state: FlowDebugState) => void): Promise<UnlistenFn> =>
+    safeListen<FlowDebugState>('flow://debug-state', handler),
 
   onVoiceEvent: (handler: (event: VoiceDictationEvent) => void): Promise<UnlistenFn> =>
     safeListen<VoiceDictationEvent>('voice://event', handler),

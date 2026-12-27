@@ -16,9 +16,9 @@ const DOCS_DIR: &str = "docs";
 const MEMORY_DIR: &str = "memory";
 const MEMORY_JSON_FILE: &str = "project_memory.json";
 const MEMORY_MD_FILE: &str = "MEMORY.md";
-const MAX_RECENT_TURNS: usize = 30;
-const MAX_DECISIONS: usize = 40;
-const MAX_TASKS: usize = 80;
+const MAX_RECENT_TURNS: usize = 150;
+const MAX_DECISIONS: usize = 500;
+const MAX_TASKS: usize = 500;
 
 fn memory_dir(root: &Path) -> PathBuf {
     axonweft_dir(root).join(MEMORY_DIR)
@@ -68,13 +68,13 @@ pub fn save_project_memory(root: &Path, memory: &ProjectMemory) -> AxonResult<Pr
     let mut clean = memory.clone();
     clean.schema_version = CURRENT_SCHEMA_VERSION.to_string();
     clean.updated_at = Utc::now().to_rfc3339();
-    clean.overview = clean.overview.trim().chars().take(4000).collect();
+    clean.overview = clean.overview.trim().chars().take(24_000).collect();
     clean.conventions = clean
         .conventions
         .into_iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .take(40)
+        .take(150)
         .collect();
     if clean.tasks.len() > MAX_TASKS {
         clean.tasks.truncate(MAX_TASKS);
@@ -668,6 +668,18 @@ pub fn reconcile_tasks_after_turn(
     every CLI, model, subagent, and session has full awareness of the project's
     goals, rules, task progress, decisions, and recent cross-model turns.
 */
+pub fn build_project_memory_prompt_block_with_root(root: &Path, memory: &ProjectMemory) -> String {
+    let mut base = build_project_memory_prompt_block(memory);
+    let facts_block = crate::project_db::build_pinned_facts_prompt_block(root);
+    if !facts_block.is_empty() {
+        if base.is_empty() {
+            base.push_str("## Shared Project Memory (.axonweft/memory/MEMORY.md)\n");
+        }
+        base.push_str(&facts_block);
+    }
+    base
+}
+
 pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
     let has_content = !memory.overview.trim().is_empty()
         || !memory.conventions.is_empty()

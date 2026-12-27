@@ -43,8 +43,8 @@ describe('Axonweft v0.3.0 features', () => {
     const layout = useLayoutStore.getState();
 
     layout.setWorkspaceMode('swarm');
-    expect(useLayoutStore.getState().activeMode).toBe('swarm');
-    expect(useLayoutStore.getState().panels.swarm.open).toBe(true);
+    expect(useLayoutStore.getState().activeMode).toBe('canvas');
+    expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
 
     layout.setWorkspaceMode('review');
     expect(useLayoutStore.getState().activeMode).toBe('review');

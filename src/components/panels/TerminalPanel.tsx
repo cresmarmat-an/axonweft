@@ -11,7 +11,7 @@ import {
   RotateCw,
   Search,
   ShieldAlert,
-  Sparkles,
+  Wrench as DebugIcon,
   Terminal as TermIcon,
   X,
 } from 'lucide-react';
@@ -75,8 +75,14 @@ function TerminalInstance({
       },
     });
     let disposed = false;
+    let opened = false;
+    const pendingChunks: string[] = [];
+
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+
     const safeFitAndResize = (focusAfter = false) => {
-      if (disposed || termRef.current !== term) return;
+      if (disposed || !opened || termRef.current !== term) return;
       if (el.clientWidth < 16 || el.clientHeight < 16) return;
       try {
         fit.fit();
@@ -91,22 +97,8 @@ function TerminalInstance({
       }
     };
 
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(el);
-    termRef.current = term;
-    fitRef.current = fit;
-
-    const initialFitRaf = window.requestAnimationFrame(() => {
-      safeFitAndResize(false);
-    });
-
-    if (!inTauri) {
-      term.writeln(`\x1b[90mWindows PowerShell\x1b[0m`);
-      term.write(`PS ${rootPath}> `);
-    }
-
     const dataDisp = term.onData((chunk) => {
+      if (!opened || disposed) return;
       if (inTauri) {
         void tauriApi.terminalWrite(tabId, chunk);
       } else if (chunk === '\r') {
@@ -120,12 +112,50 @@ function TerminalInstance({
 
     let unlistenData: (() => void) | null = null;
     let unlistenExit: (() => void) | null = null;
+    let fitRaf = 0;
+
+    const openRaf = window.requestAnimationFrame(() => {
+      if (disposed || !containerRef.current) return;
+      try {
+        term.open(el);
+        opened = true;
+        termRef.current = term;
+        fitRef.current = fit;
+      } catch {
+        return;
+      }
+
+      if (!inTauri) {
+        term.writeln(`\x1b[90mWindows PowerShell\x1b[0m`);
+        term.write(`PS ${rootPath}> `);
+      } else if (pendingChunks.length > 0) {
+        for (const chunk of pendingChunks.splice(0)) {
+          term.write(chunk);
+        }
+      }
+
+      fitRaf = window.requestAnimationFrame(() => {
+        safeFitAndResize(false);
+      });
+
+      if (inTauri) {
+        void tauriApi
+          .terminalSpawn(tabId, rootPath, term.cols, term.rows)
+          .catch((err) => {
+            if (!disposed) showToast(formatIpcError(err), 'error');
+          });
+      }
+    });
 
     if (inTauri) {
       void tauriApi
         .onTerminalData((payload) => {
           if (!disposed && payload.id === tabId) {
-            term.write(payload.data);
+            if (opened) {
+              term.write(payload.data);
+            } else {
+              pendingChunks.push(payload.data);
+            }
             outputCbRef.current(tabId, payload.data);
           }
         })
@@ -136,17 +166,17 @@ function TerminalInstance({
 
       void tauriApi
         .onTerminalExit((payload) => {
-          if (!disposed && payload.id === tabId) term.writeln('\r\n[shell exited]');
+          if (!disposed && payload.id === tabId) {
+            if (opened) {
+              term.writeln('\r\n[shell exited]');
+            } else {
+              pendingChunks.push('\r\n[shell exited]\r\n');
+            }
+          }
         })
         .then((fn) => {
           if (disposed) fn();
           else unlistenExit = fn;
-        });
-
-      void tauriApi
-        .terminalSpawn(tabId, rootPath, term.cols, term.rows)
-        .catch((err) => {
-          if (!disposed) showToast(formatIpcError(err), 'error');
         });
     }
 
@@ -157,20 +187,23 @@ function TerminalInstance({
 
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(initialFitRaf);
+      window.cancelAnimationFrame(openRaf);
+      window.cancelAnimationFrame(fitRaf);
       observer.disconnect();
       dataDisp.dispose();
       unlistenData?.();
       unlistenExit?.();
-      if (inTauri) {
+      if (inTauri && opened) {
         void tauriApi.terminalKill(tabId);
       }
       termRef.current = null;
       fitRef.current = null;
-      try {
-        term.dispose();
-      } catch {
-        /* Ignore xterm dispose cleanup race */
+      if (opened) {
+        try {
+          term.dispose();
+        } catch {
+          /* Ignore xterm dispose cleanup race */
+        }
       }
     };
   }, [tabId, rootPath, restartToken, showToast]);
@@ -578,7 +611,7 @@ export function TerminalPanel() {
             onClick={debugRecentOutputInChat}
             className="h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/22 shadow-[0_1px_5px_-1px_rgba(0,1,10,0.42)] text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 transition-colors shrink-0"
           >
-            <Sparkles size={11} strokeWidth={1.75} />
+            <DebugIcon size={11} strokeWidth={1.75} />
             <span className="hidden sm:inline">Debug in Chat</span>
           </button>
           <button
@@ -681,7 +714,7 @@ export function TerminalPanel() {
                 }}
                 className="h-6 px-2.5 rounded-lg glass-gem text-[10px] font-medium flex items-center gap-1"
               >
-                <Sparkles size={10} /> Fix in Chat
+                <DebugIcon size={10} /> Fix in Chat
               </button>
             )}
             <button

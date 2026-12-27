@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  Brain,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Copy,
+  FolderTree,
+  Globe,
   Lock,
   Menu,
   MessageSquare,
@@ -11,28 +15,35 @@ import {
   Minus,
   Network,
   Search,
-  Sparkles,
+  Settings,
   Square,
-  Users,
+  Terminal,
   X,
 } from 'lucide-react';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { WorkspaceMode } from '../../types/domain';
+import { ActivityUpdateButton } from '../ui/ActivityUpdateButton';
 import { PopoverMenu } from '../ui/PopoverMenu';
 
-const WORKSPACE_MODES: { id: WorkspaceMode; label: string; Icon: typeof MessageSquare }[] = [
-  { id: 'chat', label: 'Chat', Icon: MessageSquare },
-  { id: 'build', label: 'Code', Icon: Code2 },
-  { id: 'swarm', label: 'Team', Icon: Users },
-  { id: 'canvas', label: 'Flows', Icon: Network },
-  { id: 'review', label: 'Review', Icon: CheckCircle2 },
+const WORKSPACE_MODES: {
+  id: WorkspaceMode;
+  label: string;
+  shortcut: string;
+  Icon: typeof MessageSquare;
+}[] = [
+  { id: 'canvas', label: 'Canvas', shortcut: 'Ctrl+1', Icon: Network },
+  { id: 'chat', label: 'Chat', shortcut: 'Ctrl+2', Icon: MessageSquare },
+  { id: 'build', label: 'Code', shortcut: 'Ctrl+3', Icon: Code2 },
+  { id: 'review', label: 'Review', shortcut: 'Ctrl+4', Icon: CheckCircle2 },
 ];
 
 export function TitleBar() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const folderName = useWorkspaceStore((s) => s.folderName);
   const trusted = useWorkspaceStore((s) => s.trusted);
+  const files = useWorkspaceStore((s) => s.files);
+  const config = useWorkspaceStore((s) => s.config);
   const airGapped = useWorkspaceStore((s) => Boolean(s.globalConfig?.privacy?.airGappedMode));
 
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
@@ -42,6 +53,7 @@ export function TitleBar() {
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
   const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
   const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
+  const setMonorepoScope = useWorkspaceStore((s) => s.setMonorepoScope);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const gitChangeCount = useWorkspaceStore((s) => s.gitStatus?.changes.length ?? 0);
@@ -49,17 +61,28 @@ export function TitleBar() {
     (s) => s.swarmRuns.filter((r) => r.status === 'running').length
   );
   const inboxAlertCount = useWorkspaceStore((s) => s.inboxAlerts.length);
+  const schemaIssueCount = useWorkspaceStore((s) => s.schemaIssues.length);
 
   const activeMode = useLayoutStore((s) => s.activeMode);
   const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
   const panels = useLayoutStore((s) => s.panels);
-  const openPanel = useLayoutStore((s) => s.openPanel);
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const scopeBtnRef = useRef<HTMLButtonElement>(null);
+
+  const topLevelDirs = useMemo(() => {
+    const dirs = files
+      .filter((f) => f.isDir && f.depth === 0 && !f.isAxonweft)
+      .map((f) => f.path);
+    return Array.from(new Set(dirs)).sort((a, b) => a.localeCompare(b));
+  }, [files]);
+
+  const activeScope = config?.scopePath?.trim() || null;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
@@ -145,11 +168,38 @@ export function TitleBar() {
           <Menu size={15} strokeWidth={1.75} />
         </button>
 
-        {rootPath && !trusted && (
+        <button
+          type="button"
+          title="Open another folder (Ctrl+O)"
+          onClick={() => void openFolderPicker()}
+          className="h-[26px] px-2 rounded-lg text-[11.5px] font-medium text-[var(--foreground)] hover:bg-white/[0.06] truncate max-w-[140px] shrink-0 transition-colors"
+        >
+          {folderName || 'Workspace'}
+        </button>
+
+        {topLevelDirs.length > 0 && (
+          <button
+            ref={scopeBtnRef}
+            type="button"
+            title="Monorepo package scope filter"
+            onClick={() => setScopeOpen((o) => !o)}
+            className={`h-[24px] px-2 rounded-lg text-[11px] font-mono inline-flex items-center gap-1 shrink-0 transition-colors ${
+              activeScope
+                ? 'glass-pill text-[var(--accent)]'
+                : 'glass-well text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <FolderTree size={11} strokeWidth={1.75} />
+            <span className="max-w-[96px] truncate">{activeScope ?? 'All'}</span>
+            <ChevronDown size={10} />
+          </button>
+        )}
+
+        {!trusted && (
           <button
             type="button"
             onClick={() => setTrustModalOpen(true)}
-            className="h-5 px-2 rounded-md bg-warning/15 shadow-[0_0_8px_-3px_var(--warning)] text-[10px] font-mono text-[var(--warning)] shrink-0"
+            className="h-5 px-2 rounded-md bg-warning/15 text-[10px] font-mono text-[var(--warning)] shrink-0"
           >
             Restricted
           </button>
@@ -158,37 +208,38 @@ export function TitleBar() {
         {airGapped && (
           <button
             type="button"
-            title="Air-Gapped Offline Lock is active (Local AI only)"
+            title="Local-only offline mode is active"
             onClick={() => openSettings('safety')}
             className="h-5 px-2 rounded-md bg-success/15 text-[10px] font-mono text-[var(--success)] inline-flex items-center gap-1 shrink-0"
           >
             <Lock size={9} />
-            <span>Local Only</span>
+            <span>Offline</span>
           </button>
         )}
 
         <div
           data-tauri-drag-region
           onDoubleClick={handleToggleMax}
-          className="flex-1 min-w-[16px] h-full"
+          className="flex-1 min-w-[12px] h-full"
         />
       </div>
 
-      <div className="flex items-center gap-1 p-0.5 rounded-xl glass-well shrink-0">
-        {WORKSPACE_MODES.map(({ id, label, Icon }) => {
-          const active = activeMode === id;
+      <nav aria-label="Workspace Views" className="flex items-center gap-1 p-0.5 rounded-xl glass-well shrink-0">
+        {WORKSPACE_MODES.map(({ id, label, shortcut, Icon }) => {
+          const active = activeMode === id || (activeMode === 'swarm' && id === 'canvas');
           const badge =
-            id === 'swarm'
+            id === 'canvas'
               ? activeSwarmCount
               : id === 'review'
-                ? gitChangeCount + inboxAlertCount
+                ? gitChangeCount + inboxAlertCount + schemaIssueCount
                 : 0;
           return (
             <button
               key={id}
               type="button"
+              title={`${label} (${shortcut})`}
               onClick={() => setWorkspaceMode(id)}
-              className={`h-[24px] px-2.5 rounded-lg text-[11.5px] flex items-center gap-1.5 transition-all ${
+              className={`h-[24px] px-3 rounded-lg text-[11.5px] flex items-center gap-1.5 transition-all ${
                 active
                   ? 'glass-gem font-medium'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
@@ -208,9 +259,9 @@ export function TitleBar() {
             </button>
           );
         })}
-      </div>
+      </nav>
 
-      <div className="flex items-center justify-end gap-1 min-w-0 flex-1 h-full">
+      <div className="flex items-center justify-end gap-0.5 min-w-0 flex-1 h-full">
         <div
           data-tauri-drag-region
           onDoubleClick={handleToggleMax}
@@ -219,17 +270,34 @@ export function TitleBar() {
 
         <button
           type="button"
-          title="Quick Ask (Alt+Shift+Space)"
-          onClick={() => setQuickLauncherOpen(true)}
-          className="h-[26px] px-2.5 rounded-lg glass-well text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-1.5 shrink-0 transition-colors"
+          title="Project Memory & Pinned Facts"
+          onClick={() => togglePanel('memory')}
+          className={`${btnBase} ${panels.memory?.open ? 'text-[var(--accent)] bg-white/[0.08]' : ''}`}
         >
-          <Sparkles size={11} className="text-[var(--accent)]" />
-          <span className="hidden xl:inline truncate max-w-[120px]">{folderName || 'Quick Ask'}</span>
+          <Brain size={13} strokeWidth={1.75} />
         </button>
 
         <button
           type="button"
-          title="Live Voice Mode"
+          title="Terminal Drawer (Ctrl+`)"
+          onClick={() => togglePanel('terminal')}
+          className={`${btnBase} ${panels.terminal?.open ? 'text-[var(--accent)] bg-white/[0.08]' : ''}`}
+        >
+          <Terminal size={13} strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          title="Built-in Browser (Ctrl+Shift+B)"
+          onClick={() => togglePanel('browser')}
+          className={`${btnBase} ${panels.browser?.open ? 'text-[var(--accent)] bg-white/[0.08]' : ''}`}
+        >
+          <Globe size={13} strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          title="Voice Mode"
           onClick={() => setLiveVoiceOpen(true)}
           className={btnBase}
         >
@@ -239,10 +307,21 @@ export function TitleBar() {
         <button
           type="button"
           title="Search files & commands (Ctrl+P)"
-          onClick={() => setPaletteOpen(true, rootPath ? 'files' : 'commands')}
+          onClick={() => setPaletteOpen(true, 'files')}
           className={btnBase}
         >
           <Search size={13} strokeWidth={1.75} />
+        </button>
+
+        <ActivityUpdateButton />
+
+        <button
+          type="button"
+          title="Settings (Ctrl+,)"
+          onClick={() => openSettings('providers')}
+          className={btnBase}
+        >
+          <Settings size={13} strokeWidth={1.75} />
         </button>
 
         <button type="button" title="Minimize" onClick={handleMinimize} className={btnBase}>
@@ -267,6 +346,32 @@ export function TitleBar() {
       </div>
 
       <PopoverMenu
+        open={scopeOpen}
+        anchorRef={scopeBtnRef}
+        onClose={() => setScopeOpen(false)}
+        minWidth={200}
+        sections={[
+          {
+            title: 'Package Scope',
+            items: [
+              {
+                id: 'scope-all',
+                label: 'Entire Workspace (All)',
+                active: !activeScope,
+                onSelect: () => void setMonorepoScope(null),
+              },
+              ...topLevelDirs.slice(0, 16).map((dir) => ({
+                id: `scope-${dir}`,
+                label: dir,
+                active: activeScope === dir,
+                onSelect: () => void setMonorepoScope(dir),
+              })),
+            ],
+          },
+        ]}
+      />
+
+      <PopoverMenu
         open={menuOpen}
         anchorRef={menuBtnRef}
         onClose={() => setMenuOpen(false)}
@@ -281,78 +386,79 @@ export function TitleBar() {
                 hint: 'Ctrl+O',
                 onSelect: () => void openFolderPicker(),
               },
-              ...(rootPath
-                ? [
-                    {
-                      id: 'menu-new-chat',
-                      label: 'New Chat',
-                      onSelect: () => {
-                        createChatSession();
-                        openPanel('chat');
-                      },
-                    },
-                  ]
-                : []),
+              {
+                id: 'menu-new-chat',
+                label: 'New Chat',
+                onSelect: () => {
+                  createChatSession();
+                  setWorkspaceMode('chat');
+                },
+              },
+              {
+                id: 'menu-quick-ask',
+                label: 'Quick Ask',
+                hint: 'Alt+Shift+Space',
+                onSelect: () => setQuickLauncherOpen(true),
+              },
               {
                 id: 'menu-palette',
-                label: 'Show All Commands',
+                label: 'Command Palette',
                 hint: 'Ctrl+Shift+P',
                 onSelect: () => setPaletteOpen(true, 'commands'),
               },
             ],
           },
-          ...(rootPath
-            ? [
-                {
-                  title: 'Panels & Layouts',
-                  items: [
-                    {
-                      id: 'panel-editor',
-                      label: 'Editor',
-                      hint: 'Ctrl+3',
-                      active: panels.editor?.open,
-                      onSelect: () => togglePanel('editor'),
-                    },
-                    {
-                      id: 'panel-memory',
-                      label: 'Project Memory',
-                      hint: 'Ctrl+7',
-                      active: panels.memory?.open,
-                      onSelect: () => togglePanel('memory'),
-                    },
-                    {
-                      id: 'panel-runs',
-                      label: 'Runs & Tasks',
-                      hint: 'Ctrl+8',
-                      active: panels.runs?.open,
-                      onSelect: () => togglePanel('runs'),
-                    },
-                    {
-                      id: 'layout-reset',
-                      label: 'Reset Studio Layout',
-                      onSelect: () => applyPreset('default'),
-                    },
-                  ],
-                },
-              ]
-            : []),
           {
-            title: 'Preferences',
+            title: 'Panels',
+            items: [
+              {
+                id: 'panel-files',
+                label: 'Files Explorer',
+                active: panels.files?.open,
+                onSelect: () => togglePanel('files'),
+              },
+              {
+                id: 'panel-editor',
+                label: 'Code Editor',
+                active: panels.editor?.open,
+                onSelect: () => togglePanel('editor'),
+              },
+              {
+                id: 'panel-memory',
+                label: 'Project Memory',
+                active: panels.memory?.open,
+                onSelect: () => togglePanel('memory'),
+              },
+              {
+                id: 'panel-runs',
+                label: 'Run History',
+                active: panels.runs?.open,
+                onSelect: () => togglePanel('runs'),
+              },
+              {
+                id: 'layout-reset',
+                label: 'Reset Layout',
+                onSelect: () => applyPreset('canvas'),
+              },
+            ],
+          },
+          {
+            title: 'Settings',
             items: [
               {
                 id: 'menu-models',
-                label: 'AI Models & Local AI',
+                label: 'Models & Local AI',
                 hint: 'Ctrl+,',
                 onSelect: () => openSettings('providers'),
               },
               {
                 id: 'menu-appearance',
-                label: 'Appearance & Themes',
+                label: 'Appearance',
                 onSelect: () => openSettings('appearance'),
               },
               {
                 id: 'menu-shortcuts',
-                label: 'Keyboard Shortcuts',
+                label: 'Shortcuts',
                 hint: 'Ctrl+/',
                 onSelect: () => setShortcutsOpen(true),
               },

@@ -108,6 +108,20 @@ pub struct FlowNode {
     #[serde(default)]
     pub guardrails: Option<NodeGuardrails>,
     #[serde(default)]
+    pub breakpoint: bool,
+    #[serde(default)]
+    pub race_targets: Vec<CompareModelTarget>,
+    #[serde(default)]
+    pub critic_provider: Option<String>,
+    #[serde(default)]
+    pub critic_model: Option<String>,
+    #[serde(default)]
+    pub foreach_glob: Option<String>,
+    #[serde(default)]
+    pub batch_size: Option<u8>,
+    #[serde(default)]
+    pub bound_folder: Option<String>,
+    #[serde(default)]
     pub run_state: NodeRunState,
 }
 
@@ -140,6 +154,20 @@ impl FlowNode {
                 NodePort {
                     id: "fail".to_string(),
                     label: "Fail".to_string(),
+                    artifact_type: "error_trace".to_string(),
+                },
+            ];
+        }
+        if self.execution_kind == "review" || self.execution_kind == "critic" {
+            return vec![
+                NodePort {
+                    id: "approve".to_string(),
+                    label: "Approve".to_string(),
+                    artifact_type: "plan".to_string(),
+                },
+                NodePort {
+                    id: "reject".to_string(),
+                    label: "Reject".to_string(),
                     artifact_type: "error_trace".to_string(),
                 },
             ];
@@ -214,6 +242,10 @@ pub struct FlowEdge {
     pub source_port: String,
     pub target: String,
     pub target_port: String,
+    #[serde(default)]
+    pub max_loops: Option<u8>,
+    #[serde(default)]
+    pub condition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,6 +318,13 @@ impl FlowGraph {
                     gate_expect_regex: None,
                     subflow_id: None,
                     guardrails: None,
+                    breakpoint: false,
+                    race_targets: Vec::new(),
+                    critic_provider: None,
+                    critic_model: None,
+                    foreach_glob: None,
+                    batch_size: None,
+                    bound_folder: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -326,6 +365,13 @@ impl FlowGraph {
                     gate_expect_regex: None,
                     subflow_id: None,
                     guardrails: None,
+                    breakpoint: false,
+                    race_targets: Vec::new(),
+                    critic_provider: None,
+                    critic_model: None,
+                    foreach_glob: None,
+                    batch_size: None,
+                    bound_folder: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -359,6 +405,13 @@ impl FlowGraph {
                     gate_expect_regex: None,
                     subflow_id: None,
                     guardrails: None,
+                    breakpoint: false,
+                    race_targets: Vec::new(),
+                    critic_provider: None,
+                    critic_model: None,
+                    foreach_glob: None,
+                    batch_size: None,
+                    bound_folder: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -388,6 +441,13 @@ impl FlowGraph {
                     gate_expect_regex: None,
                     subflow_id: None,
                     guardrails: None,
+                    breakpoint: false,
+                    race_targets: Vec::new(),
+                    critic_provider: None,
+                    critic_model: None,
+                    foreach_glob: None,
+                    batch_size: None,
+                    bound_folder: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -417,6 +477,13 @@ impl FlowGraph {
                     gate_expect_regex: None,
                     subflow_id: None,
                     guardrails: None,
+                    breakpoint: false,
+                    race_targets: Vec::new(),
+                    critic_provider: None,
+                    critic_model: None,
+                    foreach_glob: None,
+                    batch_size: None,
+                    bound_folder: None,
                     run_state: NodeRunState::Idle,
                 },
             ],
@@ -427,6 +494,8 @@ impl FlowGraph {
                     source_port: "out".to_string(),
                     target: "node-guard-1".to_string(),
                     target_port: "in".to_string(),
+                    max_loops: None,
+                    condition: None,
                 },
                 FlowEdge {
                     id: "edge-2".to_string(),
@@ -434,6 +503,8 @@ impl FlowGraph {
                     source_port: "true".to_string(),
                     target: "node-action-1".to_string(),
                     target_port: "in".to_string(),
+                    max_loops: None,
+                    condition: None,
                 },
                 FlowEdge {
                     id: "edge-3".to_string(),
@@ -441,6 +512,8 @@ impl FlowGraph {
                     source_port: "false".to_string(),
                     target: "node-error-1".to_string(),
                     target_port: "in".to_string(),
+                    max_loops: None,
+                    condition: None,
                 },
                 FlowEdge {
                     id: "edge-4".to_string(),
@@ -448,6 +521,8 @@ impl FlowGraph {
                     source_port: "out".to_string(),
                     target: "node-test-1".to_string(),
                     target_port: "in".to_string(),
+                    max_loops: None,
+                    condition: None,
                 },
             ],
         }
@@ -650,6 +725,16 @@ pub struct ProjectConfig {
     pub disabled_skills: Vec<String>,
     #[serde(default)]
     pub pinned_skills: Vec<String>,
+    #[serde(default)]
+    pub scope_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub accuracy_mode: bool,
+    #[serde(default)]
+    pub second_opinion_verifier: bool,
+    #[serde(default)]
+    pub auto_format_touched: bool,
+    #[serde(default)]
+    pub strict_bugfix_tdd: bool,
 }
 
 impl Default for ProjectConfig {
@@ -688,6 +773,11 @@ impl Default for ProjectConfig {
             mcp_servers: Vec::new(),
             disabled_skills: Vec::new(),
             pinned_skills: Vec::new(),
+            scope_path: None,
+            accuracy_mode: true,
+            second_opinion_verifier: false,
+            auto_format_touched: false,
+            strict_bugfix_tdd: false,
         }
     }
 }
@@ -1341,6 +1431,12 @@ pub struct ChatMessage {
     pub diff: Option<DiffPayload>,
     #[serde(default)]
     pub flow_patch: Option<FlowPatch>,
+    #[serde(default)]
+    pub verification_badge: Option<String>,
+    #[serde(default)]
+    pub clarify_prompt: Option<ClarifyPrompt>,
+    #[serde(default)]
+    pub impact_report: Option<ImpactReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2339,4 +2435,110 @@ pub struct RemoteCompanionStatus {
     pub active_workspace: Option<String>,
     pub pending_approvals: usize,
     pub active_swarms: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePacket {
+    pub id: String,
+    pub workflow_id: String,
+    pub edge_id: String,
+    pub source_node_id: String,
+    pub source_port: String,
+    pub target_node_id: String,
+    pub target_port: String,
+    #[serde(default)]
+    pub artifact_type: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub payload_json: String,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FlowDebugState {
+    pub paused: bool,
+    pub paused_node_id: Option<String>,
+    pub step_mode: bool,
+    pub cached_node_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedFact {
+    pub id: String,
+    pub statement: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub linked_files: Vec<String>,
+    #[serde(default)]
+    pub file_hashes: HashMap<String, String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub stale_reason: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub author: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchitectureViolation {
+    pub edge_hint: String,
+    pub from_node_id: String,
+    pub from_folder: String,
+    pub to_node_id: String,
+    pub to_folder: String,
+    pub offending_file: String,
+    pub line: usize,
+    pub import_stmt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImpactReport {
+    pub target_files: Vec<String>,
+    pub direct_dependents: Vec<String>,
+    pub related_tests: Vec<String>,
+    pub exported_symbols: Vec<String>,
+    pub recent_blame: Vec<String>,
+    pub risk_level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaSafetyIssue {
+    pub file: String,
+    pub severity: String,
+    pub kind: String,
+    pub detail: String,
+    #[serde(default)]
+    pub line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClarifyOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClarifyPrompt {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<ClarifyOption>,
+    #[serde(default)]
+    pub answered: Option<String>,
 }

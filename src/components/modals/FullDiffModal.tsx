@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, GitCompare, Sparkles, X } from 'lucide-react';
+import { Check, Code2, GitCompare, X } from 'lucide-react';
 import { buildSideBySideDiffRows, parseUnifiedDiffStats } from '../../lib/codeSyntax';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -80,7 +80,7 @@ export function FullDiffModal() {
               onClick={reviewWithAi}
               className="h-7 px-3 rounded-lg glass-pill text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1"
             >
-              <Sparkles size={11} strokeWidth={1.75} />
+              <Code2 size={11} strokeWidth={1.75} />
               <span>AI Review</span>
             </button>
             <button

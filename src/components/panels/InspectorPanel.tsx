@@ -359,14 +359,16 @@ export function InspectorPanel() {
       </div>
 
       <div className="space-y-1">
-        <label className="text-xs text-[var(--muted-foreground)]">Execution Kind</label>
-        <div className="grid grid-cols-5 gap-1">
+        <label className="text-xs text-[var(--muted-foreground)]">Execution Mode</label>
+        <div className="grid grid-cols-4 gap-1">
           {(
             [
               { id: 'ai', label: 'AI' },
               { id: 'gate', label: 'Gate' },
               { id: 'review', label: 'Review' },
-              { id: 'fanout', label: 'Fan' },
+              { id: 'race', label: 'Race' },
+              { id: 'critic', label: 'Critic' },
+              { id: 'foreach', label: 'Batch' },
               { id: 'subflow', label: 'Sub' },
             ] as const
           ).map((k) => {
@@ -388,6 +390,102 @@ export function InspectorPanel() {
           })}
         </div>
       </div>
+
+      <div className="rounded-xl glass-card p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-[var(--foreground)]">Debugger Breakpoint</span>
+          <input
+            type="checkbox"
+            checked={Boolean(node.breakpoint)}
+            onChange={(ev) => updateField({ breakpoint: ev.target.checked })}
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-[11px] text-[var(--muted-foreground)]">
+            Bound Module Folder (Architecture Rules)
+          </label>
+          <input
+            type="text"
+            value={node.boundFolder ?? ''}
+            onChange={(ev) => updateField({ boundFolder: ev.target.value || null })}
+            placeholder="e.g. src/components or src-tauri/src"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {(node.executionKind || 'ai') === 'race' && (
+        <div className="rounded-xl glass-card p-3 space-y-2">
+          <div className="text-xs font-medium text-[var(--accent)]">
+            Multi-Model Worktree Race
+          </div>
+          <p className="text-[11px] text-[var(--muted-foreground)]">
+            Runs connected models in parallel isolated Git worktrees, runs the verify command as judge, and merges the first passing result.
+          </p>
+          <input
+            type="text"
+            value={node.verifyCommand ?? ''}
+            onChange={(ev) => updateField({ verifyCommand: ev.target.value || null })}
+            placeholder="Judge test command (e.g. npm test)"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+          />
+        </div>
+      )}
+
+      {(node.executionKind || 'ai') === 'critic' && (
+        <div className="rounded-xl glass-card p-3 space-y-2">
+          <div className="text-xs font-medium text-[var(--accent)]">
+            Cross-Model Builder / Critic Loop
+          </div>
+          <p className="text-[11px] text-[var(--muted-foreground)]">
+            Primary model implements the contract; Critic model audits the diff and routes Approve or Reject.
+          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <input
+              type="text"
+              value={node.criticProvider ?? ''}
+              onChange={(ev) => updateField({ criticProvider: ev.target.value || null })}
+              placeholder="Critic CLI (default reviewer)"
+              className="h-7 px-2.5 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={node.criticModel ?? ''}
+              onChange={(ev) => updateField({ criticModel: ev.target.value || null })}
+              placeholder="Critic model (optional)"
+              className="h-7 px-2.5 rounded-lg glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
+
+      {(node.executionKind || 'ai') === 'foreach' && (
+        <div className="rounded-xl glass-card p-3 space-y-2">
+          <div className="text-xs font-medium text-[var(--accent)]">
+            Batch For-Each Runner
+          </div>
+          <input
+            type="text"
+            value={node.foreachGlob ?? ''}
+            onChange={(ev) => updateField({ foreachGlob: ev.target.value || null })}
+            placeholder="File glob (e.g. src/**/*.ts)"
+            className="w-full h-7 px-2.5 rounded-lg glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+          />
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+            <span>Files per fresh context batch</span>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={node.batchSize ?? 4}
+              onChange={(ev) =>
+                updateField({ batchSize: Math.max(1, Math.min(20, Number(ev.target.value) || 4)) })
+              }
+              className="w-16 h-7 px-2 rounded-lg glass-well font-mono text-xs text-center text-[var(--foreground)] focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
 
       {(node.executionKind || 'ai') === 'gate' && (
         <div className="rounded-xl glass-card p-3 space-y-2">

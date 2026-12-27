@@ -15,10 +15,12 @@ import {
   AlertCircle,
   AlertTriangle,
   Box,
+  Bug,
   CheckCircle2,
   Clock,
   Compass,
   Copy,
+  Cpu,
   Eraser,
   FileCode2,
   Flame,
@@ -28,17 +30,22 @@ import {
   Map as MapIcon,
   Maximize2,
   Minus,
+  Network,
+  Pause,
+  Pin,
   Play,
   Plus,
   Redo2,
   Repeat,
+  ShieldAlert,
+  SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Trash2,
   Undo2,
+  Users,
   Variable,
-  Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { getThemePreset } from '../../lib/appearance';
@@ -58,6 +65,7 @@ import { nodeAccentColor, ProviderIcon } from '../ui/ProviderIcon';
 import { InspectorPanel } from './InspectorPanel';
 import { LogicNodeCard, type LogicFlowNode, type LogicNodeData } from './LogicNodeCard';
 import { SpecPanel } from './SpecPanel';
+import { SwarmPanel } from './SwarmPanel';
 
 const NODE_TYPES = { logic: LogicNodeCard };
 
@@ -141,6 +149,16 @@ function CanvasInner() {
   const deleteWorkflowVariable = useWorkspaceStore((s) => s.deleteWorkflowVariable);
   const refreshNodeDrift = useWorkspaceStore((s) => s.refreshNodeDrift);
   const showToast = useWorkspaceStore((s) => s.showToast);
+  const canvasSubView = useWorkspaceStore((s) => s.canvasSubView);
+  const setCanvasSubView = useWorkspaceStore((s) => s.setCanvasSubView);
+  const wirePackets = useWorkspaceStore((s) => s.wirePackets);
+  const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
+  const architectureViolations = useWorkspaceStore((s) => s.architectureViolations);
+  const saveWirePacketOverride = useWorkspaceStore((s) => s.saveWirePacketOverride);
+  const controlFlowDebug = useWorkspaceStore((s) => s.controlFlowDebug);
+  const checkArchitectureBoundaries = useWorkspaceStore((s) => s.checkArchitectureBoundaries);
+  const refreshWirePackets = useWorkspaceStore((s) => s.refreshWirePackets);
+  const setCanvasZoom = useWorkspaceStore((s) => s.setCanvasZoom);
 
   const openPanel = useLayoutStore((s) => s.openPanel);
   const canvasDrawerTab = useLayoutStore((s) => s.canvasDrawerTab);
@@ -160,6 +178,10 @@ function CanvasInner() {
   const [newVarVal, setNewVarVal] = useState('');
   const [framesOpen, setFramesOpen] = useState(false);
   const [graphDiff, setGraphDiff] = useState<GraphDiffSummary | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [packetDraft, setPacketDraft] = useState('');
+  const [packetPinnedDraft, setPacketPinnedDraft] = useState(false);
+  const [archDrawerOpen, setArchDrawerOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [switchModelOpen, setSwitchModelOpen] = useState(false);
   const [verifyCmdDraft, setVerifyCmdDraft] = useState('');
@@ -198,7 +220,7 @@ function CanvasInner() {
           items: [
             {
               id: 'open-providers',
-              label: 'Connect a CLI in Settings -> Providers',
+              label: 'Connect a CLI in Settings / Models',
               onSelect: () => openSettings('providers'),
             },
           ],
@@ -264,6 +286,22 @@ function CanvasInner() {
   useEffect(() => {
     setVerifyCmdDraft(config?.verifyCommand ?? '');
   }, [config?.verifyCommand]);
+
+  useEffect(() => {
+    void refreshWirePackets();
+  }, [activeWorkflowId, rootPath, refreshWirePackets]);
+
+  const selectedEdge = useMemo(
+    () => (selectedEdgeId ? graph?.edges.find((e) => e.id === selectedEdgeId) ?? null : null),
+    [graph, selectedEdgeId]
+  );
+
+  useEffect(() => {
+    if (!selectedEdgeId) return;
+    const pkt = wirePackets[selectedEdgeId];
+    setPacketDraft(pkt?.payloadJson ?? '{\n  "status": "ok"\n}');
+    setPacketPinnedDraft(Boolean(pkt?.pinned));
+  }, [selectedEdgeId, wirePackets]);
 
   useEffect(() => {
     if (!createDialog) return;
@@ -400,21 +438,43 @@ function CanvasInner() {
       const srcPort = srcNode
         ? getNodeOutputs(srcNode).find((p) => p.id === edge.sourcePort)
         : undefined;
-      const stroke = portSemanticColor(
+      const pkt = wirePackets[edge.id];
+      const baseStroke = portSemanticColor(
         srcPort?.label ?? edge.sourcePort,
         srcNode?.accentColor ?? null
       );
+      const stroke =
+        selectedEdgeId === edge.id
+          ? 'var(--accent)'
+          : pkt?.pinned
+            ? '#a78bfa'
+            : pkt
+              ? 'var(--success)'
+              : baseStroke;
       return {
         id: edge.id,
         source: edge.source,
         sourceHandle: edge.sourcePort,
         target: edge.target,
         targetHandle: edge.targetPort,
-        animated: isRunning,
-        style: { stroke },
+        label: pkt?.pinned ? 'PINNED' : edge.maxLoops ? `max ${edge.maxLoops}x` : undefined,
+        labelStyle: {
+          fill: '#eef5ff',
+          fontSize: 10,
+          fontFamily: 'var(--font-mono), monospace',
+          fontWeight: 500,
+        },
+        labelBgStyle: {
+          fill: '#101829',
+          fillOpacity: 0.94,
+        },
+        labelBgPadding: [6, 3] as [number, number],
+        labelBgBorderRadius: 6,
+        animated: isRunning || Boolean(pkt),
+        style: { stroke, strokeWidth: selectedEdgeId === edge.id ? 2.6 : 1.75 },
       };
     });
-  }, [graph, isRunning]);
+  }, [graph, isRunning, wirePackets, selectedEdgeId]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<LogicFlowNode>[]) => {
@@ -499,8 +559,34 @@ function CanvasInner() {
       onClick={() => setContextMenu(null)}
     >
       <div className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
-          {workflows.map((wf) => {
+        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
+          <div className="p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0 mr-1">
+            <button
+              type="button"
+              onClick={() => setCanvasSubView('graph')}
+              className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
+                canvasSubView === 'graph'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Network size={11} />
+              <span>Graph</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCanvasSubView('team')}
+              className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
+                canvasSubView === 'team'
+                  ? 'glass-pill text-[var(--foreground)] font-medium'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Users size={11} />
+              <span>Team</span>
+            </button>
+          </div>
+          {canvasSubView === 'graph' && workflows.map((wf) => {
             const active = wf.id === activeWorkflowId;
             const isRenaming = renamingWfId === wf.id;
             return (
@@ -591,17 +677,20 @@ function CanvasInner() {
               </div>
             );
           })}
-          <button
-            type="button"
-            title="New Workflow Canvas"
-            onClick={() => createWorkflow()}
-            className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] inline-flex items-center gap-1 transition-colors shrink-0"
-          >
-            <Plus size={11} strokeWidth={2} />
-            <span>Flow</span>
-          </button>
+          {canvasSubView === 'graph' && (
+            <button
+              type="button"
+              title="New Workflow Canvas"
+              onClick={() => createWorkflow()}
+              className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] inline-flex items-center gap-1 transition-colors shrink-0"
+            >
+              <Plus size={11} strokeWidth={2} />
+              <span>Flow</span>
+            </button>
+          )}
         </div>
 
+        {canvasSubView === 'graph' && (
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -641,7 +730,7 @@ function CanvasInner() {
           <button
             ref={toolsBtnRef}
             type="button"
-            title="Canvas Power Tools (Generate, Reverse Map, Frames, Vars, Diff, Heatmap)"
+            title="Canvas Tools"
             onClick={() => setToolsOpen((o) => !o)}
             className={`h-6 px-2 rounded-lg text-xs flex items-center gap-1 transition-all ${
               toolsOpen || heatmapEnabled
@@ -649,8 +738,29 @@ function CanvasInner() {
                 : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
-            <Wand2 size={11} strokeWidth={1.75} />
+            <Wrench size={11} strokeWidth={1.75} />
             <span className="hidden lg:inline">Tools</span>
+          </button>
+          <button
+            type="button"
+            title="Check architecture import boundaries against Canvas wires"
+            disabled={isEmpty}
+            onClick={async () => {
+              const v = await checkArchitectureBoundaries();
+              if (v.length > 0) setArchDrawerOpen(true);
+            }}
+            className={`h-6 px-2 rounded-lg text-xs flex items-center gap-1 transition-all disabled:opacity-35 ${
+              architectureViolations.length > 0
+                ? 'bg-error/20 text-[var(--error)] font-medium'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <ShieldAlert size={11} strokeWidth={1.75} />
+            <span className="hidden xl:inline">
+              {architectureViolations.length > 0
+                ? `${architectureViolations.length} Rules`
+                : 'Rules'}
+            </span>
           </button>
           <button
             type="button"
@@ -755,29 +865,69 @@ function CanvasInner() {
           </button>
 
           {isRunning ? (
-            <button
-              type="button"
-              title="Stop Active Run"
-              onClick={() => void stopRun()}
-              className="h-6 px-2.5 rounded-lg text-xs font-medium bg-error/20 shadow-[0_0_16px_-4px_var(--error)] text-[var(--error)] hover:bg-error/30 flex items-center gap-1 transition-colors"
-            >
-              <Square size={10} strokeWidth={2} />
-              <span>Stop</span>
-            </button>
+            <>
+              <button
+                type="button"
+                title={flowDebugState.paused ? 'Continue execution' : 'Pause at next stage'}
+                onClick={() => void controlFlowDebug(flowDebugState.paused ? 'continue' : 'pause')}
+                className="h-6 px-2 rounded-lg text-xs glass-pill text-[var(--foreground)] flex items-center gap-1"
+              >
+                {flowDebugState.paused ? <Play size={10} /> : <Pause size={10} />}
+                <span>{flowDebugState.paused ? 'Continue' : 'Pause'}</span>
+              </button>
+              <button
+                type="button"
+                title="Step one node"
+                onClick={() => void controlFlowDebug('step')}
+                className="h-6 px-2 rounded-lg text-xs glass-pill text-[var(--accent)] flex items-center gap-1"
+              >
+                <SkipForward size={11} />
+                <span>Step</span>
+              </button>
+              <button
+                type="button"
+                title="Stop Active Run"
+                onClick={() => void stopRun()}
+                className="h-6 px-2.5 rounded-lg text-xs font-medium bg-error/20 shadow-[0_0_16px_-4px_var(--error)] text-[var(--error)] hover:bg-error/30 flex items-center gap-1 transition-colors"
+              >
+                <Square size={10} strokeWidth={2} />
+                <span>Stop</span>
+              </button>
+            </>
           ) : (
-            <button
-              type="button"
-              disabled={isEmpty}
-              title="Compile & Execute Flow"
-              onClick={() => void runFlow(false)}
-              className="h-6 px-3 rounded-lg text-xs font-medium glass-gem flex items-center gap-1 disabled:opacity-35"
-            >
-              <Play size={11} strokeWidth={2} />
-              <span>Run</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={isEmpty}
+                title="Run only changed stages (reuse verified cache)"
+                onClick={() => void runFlow(false, null, false, true)}
+                className="h-6 px-2.5 rounded-lg text-xs glass-pill text-[var(--foreground)] flex items-center gap-1 disabled:opacity-35"
+              >
+                <SkipForward size={11} strokeWidth={1.85} />
+                <span className="hidden xl:inline">Changed</span>
+              </button>
+              <button
+                type="button"
+                disabled={isEmpty}
+                title="Run all stages"
+                onClick={() => void runFlow(false, null, false, false)}
+                className="h-6 px-3 rounded-lg text-xs font-medium glass-gem flex items-center gap-1 disabled:opacity-35"
+              >
+                <Play size={11} strokeWidth={2} />
+                <span>Run</span>
+              </button>
+            </>
           )}
         </div>
+        )}
       </div>
+
+      {canvasSubView === 'team' ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <SwarmPanel />
+        </div>
+      ) : (
+        <>
 
       {(varsOpen || (graph?.variables?.length ?? 0) > 0) && (
         <div className="px-3 py-1.5 bg-white/[0.02] flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
@@ -1020,13 +1170,16 @@ function CanvasInner() {
           elevateNodesOnSelect
           onNodesChange={handleNodesChange}
           onConnect={handleConnect}
-          onEdgeClick={(_, edge) => {
-            updateGraph((prev) => ({
-              ...prev,
-              edges: prev.edges.filter((e) => e.id !== edge.id),
-            }));
+          onEdgeClick={(ev, edge) => {
+            ev.stopPropagation();
+            setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
           }}
-          onMoveEnd={() => setZoomPct(Math.round(getZoom() * 100))}
+          onPaneClick={() => setSelectedEdgeId(null)}
+          onMoveEnd={() => {
+            const z = getZoom();
+            setZoomPct(Math.round(z * 100));
+            setCanvasZoom(z);
+          }}
           snapToGrid
           snapGrid={[8, 8]}
           selectionOnDrag={!spacePanning}
@@ -1112,6 +1265,150 @@ function CanvasInner() {
             >
               <X size={12} strokeWidth={1.75} />
             </button>
+          </div>
+        )}
+
+        {selectedEdge && (
+          <div
+            onClick={(ev) => ev.stopPropagation()}
+            className="absolute top-3 right-3 z-30 w-[330px] rounded-2xl glass-popover p-3.5 space-y-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-[var(--foreground)] flex items-center gap-1.5">
+                <Pin size={12} className={packetPinnedDraft ? 'text-violet-400' : 'text-[var(--accent)]'} />
+                <span>Wire Packet Inspector</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEdgeId(null)}
+                className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div className="font-mono text-[10.5px] text-[var(--muted-foreground)] flex items-center justify-between gap-2">
+              <span className="truncate">
+                {graph?.nodes.find((n) => n.id === selectedEdge.source)?.title ?? selectedEdge.source} ({selectedEdge.sourcePort})
+              </span>
+              <span className="text-[var(--accent)]">to</span>
+              <span className="truncate">
+                {graph?.nodes.find((n) => n.id === selectedEdge.target)?.title ?? selectedEdge.target} ({selectedEdge.targetPort})
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] text-[var(--muted-foreground)]">Max loop retries</label>
+              <div className="flex items-center gap-1">
+                {[1, 2, 3, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() =>
+                      updateGraph((prev) => ({
+                        ...prev,
+                        edges: prev.edges.map((e) =>
+                          e.id === selectedEdge.id ? { ...e, maxLoops: n } : e
+                        ),
+                      }))
+                    }
+                    className={`h-6 px-2 rounded-md font-mono text-[10.5px] ${
+                      (selectedEdge.maxLoops ?? 3) === n
+                        ? 'glass-gem font-medium'
+                        : 'glass-well text-[var(--muted-foreground)]'
+                    }`}
+                  >
+                    {n}x
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                <span>Payload (JSON / Diff / Trace)</span>
+                <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--foreground)]">
+                  <input
+                    type="checkbox"
+                    checked={packetPinnedDraft}
+                    onChange={(ev) => setPacketPinnedDraft(ev.target.checked)}
+                  />
+                  <span>Pin</span>
+                </label>
+              </div>
+              <textarea
+                rows={5}
+                value={packetDraft}
+                onChange={(ev) => setPacketDraft(ev.target.value)}
+                className="w-full p-2 rounded-xl glass-well font-mono text-[11px] text-[var(--foreground)] focus:outline-none resize-y"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  updateGraph((prev) => ({
+                    ...prev,
+                    edges: prev.edges.filter((e) => e.id !== selectedEdge.id),
+                  }));
+                  setSelectedEdgeId(null);
+                }}
+                className="h-7 px-2.5 rounded-lg bg-error/15 text-[var(--error)] hover:bg-error/25 text-[11px] flex items-center gap-1"
+              >
+                <Trash2 size={11} />
+                <span>Disconnect</span>
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void saveWirePacketOverride(selectedEdge.id, packetDraft, packetPinnedDraft)
+                  }
+                  className="h-7 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
+                >
+                  Save Packet
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveWirePacketOverride(selectedEdge.id, packetDraft, true);
+                    setSelectedEdgeId(null);
+                    await runFlow(false, selectedEdge.target, false, false);
+                  }}
+                  className="h-7 px-2.5 rounded-lg glass-gem text-[11px] font-medium flex items-center gap-1"
+                >
+                  <Play size={10} />
+                  <span>Run Target</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {archDrawerOpen && architectureViolations.length > 0 && (
+          <div
+            onClick={(ev) => ev.stopPropagation()}
+            className="absolute top-3 left-3 z-30 w-[340px] max-h-[60%] rounded-2xl glass-popover p-3.5 flex flex-col gap-2 text-xs overflow-hidden"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--error)] flex items-center gap-1.5">
+                <ShieldAlert size={13} />
+                <span>Architecture Violations ({architectureViolations.length})</span>
+              </span>
+              <button type="button" onClick={() => setArchDrawerOpen(false)}>
+                <X size={12} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto hairline-scroll space-y-1.5">
+              {architectureViolations.map((v, i) => (
+                <div key={`${v.offendingFile}-${v.line}-${i}`} className="rounded-xl glass-well p-2 space-y-0.5">
+                  <div className="font-medium text-[var(--foreground)]">{v.edgeHint}</div>
+                  <div className="font-mono text-[10.5px] text-[var(--warning)]">
+                    {v.offendingFile}:{v.line}
+                  </div>
+                  <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                    {v.importStmt}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1236,6 +1533,8 @@ function CanvasInner() {
           </aside>
         )}
       </div>
+        </>
+      )}
 
       <PopoverMenu
         open={toolsOpen}
@@ -1249,7 +1548,7 @@ function CanvasInner() {
               {
                 id: 'prompt-to-flow',
                 label: 'Generate Flow from Prompt...',
-                icon: <Sparkles size={12} />,
+                icon: <Cpu size={12} />,
                 onSelect: () => setPromptGenOpen(true),
               },
               {
@@ -1345,7 +1644,7 @@ function CanvasInner() {
             >
               <div className="flex items-center justify-between">
                 <div className="text-xs font-semibold flex items-center gap-1.5">
-                  <Sparkles size={13} className="text-[var(--accent)]" />
+                  <Cpu size={13} className="text-[var(--accent)]" />
                   <span>Generate Workflow from Goal</span>
                 </div>
                 <button type="button" onClick={() => setPromptGenOpen(false)}>
@@ -1436,7 +1735,7 @@ function CanvasInner() {
                       </div>
                       {c.details.length > 0 && (
                         <div className="text-[11px] text-[var(--muted-foreground)]">
-                          {c.details.join(' · ')}
+                          {c.details.join(' | ')}
                         </div>
                       )}
                     </div>
@@ -1517,6 +1816,22 @@ function CanvasInner() {
                     className="w-full px-2.5 py-1.5 rounded-lg text-xs text-left hover:bg-[var(--sidebar)] text-[var(--foreground)]"
                   >
                     Focus in Chats
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateGraph((prev) => ({
+                        ...prev,
+                        nodes: prev.nodes.map((n) =>
+                          n.id === contextMenu.nodeId ? { ...n, breakpoint: !n.breakpoint } : n
+                        ),
+                      }));
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs text-left hover:bg-[var(--sidebar)] text-[var(--foreground)] flex items-center gap-1.5"
+                  >
+                    <Bug size={11} className="text-[var(--error)]" />
+                    <span>Toggle Breakpoint</span>
                   </button>
                   <button
                     type="button"

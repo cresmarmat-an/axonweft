@@ -9,7 +9,7 @@ import {
   Pause,
   Play,
   Send,
-  Sparkles,
+  Play as LaunchIcon,
   Square,
   Trash2,
   UserPlus,
@@ -411,7 +411,7 @@ export function SwarmPanel() {
             onClick={() => void handleLaunch()}
             className="h-9 px-4 rounded-xl glass-gem text-xs font-medium flex items-center gap-1.5 disabled:opacity-45"
           >
-            {launching ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+            {launching ? <Loader2 size={12} className="animate-spin" /> : <LaunchIcon size={12} />}
             <span>Start Team ({selectedIds.length})</span>
           </button>
         </div>

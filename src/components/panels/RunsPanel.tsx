@@ -169,7 +169,7 @@ export function RunsPanel() {
                         {manifest.status}
                       </span>
                       <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                        {(manifest.totalDurationMs / 1000).toFixed(1)}s · {manifest.totalEstimatedTokens} tok · ${manifest.totalEstimatedCostUsd.toFixed(4)}
+                        {(manifest.totalDurationMs / 1000).toFixed(1)}s / {manifest.totalEstimatedTokens} tok / ${manifest.totalEstimatedCostUsd.toFixed(4)}
                       </span>
                     </div>
                     <span
@@ -220,8 +220,8 @@ export function RunsPanel() {
                             </span>
                           </div>
                           <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                            {n.status} · {(n.durationMs / 1000).toFixed(1)}s · {n.touchedFiles.length} files
-                            {n.guardrailViolations.length > 0 ? ` · ${n.guardrailViolations.length} guardrail alert(s)` : ''}
+                            {n.status} / {(n.durationMs / 1000).toFixed(1)}s / {n.touchedFiles.length} files
+                            {n.guardrailViolations.length > 0 ? ` (${n.guardrailViolations.length} guardrail alerts)` : ''}
                           </div>
                         </div>
                         {n.checkpointId && (
@@ -583,7 +583,7 @@ export function RunsPanel() {
                     {snap.label}
                   </div>
                   <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
-                    {snap.specHash.replace('sha256:', '')} · {snap.nodeCount} nodes
+                    {snap.specHash.replace('sha256:', '')} ({snap.nodeCount} nodes)
                   </div>
                 </div>
                 <button

@@ -16,7 +16,6 @@ import {
   Minimize2,
   Move,
   Network,
-  Settings,
   SlidersHorizontal,
   Terminal,
   Users,
@@ -27,9 +26,7 @@ import {
   PANEL_LABELS,
   useLayoutStore,
 } from '../../store/layoutStore';
-import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { PanelId, ZoneId } from '../../types/domain';
-import { ActivityUpdateButton } from '../ui/ActivityUpdateButton';
 import { PopoverMenu } from '../ui/PopoverMenu';
 
 interface DockWorkspaceProps {
@@ -50,16 +47,6 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
   terminal: Terminal,
   browser: Globe,
 };
-
-const ACTIVITY_RAIL_ITEMS: { id: PanelId; label: string; shortcut: string }[] = [
-  { id: 'chat', label: 'Chat', shortcut: 'Ctrl+1' },
-  { id: 'files', label: 'Files', shortcut: 'Ctrl+2' },
-  { id: 'swarm', label: 'Team', shortcut: 'Ctrl+4' },
-  { id: 'review', label: 'Review', shortcut: 'Ctrl+5' },
-  { id: 'terminal', label: 'Terminal', shortcut: 'Ctrl+`' },
-  { id: 'browser', label: 'Browser', shortcut: 'Ctrl+7' },
-  { id: 'canvas', label: 'Flows', shortcut: 'Ctrl+8' },
-];
 
 /*
     Pointer-driven drag-and-drop docking (immune to Tauri/WebView2 native file
@@ -365,7 +352,11 @@ function DockZone({
   */
   const hideRedundantHeader =
     panelIds.length === 1 &&
-    (activeId === 'chat' || activeId === 'swarm' || activeId === 'review' || totalOpenPanels === 1) &&
+    (activeId === 'chat' ||
+      activeId === 'canvas' ||
+      activeId === 'swarm' ||
+      activeId === 'review' ||
+      totalOpenPanels === 1) &&
     maximizedPanel === null;
 
   const zoneDepthClass =
@@ -420,10 +411,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
   const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
   const movePanelToZone = useLayoutStore((s) => s.movePanelToZone);
   const openPanel = useLayoutStore((s) => s.openPanel);
-  const togglePanel = useLayoutStore((s) => s.togglePanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
-  const openSettings = useWorkspaceStore((s) => s.openSettings);
-  const gitChangedCount = useWorkspaceStore((s) => s.gitStatus?.changes.length ?? 0);
 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverDropZone, setHoverDropZone] = useState<ZoneId | null>(null);
@@ -542,74 +530,29 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-row overflow-hidden glass-stage">
-      <aside
-        aria-label="Primary Activity Bar"
-        className="w-[48px] shrink-0 z-10 select-none glass-activity-bar flex flex-col items-center justify-between py-2.5"
-      >
-        <div className="flex flex-col items-center gap-1.5 w-full">
-          {ACTIVITY_RAIL_ITEMS.map(({ id, label, shortcut }) => {
-            const Icon = PANEL_ICON_MAP[id];
-            const isOpen = panels[id]?.open;
-            const badgeCount = id === 'files' ? gitChangedCount : 0;
-            return (
-              <button
-                key={id}
-                type="button"
-                title={`${label} (${shortcut})`}
-                onClick={() => togglePanel(id)}
-                className={`group/rail relative w-9 h-9 rounded-lg flex items-center justify-center transition-all duration-150 ${
-                  isOpen
-                    ? 'glass-neu-tile-active'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Icon size={17} strokeWidth={isOpen ? 2 : 1.7} />
-                {badgeCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--accent)] text-[var(--accent-foreground)] font-mono text-[9px] font-semibold flex items-center justify-center leading-none">
-                    {badgeCount > 9 ? '9+' : badgeCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-col items-center gap-1.5 w-full pt-2">
-          <ActivityUpdateButton />
-          <button
-            type="button"
-            title="Settings (Models, Appearance & Workspace)"
-            onClick={() => openSettings('providers')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07] transition-colors"
-          >
-            <Settings size={16} strokeWidth={1.7} />
-          </button>
-        </div>
-      </aside>
-
       <main className="relative flex-1 min-w-0 min-h-0 flex flex-row overflow-hidden bg-transparent">
         {totalOpen === 0 ? (
           <div className="flex-1 min-h-0 flex items-center justify-center p-6">
-            <div className="w-full max-w-sm rounded-2xl bg-[var(--sidebar)] border border-[var(--card-border)] p-7 text-center space-y-3.5 surface-elevated">
+            <div className="w-full max-w-sm rounded-2xl glass-card p-7 text-center space-y-3.5">
               <LayoutPanelLeft size={22} strokeWidth={1.75} className="mx-auto text-[var(--accent)]" />
               <div className="text-sm font-medium text-[var(--foreground)]">Workspace Clear</div>
               <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
-                Pick any tool from the left navigation rail or restore the studio layout.
+                Pick Canvas, Chat, Code, or Review in the top bar to open a workspace view.
               </p>
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => openPanel('chat')}
-                  className="h-8 px-3.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90"
+                  onClick={() => openPanel('canvas')}
+                  className="h-8 px-3.5 rounded-lg glass-gem text-xs font-medium hover:opacity-90"
                 >
-                  Open AI Chat
+                  Open Canvas
                 </button>
                 <button
                   type="button"
                   onClick={() => applyPreset('default')}
-                  className="h-8 px-3.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)]"
+                  className="h-8 px-3.5 rounded-lg glass-pill text-xs text-[var(--foreground)]"
                 >
-                  Restore Studio
+                  Open Chat
                 </button>
               </div>
             </div>

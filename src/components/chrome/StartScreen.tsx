@@ -7,7 +7,7 @@ import {
   Mic,
   Plus,
   SlidersHorizontal,
-  Sparkles,
+  Cpu as SetupIcon,
   Terminal,
   Trash2,
   X,
@@ -138,7 +138,7 @@ export function StartScreen() {
         {readyCount === 0 && globalConfig && !globalConfig.onboardingCompleted && (
           <div className="px-3.5 py-2.5 rounded-xl bg-accent/10 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
-              <Sparkles size={14} className="text-[var(--accent)] shrink-0" />
+              <SetupIcon size={14} className="text-[var(--accent)] shrink-0" />
               <span className="text-foreground/90 truncate">
                 Quick start: connect a local CLI, Ollama/LM Studio, or API key in 30 seconds.
               </span>
@@ -207,7 +207,7 @@ export function StartScreen() {
               className="group px-3.5 py-2 rounded-xl hover:bg-white/[0.045] hover:shadow-[0_4px_12px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 transition-all duration-150"
             >
               <span className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--foreground)]">
-                <Sparkles size={14} className="text-[var(--accent)] shrink-0" />
+                <SetupIcon size={14} className="text-[var(--accent)] shrink-0" />
                 <span>Quick Ask</span>
               </span>
               <span className="font-mono text-[10px] text-muted-foreground/70">Alt+Shift+Space</span>
@@ -351,7 +351,7 @@ export function StartScreen() {
                 className="font-mono text-[11.5px] text-muted-foreground/75 hover:text-[var(--accent)] transition-colors tabular-nums"
               >
                 {readyCount > 0
-                  ? `${readyCount}/${enabledProviders.length} ready · Setup`
+                  ? `${readyCount}/${enabledProviders.length} ready / Setup`
                   : 'Setup AI Models & Local AI'}
               </button>
             </div>

@@ -1,4 +1,4 @@
-import { Download, ExternalLink, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
@@ -86,7 +86,7 @@ export function UpdateBanner() {
     return (
       <div className="h-8 shrink-0 px-3.5 bg-success/12 backdrop-blur-md shadow-[0_3px_10px_-6px_rgba(0,2,12,0.44)] flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0 text-[var(--foreground)]">
-          <Sparkles size={13} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
+          <CheckCircle2 size={13} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
           <span className="truncate">
             Axonweft <span className="font-mono font-medium">{versionLabel}</span> verified and ready.
             {autoRestartCountdownSec !== null

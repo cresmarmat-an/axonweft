@@ -724,7 +724,7 @@ pub fn parse_antigravity_usage_at(
     Some(ProviderQuotaUsage {
         provider: "antigravity".to_string(),
         model: model.to_string(),
-        plan_tier: Some(format!("Antigravity · {}", primary.name)),
+        plan_tier: Some(format!("Antigravity / {}", primary.name)),
         five_hour,
         weekly,
         model_weekly,

@@ -109,22 +109,60 @@ const DARK_IFRAME_BASE_CSS = `
     Build a self-contained sandboxed HTML document for rendering HTML, SVG, or
     Mermaid flowcharts offline without requiring external CDN scripts.
 */
-export function buildArtifactSrcDoc(artifact: ChatArtifact): string {
+const INSPECT_ELEMENT_SCRIPT = `<script>
+(function(){
+  var hl = document.createElement('div');
+  hl.style.cssText = 'position:fixed;pointer-events:none;z-index:999999;border:1.5px solid #4ad8ff;background:rgba(74,216,255,0.14);border-radius:4px;display:none;';
+  document.documentElement.appendChild(hl);
+  document.addEventListener('mousemove', function(e){
+    var el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === hl || el === document.documentElement || el === document.body) { hl.style.display = 'none'; return; }
+    var r = el.getBoundingClientRect();
+    hl.style.display = 'block';
+    hl.style.left = r.left + 'px';
+    hl.style.top = r.top + 'px';
+    hl.style.width = r.width + 'px';
+    hl.style.height = r.height + 'px';
+  }, true);
+  document.addEventListener('click', function(e){
+    var el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === hl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var cls = typeof el.className === 'string' ? el.className.trim().slice(0, 80) : '';
+    var txt = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    window.parent.postMessage({
+      type: 'axonweft-inspect-element',
+      tag: el.tagName.toLowerCase(),
+      id: el.id || '',
+      className: cls,
+      text: txt
+    }, '*');
+  }, true);
+})();
+</script>`;
+
+export function buildArtifactSrcDoc(artifact: ChatArtifact, inspectMode = false): string {
+  const injectInspect = (html: string) => {
+    if (!inspectMode) return html;
+    if (html.includes('</body>')) return html.replace('</body>', `${INSPECT_ELEMENT_SCRIPT}</body>`);
+    return `${html}${INSPECT_ELEMENT_SCRIPT}`;
+  };
   if (artifact.kind === 'html') {
     const lower = artifact.content.toLowerCase();
     if (lower.includes('<html') || lower.includes('<!doctype')) {
-      return artifact.content;
+      return injectInspect(artifact.content);
     }
-    return `<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}body{margin:0;padding:18px;font-family:system-ui,-apple-system,sans-serif;background:#0b1019;color:#eef5ff;}</style></head><body>${artifact.content}</body></html>`;
+    return injectInspect(`<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}body{margin:0;padding:18px;font-family:system-ui,-apple-system,sans-serif;background:#0b1019;color:#eef5ff;}</style></head><body>${artifact.content}</body></html>`);
   }
 
   if (artifact.kind === 'svg') {
-    return `<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#0b1019;color:#eef5ff;overflow:hidden;}svg{max-width:94%;max-height:94%;height:auto;}</style></head><body>${artifact.content}</body></html>`;
+    return injectInspect(`<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#0b1019;color:#eef5ff;overflow:hidden;}svg{max-width:94%;max-height:94%;height:auto;}</style></head><body>${artifact.content}</body></html>`);
   }
 
   if (artifact.kind === 'mermaid') {
     const svg = renderSimpleMermaidSvg(artifact.content);
-    return `<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}html,body{margin:0;min-height:100%;padding:24px 18px;box-sizing:border-box;background:#0b1019;color:#eef5ff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;overflow:auto;}svg{max-width:100%;height:auto;display:block;}</style></head><body>${svg}</body></html>`;
+    return injectInspect(`<!doctype html><html><head><meta charset="utf-8"/><style>${DARK_IFRAME_BASE_CSS}html,body{margin:0;min-height:100%;padding:24px 18px;box-sizing:border-box;background:#0b1019;color:#eef5ff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;overflow:auto;}svg{max-width:100%;height:auto;display:block;}</style></head><body>${svg}</body></html>`);
   }
 
   const escaped = artifact.content

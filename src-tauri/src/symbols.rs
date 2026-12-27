@@ -7,12 +7,12 @@ use crate::error::AxonResult;
 use crate::files::list_workspace_files;
 use crate::security::canonicalize_root;
 use crate::types::{
-    CodeSymbol, FlowEdge, FlowGraph, FlowNode, NodePort, NodeRunState, NodeType,
-    CURRENT_SCHEMA_VERSION,
+    ArchitectureViolation, CodeSymbol, FlowEdge, FlowGraph, FlowNode, NodePort, NodeRunState,
+    NodeType, CURRENT_SCHEMA_VERSION,
 };
 
-const MAX_FILES_TO_INDEX: usize = 350;
-const MAX_FILE_BYTES: u64 = 180 * 1024;
+const MAX_FILES_TO_INDEX: usize = 25_000;
+const MAX_FILE_BYTES: u64 = 512 * 1024;
 
 /*
     Fast local multi-language structural symbol indexer (TypeScript/JS/TSX,
@@ -283,6 +283,13 @@ pub fn reverse_map_workspace_to_graph(root: &Path) -> AxonResult<FlowGraph> {
             gate_expect_regex: None,
             subflow_id: None,
             guardrails: None,
+            breakpoint: false,
+            race_targets: Vec::new(),
+            critic_provider: None,
+            critic_model: None,
+            foreach_glob: None,
+            batch_size: None,
+            bound_folder: Some(group.clone()),
             run_state: NodeRunState::Idle,
         });
     }
@@ -324,6 +331,8 @@ pub fn reverse_map_workspace_to_graph(root: &Path) -> AxonResult<FlowGraph> {
                     source_port: "out".to_string(),
                     target: dst_id.clone(),
                     target_port: "in".to_string(),
+                    max_loops: None,
+                    condition: None,
                 });
             }
         }
@@ -339,10 +348,152 @@ pub fn reverse_map_workspace_to_graph(root: &Path) -> AxonResult<FlowGraph> {
     Ok(auto_layout_graph(&raw_graph))
 }
 
+/*
+    Enforce two-way architectural boundaries drawn on the Canvas:
+    when nodes bind to workspace module folders (`bound_folder` or attached
+    files' common directory) and edges exist between bound nodes, verify that
+    source imports in Folder A only reference Folder B if a directed Canvas
+    edge connects A to B.
+*/
+pub fn check_canvas_architecture_boundaries(
+    root: &Path,
+    graph: &FlowGraph,
+) -> AxonResult<Vec<ArchitectureViolation>> {
+    let canonical = canonicalize_root(root)?;
+    let mut node_folders: Vec<(String, String)> = Vec::new();
+    for node in &graph.nodes {
+        let folder = node
+            .bound_folder
+            .as_deref()
+            .map(|s| s.trim().trim_matches('/').replace('\\', "/"))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let first = node.files.first().or(node.file.as_ref())?;
+                let norm = first.trim().replace('\\', "/");
+                norm.rsplit_once('/').map(|(dir, _)| dir.to_string())
+            });
+        if let Some(dir) = folder {
+            if !dir.is_empty() && dir != "." {
+                node_folders.push((node.id.clone(), dir));
+            }
+        }
+    }
+
+    if node_folders.len() < 2 {
+        return Ok(Vec::new());
+    }
+
+    let bound_ids: HashSet<&str> = node_folders.iter().map(|(id, _)| id.as_str()).collect();
+    let allowed_pairs: HashSet<(String, String)> = graph
+        .edges
+        .iter()
+        .filter(|e| bound_ids.contains(e.source.as_str()) && bound_ids.contains(e.target.as_str()))
+        .map(|e| (e.source.clone(), e.target.clone()))
+        .collect();
+
+    let import_line_re = Regex::new(
+        r#"(?:^\s*import\s+.*from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^\s*use\s+crate::([A-Za-z0-9_:]+))"#,
+    )
+    .expect("arch import regex");
+
+    let all_files = list_workspace_files(&canonical, None)?;
+    let mut violations = Vec::new();
+
+    for (from_id, from_folder) in &node_folders {
+        let from_prefix = format!("{from_folder}/");
+        for entry in &all_files {
+            if entry.is_dir || !entry.path.starts_with(&from_prefix) {
+                continue;
+            }
+            let ext = Path::new(&entry.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "go") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(canonical.join(&entry.path)) else {
+                continue;
+            };
+            for (line_idx, line) in raw.lines().take(200).enumerate() {
+                let Some(caps) = import_line_re.captures(line) else {
+                    continue;
+                };
+                let target_spec = caps
+                    .get(1)
+                    .or_else(|| caps.get(2))
+                    .or_else(|| caps.get(3))
+                    .map(|m| m.as_str())
+                    .unwrap_or("");
+                if target_spec.is_empty() {
+                    continue;
+                }
+                let spec_lower = target_spec.replace("::", "/").to_ascii_lowercase();
+                for (to_id, to_folder) in &node_folders {
+                    if to_id == from_id || to_folder == from_folder {
+                        continue;
+                    }
+                    if allowed_pairs.contains(&(from_id.clone(), to_id.clone())) {
+                        continue;
+                    }
+                    let to_leaf = to_folder.rsplit('/').next().unwrap_or(to_folder).to_ascii_lowercase();
+                    if to_leaf.len() < 3 {
+                        continue;
+                    }
+                    let hits_target = spec_lower.contains(&format!("/{to_leaf}"))
+                        || spec_lower == to_leaf
+                        || spec_lower.starts_with(&format!("{to_leaf}/"));
+                    if hits_target {
+                        violations.push(ArchitectureViolation {
+                            edge_hint: format!("{from_folder} imports {to_folder} without Canvas edge"),
+                            from_node_id: from_id.clone(),
+                            from_folder: from_folder.clone(),
+                            to_node_id: to_id.clone(),
+                            to_folder: to_folder.clone(),
+                            offending_file: entry.path.clone(),
+                            line: line_idx + 1,
+                            import_stmt: line.trim().chars().take(140).collect(),
+                        });
+                        if violations.len() >= 50 {
+                            return Ok(violations);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(violations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn detects_architecture_boundary_violations_without_canvas_wire() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/ui")).unwrap();
+        fs::create_dir_all(dir.path().join("src/database")).unwrap();
+        fs::write(
+            dir.path().join("src/ui/View.tsx"),
+            "import { queryUsers } from '../database/users';\nexport const v = queryUsers;\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("src/database/users.ts"),
+            "export function queryUsers() { return []; }\n",
+        )
+        .unwrap();
+
+        let mut graph = reverse_map_workspace_to_graph(dir.path()).unwrap();
+        graph.edges.clear();
+        let violations = check_canvas_architecture_boundaries(dir.path(), &graph).unwrap();
+        assert!(!violations.is_empty());
+        assert_eq!(violations[0].offending_file, "src/ui/View.tsx");
+    }
 
     #[test]
     fn indexes_ts_and_rust_symbols_and_reverse_maps_repo() {

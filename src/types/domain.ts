@@ -37,7 +37,15 @@ export interface WorkflowVariable {
   value: string;
 }
 
-export type NodeExecutionKind = 'ai' | 'gate' | 'review' | 'fanout' | 'subflow';
+export type NodeExecutionKind =
+  | 'ai'
+  | 'gate'
+  | 'review'
+  | 'race'
+  | 'critic'
+  | 'foreach'
+  | 'fanout'
+  | 'subflow';
 
 export type NodeRunState =
   | 'idle'
@@ -55,7 +63,7 @@ export type CustomCliProtocol = 'acp' | 'ndjson' | 'plain';
 export type DirectApiVendor = 'anthropic' | 'openai' | 'gemini';
 export type HookEvent = 'SessionStart' | 'PreToolUse' | 'PostToolUse' | 'Stop';
 
-export type WorkspaceMode = 'chat' | 'build' | 'swarm' | 'canvas' | 'review';
+export type WorkspaceMode = 'canvas' | 'chat' | 'build' | 'review' | 'swarm';
 
 export type PanelId =
   | 'canvas'
@@ -97,6 +105,13 @@ export interface FlowNode {
   gateExpectRegex?: string | null;
   subflowId?: string | null;
   guardrails?: NodeGuardrails | null;
+  breakpoint?: boolean;
+  raceTargets?: CompareModelTarget[];
+  criticProvider?: string | null;
+  criticModel?: string | null;
+  foreachGlob?: string | null;
+  batchSize?: number | null;
+  boundFolder?: string | null;
   runState: NodeRunState;
 }
 
@@ -106,6 +121,8 @@ export interface FlowEdge {
   sourcePort: string;
   target: string;
   targetPort: string;
+  maxLoops?: number | null;
+  condition?: string | null;
 }
 
 export interface FlowGraph {
@@ -208,6 +225,11 @@ export interface ProjectConfig {
   mcpServers: McpServerConfig[];
   disabledSkills?: string[];
   pinnedSkills?: string[];
+  scopePath?: string | null;
+  accuracyMode?: boolean;
+  secondOpinionVerifier?: boolean;
+  autoFormatTouched?: boolean;
+  strictBugfixTdd?: boolean;
 }
 
 export type ThemeId =
@@ -559,6 +581,9 @@ export interface ChatMessage {
   durationMs?: number | null;
   diff?: DiffPayload | null;
   flowPatch?: FlowPatch | null;
+  verificationBadge?: string | null;
+  clarifyPrompt?: ClarifyPrompt | null;
+  impactReport?: ImpactReport | null;
 }
 
 export interface TurnRevertResult {
@@ -1353,4 +1378,79 @@ export interface InboxAlert {
   timestamp: string;
   swarmId?: string;
   missionId?: string;
+}
+
+export interface WirePacket {
+  id: string;
+  workflowId: string;
+  edgeId: string;
+  sourceNodeId: string;
+  sourcePort: string;
+  targetNodeId: string;
+  targetPort: string;
+  artifactType: string;
+  summary: string;
+  payloadJson: string;
+  touchedFiles: string[];
+  pinned: boolean;
+  timestamp: string;
+}
+
+export interface FlowDebugState {
+  paused: boolean;
+  pausedNodeId?: string | null;
+  stepMode: boolean;
+  cachedNodeIds: string[];
+}
+
+export interface PinnedFact {
+  id: string;
+  statement: string;
+  category: string;
+  linkedFiles: string[];
+  fileHashes: Record<string, string>;
+  stale: boolean;
+  staleReason?: string | null;
+  createdAt: string;
+  author: string;
+}
+
+export interface ArchitectureViolation {
+  edgeHint: string;
+  fromNodeId: string;
+  fromFolder: string;
+  toNodeId: string;
+  toFolder: string;
+  offendingFile: string;
+  line: number;
+  importStmt: string;
+}
+
+export interface ImpactReport {
+  targetFiles: string[];
+  directDependents: string[];
+  relatedTests: string[];
+  exportedSymbols: string[];
+  recentBlame: string[];
+  riskLevel: 'low' | 'medium' | 'high' | string;
+}
+
+export interface SchemaSafetyIssue {
+  file: string;
+  severity: 'high' | 'medium' | 'low' | string;
+  kind: string;
+  detail: string;
+  line?: number | null;
+}
+
+export interface ClarifyOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ClarifyPrompt {
+  question: string;
+  options: ClarifyOption[];
+  answered?: string | null;
 }

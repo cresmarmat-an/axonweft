@@ -49,7 +49,6 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Swords,
   Terminal,
@@ -118,7 +117,7 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/jury', label: 'Convene Consensus Jury (Multi-Model Review)', hint: 'Jury' },
   { cmd: '/adversarial', label: 'Start Builder vs Breaker Adversarial Loop', hint: 'Swords' },
   { cmd: '/worktree', label: 'Start Isolated Git Worktree for this Chat', hint: 'Sandbox' },
-  { cmd: '/snip', label: 'Capture & Annotate Screen Screenshot -> Chat', hint: 'Vision' },
+  { cmd: '/snip', label: 'Capture & Annotate Screen Screenshot to Chat', hint: 'Vision' },
   { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
   { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+7' },
   { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+6' },
@@ -254,7 +253,7 @@ function summarizeActivitySteps(steps: ActivityStep[], fallback: string): string
   if (counts.tool > 0) {
     parts.push(`${counts.tool} ${counts.tool === 1 ? 'tool' : 'tools'}`);
   }
-  return parts.length > 0 ? `Used ${parts.join(' · ')}` : fallback;
+  return parts.length > 0 ? `Used ${parts.join(', ')}` : fallback;
 }
 
 function ToolStepIcon({ label }: { label: string }) {
@@ -478,7 +477,7 @@ function ThoughtSegmentBlock({
         </span>
         {!open && preview && (
           <span className="text-[11px] text-muted-foreground/80 truncate min-w-0">
-            · {preview}
+            / {preview}
           </span>
         )}
         {elapsedLabel && (
@@ -544,7 +543,7 @@ function ToolsSegmentBlock({
         <span className="font-medium text-foreground/85 shrink-0">{summary}</span>
         {isLive && runningStep && (
           <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate min-w-0">
-            · {runningStep.label}
+            / {runningStep.label}
           </span>
         )}
         {elapsedLabel && (
@@ -701,7 +700,7 @@ function SegmentedTurnView({
       <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
         <Loader2 size={12} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
         <span className="font-medium text-foreground/85">
-          {statusLabel || `${provider ?? 'Agent'} · Working...`}
+          {statusLabel || `${provider ?? 'Agent'} / Working...`}
         </span>
         {displayDuration && (
           <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
@@ -758,7 +757,7 @@ function SegmentedTurnView({
       {isLive && !lastSegShowingLiveSpinner && (
         <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
           <Loader2 size={11} strokeWidth={2} className="animate-spin text-[var(--success)] shrink-0" />
-          <span className="truncate">{statusLabel || `${provider ?? 'Agent'} · Continuing...`}</span>
+          <span className="truncate">{statusLabel || `${provider ?? 'Agent'} / Continuing...`}</span>
           {displayDuration && (
             <span className="font-mono text-[11px] tabular-nums shrink-0">{displayDuration}</span>
           )}
@@ -1218,6 +1217,8 @@ export function ChatPanel() {
   const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
 
   const sendChat = useWorkspaceStore((s) => s.sendChat);
+  const draftOnCanvas = useWorkspaceStore((s) => s.draftOnCanvas);
+  const setDraftOnCanvas = useWorkspaceStore((s) => s.setDraftOnCanvas);
   const openArtifact = useWorkspaceStore((s) => s.openArtifact);
   const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
   const inboxAlerts = useWorkspaceStore((s) => s.inboxAlerts);
@@ -1419,7 +1420,7 @@ export function ChatPanel() {
           kind: 'workflow',
           id: wf.id,
           label: wf.name,
-          hint: `workflow · ${wf.graph.nodes.length}n`,
+          hint: `workflow (${wf.graph.nodes.length}n)`,
           tagged: taggedWorkflowIds.includes(wf.id),
         });
       }
@@ -1430,7 +1431,7 @@ export function ChatPanel() {
           kind: 'skill',
           id: sk.id,
           label: sk.name,
-          hint: `skill · ${sk.scope}`,
+          hint: `skill (${sk.scope})`,
           tagged: taggedSkillIds.includes(sk.id),
         });
       }
@@ -1455,7 +1456,7 @@ export function ChatPanel() {
           kind: 'node',
           id: n.id,
           label: n.title,
-          hint: `node · ${n.tag}`,
+          hint: `node (${n.tag})`,
           tagged: taggedNodeIds.includes(n.id),
         });
       }
@@ -2621,13 +2622,13 @@ export function ChatPanel() {
                 {modelUsage.contextPct}%
               </span>
               {isRateLimited ? (
-                <span className="text-[var(--error)] truncate">· Limited</span>
+                <span className="text-[var(--error)] truncate">Limited</span>
               ) : totalSessionTok > 0 ? (
                 <span className="text-[var(--muted-foreground)] truncate tabular-nums">
-                  · {formatTokensShort(totalSessionTok)}
+                  / {formatTokensShort(totalSessionTok)}
                 </span>
               ) : hasLiveSession ? (
-                <span className="text-[var(--success)] truncate">· linked</span>
+                <span className="text-[var(--success)] truncate">linked</span>
               ) : null}
             </button>
           </div>
@@ -2672,7 +2673,7 @@ export function ChatPanel() {
             >
               {availableAgentsList.map((a) => (
                 <option key={a.key} value={a.key}>
-                  {a.providerName} · {a.model}
+                  {a.providerName} / {a.model}
                 </option>
               ))}
             </select>
@@ -2823,7 +2824,7 @@ export function ChatPanel() {
                         ) : card.icon === 'local' ? (
                           <Cpu size={16} strokeWidth={1.85} />
                         ) : (
-                          <Sparkles size={16} strokeWidth={1.85} />
+                          <Cpu size={16} strokeWidth={1.85} />
                         )}
                       </span>
 
@@ -3159,11 +3160,74 @@ export function ChatPanel() {
                         );
                       })()}
 
+                      {msg.clarifyPrompt && (
+                        <div className="rounded-2xl glass-card p-3.5 space-y-2 text-xs">
+                          <div className="font-medium text-[var(--foreground)]">
+                            {msg.clarifyPrompt.question}
+                          </div>
+                          {msg.clarifyPrompt.options.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.clarifyPrompt.options.map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  disabled={isRunning}
+                                  onClick={() => void sendChat(opt.label)}
+                                  className="px-3 py-1.5 rounded-xl glass-pill hover:text-[var(--accent)] text-left text-xs transition-colors disabled:opacity-45"
+                                >
+                                  <div className="font-medium text-[var(--foreground)]">{opt.label}</div>
+                                  {opt.description && (
+                                    <div className="text-[10.5px] text-[var(--muted-foreground)]">
+                                      {opt.description}
+                                    </div>
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(msg.verificationBadge || msg.impactReport) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] font-mono">
+                          {msg.verificationBadge && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md ${
+                                msg.verificationBadge.startsWith('Verified')
+                                  ? 'bg-success/15 text-[var(--success)]'
+                                  : msg.verificationBadge.includes('failed') ||
+                                      msg.verificationBadge.includes('Rewound')
+                                    ? 'bg-error/15 text-[var(--error)]'
+                                    : 'glass-well text-[var(--muted-foreground)]'
+                              }`}
+                            >
+                              {msg.verificationBadge}
+                            </span>
+                          )}
+                          {msg.impactReport && (
+                            <span
+                              title={
+                                msg.impactReport.directDependents.length > 0
+                                  ? `Dependents: ${msg.impactReport.directDependents.join(', ')}`
+                                  : 'No direct dependents'
+                              }
+                              className={`px-2 py-0.5 rounded-md ${
+                                msg.impactReport.riskLevel === 'high'
+                                  ? 'bg-warning/20 text-[var(--warning)]'
+                                  : 'glass-well text-[var(--muted-foreground)]'
+                              }`}
+                            >
+                              Impact ({msg.impactReport.riskLevel}): {msg.impactReport.directDependents.length} callers, {msg.impactReport.relatedTests.length} tests
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] text-muted-foreground/75 truncate">
                           {msg.meta && <span className="truncate">{msg.meta}</span>}
                           {durationLabel && (
-                            <span className="tabular-nums shrink-0">· {durationLabel}</span>
+                            <span className="tabular-nums shrink-0">{durationLabel}</span>
                           )}
                         </div>
                         <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity shrink-0">
@@ -3208,12 +3272,12 @@ export function ChatPanel() {
                   provider={streamingTurn.provider}
                   statusLabel={
                     streamingTurn.steps.some((s) => s.status === 'running')
-                      ? `${streamingTurn.provider} · Running ${
+                      ? `${streamingTurn.provider} / Running ${
                           streamingTurn.steps.filter((s) => s.status === 'running').pop()?.label ??
                           'tool'
                         }...`
                       : streamingTurn.statusLabel ||
-                        `${streamingTurn.provider} · Working (${streamingTurn.steps.length} tool calls)...`
+                        `${streamingTurn.provider} / Working (${streamingTurn.steps.length} tool calls)...`
                   }
                   segments={streamingTurn.segments}
                 />
@@ -3287,7 +3351,7 @@ export function ChatPanel() {
                 >
                   <span className="flex items-center gap-1.5 min-w-0 text-[var(--foreground)]">
                     {item.kind === 'skill' ? (
-                      <Sparkles size={11} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
+                      <Wrench size={11} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                     ) : item.kind === 'file' ? (
                       <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
                     ) : (
@@ -3328,7 +3392,7 @@ export function ChatPanel() {
                     title="Pinned skill active for every turn in this chat tab"
                     className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-lg bg-warning/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)]"
                   >
-                    <Sparkles size={10} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
+                    <Wrench size={10} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                     <span className="truncate max-w-[170px] font-mono">{label}</span>
                     <button
                       type="button"
@@ -3791,7 +3855,7 @@ export function ChatPanel() {
                               ).padStart(2, '0')}`}
                         </span>
                         <span className="text-[var(--muted-foreground)] truncate">
-                          Speak now · press the red mic to convert to text
+                          Speak now, then press the red mic to convert to text
                         </span>
                       </>
                     )}
@@ -3947,8 +4011,22 @@ export function ChatPanel() {
                 >
                   <SlidersHorizontal size={12} strokeWidth={1.75} className="shrink-0" />
                   <span>
-                    {modeLabel} · {activeEffort}
+                    {modeLabel} / {activeEffort}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Draft or update the visual workflow on Canvas before editing code"
+                  onClick={() => setDraftOnCanvas(!draftOnCanvas)}
+                  className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs transition-all ${
+                    draftOnCanvas
+                      ? 'glass-gem font-medium'
+                      : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <Network size={12} strokeWidth={1.75} className="shrink-0" />
+                  <span className="hidden sm:inline">Draft on Canvas</span>
                 </button>
               </div>
 
@@ -4386,7 +4464,7 @@ export function ChatPanel() {
               <div className="rounded-lg bg-[var(--background)] border border-[var(--card-border)] p-2">
                 <div className="text-[10px] text-[var(--muted-foreground)]">Cost &amp; Turns</div>
                 <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
-                  ${modelUsage.sessionCostUsd.toFixed(4)} · {modelUsage.turns}t
+                  ${modelUsage.sessionCostUsd.toFixed(4)} ({modelUsage.turns}t)
                 </div>
               </div>
             </div>
@@ -4676,7 +4754,7 @@ export function ChatPanel() {
                   className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--sidebar)] flex items-center justify-between gap-2 transition-colors"
                 >
                   <span className="flex items-center gap-2 text-[var(--foreground)]">
-                    <Sparkles size={13} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
+                    <Wrench size={13} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                     <span>Tag Skills for Session</span>
                   </span>
                   <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -4798,7 +4876,7 @@ export function ChatPanel() {
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
-                            <Sparkles size={11} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
+                            <Wrench size={11} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
                             <span className="truncate font-medium">{sk.name}</span>
                           </span>
                           <span className="flex items-center gap-1.5 shrink-0">

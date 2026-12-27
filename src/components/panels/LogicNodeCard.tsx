@@ -12,11 +12,16 @@ import {
   FileCode2,
   FileText,
   Film,
+  FolderTree,
   Image as ImageIcon,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Music,
   Paperclip,
   Plus,
+  Send,
+  ShieldAlert,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -74,6 +79,12 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const nodeDriftBadges = useWorkspaceStore((s) => s.nodeDriftBadges);
   const heatmapEnabled = useWorkspaceStore((s) => s.heatmapEnabled);
   const runManifests = useWorkspaceStore((s) => s.runManifests);
+  const canvasZoom = useWorkspaceStore((s) => s.canvasZoom);
+  const expandedNodeIds = useWorkspaceStore((s) => s.expandedNodeIds);
+  const toggleExpandNode = useWorkspaceStore((s) => s.toggleExpandNode);
+  const architectureViolations = useWorkspaceStore((s) => s.architectureViolations);
+  const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
+  const sendChat = useWorkspaceStore((s) => s.sendChat);
   const setHighlightedSpecNodeId = useWorkspaceStore((s) => s.setHighlightedSpecNodeId);
   const updateGraph = useWorkspaceStore((s) => s.updateGraph);
   const setNodePorts = useWorkspaceStore((s) => s.setNodePorts);
@@ -93,8 +104,22 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   } | null>(null);
   const [portDraft, setPortDraft] = useState('');
   const [modelPopOpen, setModelPopOpen] = useState(false);
+  const [wbTab, setWbTab] = useState<'output' | 'files' | 'ask'>('output');
+  const [inlinePrompt, setInlinePrompt] = useState('');
   const modelBtnRef = useRef<HTMLButtonElement>(null);
   const cancelEditRef = useRef(false);
+
+  const isExpanded = expandedNodeIds.includes(node.id);
+  const isCompactZoom = canvasZoom < 0.65 && !isExpanded;
+  const nodeViolations = useMemo(
+    () => architectureViolations.filter((v) => v.fromNodeId === node.id),
+    [architectureViolations, node.id]
+  );
+  const isCached = flowDebugState.cachedNodeIds.includes(node.id);
+  const lastManifestNode = useMemo(
+    () => runManifests[0]?.nodes.find((m) => m.nodeId === node.id) ?? null,
+    [runManifests, node.id]
+  );
 
   const inputs = useMemo(() => getNodeInputs(node), [node]);
   const outputs = useMemo(() => getNodeOutputs(node), [node]);
@@ -121,6 +146,8 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     node.contract,
     attachedFiles.length,
     node.verifyCommand,
+    isExpanded,
+    isCompactZoom,
     updateNodeInternals,
   ]);
 
@@ -257,12 +284,18 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const activeModelLabel = node.modelSlot
     ? node.modelSlot
     : execKind === 'gate'
-      ? 'Zero-LLM Shell Gate'
+      ? 'Shell Gate'
       : execKind === 'review'
-        ? 'Human Review Gate'
-        : node.model
-          ? node.model
-          : `Inherit (${resolvedDefault.model || 'Connect CLI'})`;
+        ? 'Review Gate'
+        : execKind === 'race'
+          ? 'Model Race'
+          : execKind === 'critic'
+            ? 'Builder / Critic'
+            : execKind === 'foreach'
+              ? `Batch (${node.batchSize ?? 4})`
+              : node.model
+                ? node.model
+                : `Inherit (${resolvedDefault.model || 'Connect CLI'})`;
 
   const showPlugsSection = inputs.length > 0 || outputs.length > 0 || Boolean(selected);
 
@@ -270,7 +303,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     <div
       onMouseEnter={() => setHighlightedSpecNodeId(node.id)}
       onMouseLeave={() => setHighlightedSpecNodeId(null)}
-      className="relative w-[268px]"
+      className={`relative transition-all ${isExpanded ? 'w-[428px]' : 'w-[268px]'}`}
     >
       {selected && selectedCount <= 1 && (
         <div
@@ -279,7 +312,34 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         >
           <button
             type="button"
-            title="Focus in Chats"
+            title={isExpanded ? 'Collapse Workbench' : 'Expand Inline Workbench'}
+            onClick={() => toggleExpandNode(node.id)}
+            className="h-5 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--accent)] hover:bg-white/[0.08] transition-colors"
+          >
+            {isExpanded ? <Minimize2 size={11} strokeWidth={1.75} /> : <Maximize2 size={11} strokeWidth={1.75} />}
+          </button>
+          <button
+            type="button"
+            title={node.breakpoint ? 'Remove Breakpoint' : 'Set Breakpoint'}
+            onClick={() =>
+              updateGraph((prev) => ({
+                ...prev,
+                nodes: prev.nodes.map((n) =>
+                  n.id === node.id ? { ...n, breakpoint: !n.breakpoint } : n
+                ),
+              }))
+            }
+            className="h-5 w-6 rounded-md flex items-center justify-center hover:bg-white/[0.08] transition-colors"
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                node.breakpoint ? 'bg-[var(--error)] shadow-[0_0_8px_var(--error)]' : 'bg-white/25'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            title="Focus in Chat"
             onClick={() => {
               setScopedNode(node.id);
               openPanel('chat');
@@ -340,6 +400,12 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           className="px-3.5 py-2.5 flex items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+            {node.breakpoint && (
+              <span
+                title="Debugger breakpoint active"
+                className="w-2.5 h-2.5 rounded-full bg-[var(--error)] shadow-[0_0_8px_var(--error)] shrink-0"
+              />
+            )}
             <span className="shrink-0 flex items-center">
               <NodeTypeIcon type={node.type} size={13} tint={headerTint} />
             </span>
@@ -374,9 +440,29 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {nodeViolations.length > 0 && (
+              <span
+                title={`${nodeViolations.length} architecture import violations`}
+                className="px-1.5 py-0.5 rounded-md bg-error/25 text-[var(--error)] font-mono text-[10px] leading-none inline-flex items-center gap-0.5"
+              >
+                <ShieldAlert size={9} />
+                {nodeViolations.length}
+              </span>
+            )}
+            {isCached && (
+              <span className="px-1.5 py-0.5 rounded-md bg-success/15 text-[var(--success)] font-mono text-[10px] leading-none">
+                CACHED
+              </span>
+            )}
             {execKind !== 'ai' && (
               <span className="px-1.5 py-0.5 rounded-md bg-accent/20 text-[var(--accent)] font-mono text-[10px] leading-none uppercase">
-                {execKind === 'fanout' ? 'FAN' : execKind === 'subflow' ? 'SUB' : execKind}
+                {execKind === 'fanout'
+                  ? 'FAN'
+                  : execKind === 'subflow'
+                    ? 'SUB'
+                    : execKind === 'foreach'
+                      ? 'BATCH'
+                      : execKind}
               </span>
             )}
             {driftFiles.length > 0 && (
@@ -428,6 +514,7 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           </div>
         </div>
 
+        {!isCompactZoom && (
         <div className="px-3.5 py-2.5 min-h-[46px] text-xs text-[var(--muted-foreground)] leading-relaxed">
           {editingField === 'contract' ? (
             <textarea
@@ -525,6 +612,13 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             </div>
           )}
 
+          {node.boundFolder?.trim() && (
+            <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg glass-well text-[10.5px] font-mono text-[var(--accent)] max-w-full">
+              <FolderTree size={10} strokeWidth={1.75} className="shrink-0" />
+              <span className="truncate">{node.boundFolder}</span>
+            </div>
+          )}
+
           {heatEntry && (
             <div className="mt-1.5 px-2 py-1 rounded-lg bg-accent/15 font-mono text-[10px] text-[var(--foreground)] flex items-center justify-between gap-2">
               <span>{(heatEntry.durationMs / 1000).toFixed(1)}s</span>
@@ -532,7 +626,97 @@ export const LogicNodeCard = memo(function LogicNodeCard({
               <span>${heatEntry.estimatedCostUsd.toFixed(4)}</span>
             </div>
           )}
+
+          {isExpanded && (
+            <div
+              onMouseDown={(ev) => ev.stopPropagation()}
+              className="mt-2.5 pt-2.5 space-y-2 border-t border-white/[0.06]"
+            >
+              <div className="flex items-center gap-1 p-0.5 rounded-lg glass-well w-fit">
+                {(['output', 'files', 'ask'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setWbTab(t)}
+                    className={`h-5 px-2 rounded-md text-[10.5px] capitalize ${
+                      wbTab === t
+                        ? 'glass-pill text-[var(--foreground)] font-medium'
+                        : 'text-[var(--muted-foreground)]'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              {wbTab === 'output' && (
+                <div className="rounded-xl glass-well p-2.5 font-mono text-[11px] text-foreground/85 max-h-32 overflow-y-auto hairline-scroll whitespace-pre-wrap">
+                  {lastManifestNode?.outputExcerpt ||
+                    'Run this workflow to inspect live output, touched files, and handoff payloads here.'}
+                </div>
+              )}
+              {wbTab === 'files' && (
+                <div className="space-y-1 max-h-32 overflow-y-auto hairline-scroll">
+                  {(lastManifestNode?.touchedFiles.length
+                    ? lastManifestNode.touchedFiles
+                    : attachedFiles
+                  ).length === 0 ? (
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      No attached or modified files yet.
+                    </div>
+                  ) : (
+                    (lastManifestNode?.touchedFiles.length
+                      ? lastManifestNode.touchedFiles
+                      : attachedFiles
+                    ).map((fp) => (
+                      <button
+                        key={fp}
+                        type="button"
+                        onClick={() => void openMediaOrFile(fp, true)}
+                        className="w-full px-2 py-1 rounded-lg glass-well text-left font-mono text-[10.5px] text-[var(--foreground)] hover:text-[var(--accent)] truncate"
+                      >
+                        {fp}
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+              {wbTab === 'ask' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={inlinePrompt}
+                    onChange={(ev) => setInlinePrompt(ev.target.value)}
+                    onKeyDown={(ev) => {
+                      if (ev.key === 'Enter' && inlinePrompt.trim()) {
+                        setScopedNode(node.id);
+                        const txt = inlinePrompt.trim();
+                        setInlinePrompt('');
+                        void sendChat(txt);
+                      }
+                    }}
+                    placeholder={`Ask about ${node.title}...`}
+                    className="flex-1 h-7 px-2.5 rounded-lg glass-well text-xs text-[var(--foreground)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!inlinePrompt.trim()}
+                    onClick={() => {
+                      if (!inlinePrompt.trim()) return;
+                      setScopedNode(node.id);
+                      const txt = inlinePrompt.trim();
+                      setInlinePrompt('');
+                      void sendChat(txt);
+                    }}
+                    className="h-7 px-2.5 rounded-lg glass-gem text-[11px] font-medium flex items-center gap-1 disabled:opacity-40"
+                  >
+                    <Send size={10} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+        )}
 
         {showPlugsSection && (
           <div className="py-1.5 bg-black/10 grid grid-cols-2 gap-x-2">

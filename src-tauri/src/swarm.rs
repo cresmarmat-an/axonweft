@@ -43,14 +43,14 @@ fn snapshot_dir_fingerprints(root: &Path) -> BTreeMap<String, (u64, u128)> {
 }
 
 fn collect_fp_rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, (u64, u128)>) {
-    if out.len() >= 3000 {
+    if out.len() >= 100_000 {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= 3000 {
+        if out.len() >= 100_000 {
             break;
         }
         let Ok(ft) = entry.file_type() else { continue };
@@ -802,7 +802,16 @@ pub async fn launch_swarm_run(
                     Ok(out) => {
                         let raw_out = if out.trim().is_empty() { streamed } else { out };
                         let clean = strip_leaked_internal_prompt(&scrubber.restore(&raw_out));
-                        let summary: String = clean.chars().take(1800).collect();
+                        let _ = crate::project_db::append_full_handoff_record(
+                            &root_w,
+                            &swarm_id_w,
+                            serde_json::json!({
+                                "worker": task.worker_name,
+                                "taskId": task.id,
+                                "output": clean,
+                            }),
+                        );
+                        let summary: String = clean.chars().take(12_000).collect();
                         ("done".to_string(), summary, true)
                     }
                     Err(err) => {
@@ -1120,6 +1129,13 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
         gate_expect_regex: None,
         subflow_id: None,
         guardrails: None,
+        breakpoint: false,
+        race_targets: Vec::new(),
+        critic_provider: None,
+        critic_model: None,
+        foreach_glob: None,
+        batch_size: None,
+        bound_folder: None,
         run_state: NodeRunState::Idle,
     });
 
@@ -1157,6 +1173,13 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
             gate_expect_regex: None,
             subflow_id: None,
             guardrails: None,
+            breakpoint: false,
+            race_targets: Vec::new(),
+            critic_provider: None,
+            critic_model: None,
+            foreach_glob: None,
+            batch_size: None,
+            bound_folder: None,
             run_state: NodeRunState::Idle,
         });
         edges.push(FlowEdge {
@@ -1165,6 +1188,8 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
             source_port: "out-plan".to_string(),
             target: nid.clone(),
             target_port: "in-plan".to_string(),
+            max_loops: None,
+            condition: None,
         });
         edges.push(FlowEdge {
             id: format!("e-merge-{}", task.id),
@@ -1172,6 +1197,8 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
             source_port: "out-diff".to_string(),
             target: merge_id.clone(),
             target_port: "in-workers".to_string(),
+            max_loops: None,
+            condition: None,
         });
     }
 
@@ -1206,6 +1233,13 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
         gate_expect_regex: None,
         subflow_id: None,
         guardrails: None,
+        breakpoint: false,
+        race_targets: Vec::new(),
+        critic_provider: None,
+        critic_model: None,
+        foreach_glob: None,
+        batch_size: None,
+        bound_folder: None,
         run_state: NodeRunState::Idle,
     });
 

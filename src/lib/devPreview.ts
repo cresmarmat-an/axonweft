@@ -120,7 +120,7 @@ export function maybeHydrateDevPreview() {
   if (mode === 'start') {
     useWorkspaceStore.setState({
       initialized: true,
-      appVersion: '0.3.0',
+      appVersion: '0.4.0',
       globalConfig: baseGlobal,
       providers,
       generalProjects: [
@@ -277,6 +277,15 @@ export function App() {
       role: 'assistant' as const,
       meta: 'claude / claude-sonnet-5-5',
       durationMs: 3400,
+      verificationBadge: 'Verified: npm test (42 passed)',
+      impactReport: {
+        targetFiles: ['src/checkout/flow.ts'],
+        directDependents: ['src/routes/billing.ts', 'src/pages/Checkout.tsx'],
+        relatedTests: ['src/test/checkout.test.ts'],
+        exportedSymbols: ['processCheckout', 'verifyWebhook'],
+        recentBlame: ['a1b2c3d 2026-12-24 Guard idempotency key'],
+        riskLevel: 'high',
+      },
       text: [
         'Done! I mapped the checkout flow with automatic retry safety and a clear webhook step. Click **Checkout Flow** below to preview or tweak the diagram live.',
         '',
@@ -426,8 +435,10 @@ export function App() {
   };
 
   if (mode === 'swarm') {
-    useLayoutStore.getState().setWorkspaceMode('swarm');
+    useWorkspaceStore.setState({ canvasSubView: 'team' });
+    useLayoutStore.getState().setWorkspaceMode('canvas');
   } else if (mode === 'canvas') {
+    useWorkspaceStore.setState({ canvasSubView: 'graph' });
     useLayoutStore.getState().setWorkspaceMode('canvas');
   } else if (mode === 'review') {
     useLayoutStore.getState().setWorkspaceMode('review');
@@ -437,9 +448,97 @@ export function App() {
     useLayoutStore.getState().setWorkspaceMode('chat');
   }
 
+  const demoGraph = {
+    schemaVersion: '1.0',
+    frames: [],
+    variables: [],
+    nodes: [
+      {
+        id: 'n-plan',
+        type: 'node' as const,
+        title: 'Design Auth Schema',
+        tag: 'ARCH',
+        contract: 'Inspect auth routes and design token refresh contract.',
+        x: 56,
+        y: 168,
+        inputs: [],
+        outputs: [{ id: 'out', label: 'Spec', artifactType: 'plan' }],
+        files: ['src/auth/schema.ts'],
+        boundFolder: 'src/auth',
+        provider: 'claude',
+        model: 'claude-opus-5-5',
+        executionKind: 'ai',
+        accentColor: '#38bdf8',
+        runState: 'verified' as const,
+      },
+      {
+        id: 'n-build-api',
+        type: 'node' as const,
+        title: 'Build Auth API',
+        tag: 'CODE',
+        contract: 'Implement token rotation and session revocation endpoints.',
+        x: 400,
+        y: 20,
+        inputs: [{ id: 'in', label: 'Spec', artifactType: 'plan' }],
+        outputs: [{ id: 'out', label: 'Diff', artifactType: 'diff' }],
+        files: ['src-tauri/src/auth.rs'],
+        boundFolder: 'src-tauri/src',
+        provider: 'codex',
+        model: 'gpt-6.3-astra',
+        executionKind: 'critic',
+        accentColor: '#6366f1',
+        runState: 'verified' as const,
+      },
+      {
+        id: 'n-build-ui',
+        type: 'node' as const,
+        title: 'Build Login UI',
+        tag: 'UI',
+        contract: 'Wire session banner and token refresh UI controls.',
+        x: 400,
+        y: 316,
+        inputs: [{ id: 'in', label: 'Spec', artifactType: 'plan' }],
+        outputs: [{ id: 'out', label: 'Diff', artifactType: 'diff' }],
+        files: ['src/pages/Login.tsx'],
+        boundFolder: 'src/pages',
+        provider: 'antigravity',
+        model: 'gemini-4-neon-high',
+        executionKind: 'ai',
+        accentColor: '#a78bfa',
+        runState: 'verified' as const,
+      },
+      {
+        id: 'n-gate',
+        type: 'node' as const,
+        title: 'Verify Test Gate',
+        tag: 'GATE',
+        contract: 'Run full test suite and typecheck with zero LLM tokens.',
+        x: 752,
+        y: 168,
+        inputs: [{ id: 'in', label: 'Diffs', artifactType: 'diff' }],
+        outputs: [
+          { id: 'pass', label: 'Pass', artifactType: 'test_report' },
+          { id: 'fail', label: 'Fail', artifactType: 'error_trace' },
+        ],
+        verifyCommand: 'npm test && cargo test',
+        gateCommand: 'npm test && cargo test',
+        executionKind: 'gate',
+        breakpoint: true,
+        accentColor: '#3fb97c',
+        runState: 'verified' as const,
+      },
+    ],
+    edges: [
+      { id: 'e-1', source: 'n-plan', sourcePort: 'out', target: 'n-build-api', targetPort: 'in' },
+      { id: 'e-2', source: 'n-plan', sourcePort: 'out', target: 'n-build-ui', targetPort: 'in' },
+      { id: 'e-3', source: 'n-build-api', sourcePort: 'out', target: 'n-gate', targetPort: 'in' },
+      { id: 'e-4', source: 'n-build-ui', sourcePort: 'out', target: 'n-gate', targetPort: 'in' },
+    ],
+  };
+
   useWorkspaceStore.setState({
     initialized: true,
-    appVersion: '0.3.0',
+    appVersion: '0.4.0',
     globalConfig: baseGlobal,
     providers,
     rootPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an\\axonweft',
@@ -447,14 +546,93 @@ export function App() {
     parentPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an',
     trusted: true,
     gitBranch: 'main',
+    graph: demoGraph,
+    workflows: [
+      {
+        id: 'wf-main',
+        name: 'Auth Refresh Architecture',
+        description: 'Parallel API and UI build with deterministic test gate',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        graph: demoGraph,
+      },
+    ],
+    activeWorkflowId: 'wf-main',
+    wirePackets: {
+      'e-1': {
+        id: 'pkt-demo-1',
+        workflowId: 'wf-main',
+        edgeId: 'e-1',
+        sourceNodeId: 'n-plan',
+        sourcePort: 'out',
+        targetNodeId: 'n-build-api',
+        targetPort: 'in',
+        artifactType: 'plan',
+        summary: 'Auth schema contract ready (2 files scoped)',
+        payloadJson: JSON.stringify({ status: 'ok', files: ['src/auth/schema.ts'], invariants: ['idempotent refresh'] }, null, 2),
+        touchedFiles: ['src/auth/schema.ts'],
+        pinned: true,
+        timestamp: nowIso,
+      },
+    },
+    pinnedFacts: [
+      {
+        id: 'fact-demo-1',
+        statement: 'All token mutations must validate rotation nonce before writing session rows.',
+        category: 'security',
+        linkedFiles: ['src-tauri/src/auth.rs'],
+        fileHashes: {},
+        stale: false,
+        staleReason: null,
+        createdAt: nowIso,
+        author: 'architect',
+      },
+    ],
     gitStatus: {
       isRepo: true,
       branch: 'main',
       changes: [
-        { path: 'src/pages/Billing.tsx', code: 'M', staged: false, untracked: false },
-        { path: 'src-tauri/src/billing.rs', code: 'A', staged: true, untracked: false },
+        { path: 'src/auth/schema.ts', code: 'M', staged: true, untracked: false },
+        { path: 'src/components/CanvasPanel.tsx', code: 'M', staged: false, untracked: false },
+        { path: 'src-tauri/src/project_db.rs', code: 'A', staged: true, untracked: false },
+        { path: 'src/test/billing.test.ts', code: 'A', staged: false, untracked: false },
       ],
     },
+    selectedGitDiff:
+      mode === 'review'
+        ? {
+            path: 'src/auth/schema.ts',
+            diff: [
+              '--- a/src/auth/schema.ts',
+              '+++ b/src/auth/schema.ts',
+              '@@ -12,6 +12,11 @@ export interface SessionTokenRecord {',
+              '   userId: string;',
+              '   issuedAt: string;',
+              '-  refreshToken: string;',
+              '+  refreshTokenHash: string;',
+              '+  rotationNonce: string;',
+              ' }',
+              ' ',
+              ' export function verifySessionRotation(record: SessionTokenRecord) {',
+              '+  if (!record.rotationNonce) {',
+              '+    throw new Error("Missing rotation nonce");',
+              '+  }',
+              '   return Boolean(record.refreshTokenHash);',
+              ' }',
+            ].join('\n'),
+          }
+        : null,
+    schemaIssues:
+      mode === 'review'
+        ? [
+            {
+              file: 'migrations/008_sessions.sql',
+              kind: 'sql_drop_column',
+              severity: 'warning',
+              detail: 'DROP COLUMN legacy_token detected; verify dual-read rollout first',
+            },
+          ]
+        : [],
     files,
     chatSessions: [
       { ...sessions[0], messages: sampleMessages },

@@ -7,7 +7,7 @@ import {
   Loader2,
   Mic,
   Send,
-  Sparkles,
+  Command as QuickIcon,
   Users,
   X,
 } from 'lucide-react';
@@ -136,7 +136,7 @@ export function QuickLauncherModal() {
     >
       <div className="w-full max-w-[640px] rounded-2xl glass-modal p-4 space-y-3">
         <div className="flex items-center gap-2.5">
-          <Sparkles size={16} className="text-[var(--accent)] shrink-0" />
+          <QuickIcon size={16} className="text-[var(--accent)] shrink-0" />
           <input
             ref={inputRef}
             value={prompt}

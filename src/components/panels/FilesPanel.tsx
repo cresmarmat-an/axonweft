@@ -25,7 +25,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   Trash2,
   Undo2,
   X,
@@ -148,9 +147,44 @@ function ancestorDirs(dirPath: string): string[] {
   return out;
 }
 
+export function computeVirtualWindow(
+  totalRows: number,
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = 26,
+  overscan = 16
+): { start: number; end: number; topPad: number; bottomPad: number } {
+  const safeHeight = Math.max(viewportHeight, 320);
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+  const visibleCount = Math.ceil(safeHeight / rowHeight) + overscan * 2;
+  const end = Math.min(totalRows, start + visibleCount);
+  return {
+    start,
+    end,
+    topPad: start * rowHeight,
+    bottomPad: Math.max(0, (totalRows - end) * rowHeight),
+  };
+}
+
+function flattenVisibleTree(
+  nodes: TreeNode[],
+  collapsedDirs: Set<string>,
+  depth = 0,
+  out: { node: TreeNode; depth: number }[] = []
+): { node: TreeNode; depth: number }[] {
+  for (const node of nodes) {
+    out.push({ node, depth });
+    if (node.isDir && !collapsedDirs.has(node.path) && node.children.length > 0) {
+      flattenVisibleTree(node.children, collapsedDirs, depth + 1, out);
+    }
+  }
+  return out;
+}
+
 export function FilesPanel() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const files = useWorkspaceStore((s) => s.files);
+  const scopePath = useWorkspaceStore((s) => s.config?.scopePath ?? null);
   const fileFilter = useWorkspaceStore((s) => s.fileFilter);
   const selectedFilePath = useWorkspaceStore((s) => s.selectedFilePath);
   const gitStatus = useWorkspaceStore((s) => s.gitStatus);
@@ -207,6 +241,9 @@ export function FilesPanel() {
   const [prBodyDraft, setPrBodyDraft] = useState('');
   const [prReviewRef, setPrReviewRef] = useState('');
   const [prBusy, setPrBusy] = useState(false);
+  const [treeScrollTop, setTreeScrollTop] = useState(0);
+  const [treeViewportH, setTreeViewportH] = useState(540);
+  const explorerScrollRef = useRef<HTMLDivElement>(null);
 
   const loadBranches = async () => {
     if (!rootPath) return;
@@ -276,7 +313,22 @@ export function FilesPanel() {
 
   const changesCount = gitStatus?.changes.length ?? 0;
 
-  const tree = useMemo(() => buildFileTree(files), [files]);
+  const scopedFiles = useMemo(() => {
+    const scope = scopePath?.trim().replace(/^\/+|\/+$/g, '');
+    if (!scope) return files;
+    return files.filter((f) => f.path === scope || f.path.startsWith(`${scope}/`));
+  }, [files, scopePath]);
+
+  const tree = useMemo(() => buildFileTree(scopedFiles), [scopedFiles]);
+  const flatVisibleRows = useMemo(
+    () => flattenVisibleTree(tree, collapsedDirs),
+    [tree, collapsedDirs]
+  );
+  const useVirtualizedTree = flatVisibleRows.length > 180 && !inlineCreate && !renamingItem;
+  const virtualWin = useMemo(
+    () => computeVirtualWindow(flatVisibleRows.length, treeScrollTop, treeViewportH, 26, 18),
+    [flatVisibleRows.length, treeScrollTop, treeViewportH]
+  );
 
   const allDirPaths = useMemo(() => {
     const dirs: string[] = [];
@@ -1077,7 +1129,7 @@ export function FilesPanel() {
                       }}
                       className="text-[var(--accent)] hover:underline inline-flex items-center gap-0.5"
                     >
-                      <Sparkles size={10} strokeWidth={1.75} />
+                      <FileCode2 size={10} strokeWidth={1.75} />
                       <span>AI Review</span>
                     </button>
                     <button
@@ -1299,6 +1351,14 @@ export function FilesPanel() {
           )}
 
           <div
+            ref={explorerScrollRef}
+            onScroll={(ev) => {
+              const el = ev.currentTarget;
+              setTreeScrollTop(el.scrollTop);
+              if (el.clientHeight > 0 && Math.abs(el.clientHeight - treeViewportH) > 20) {
+                setTreeViewportH(el.clientHeight);
+              }
+            }}
             onContextMenu={(ev) => openMenuAt(ev, null)}
             className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-1.5 space-y-0.5"
           >
@@ -1309,6 +1369,70 @@ export function FilesPanel() {
                 <div className="text-[11px] opacity-75">
                   Right-click or use the toolbar above to create files and folders.
                 </div>
+              </div>
+            ) : useVirtualizedTree ? (
+              <div>
+                {virtualWin.topPad > 0 && <div style={{ height: `${virtualWin.topPad}px` }} />}
+                {flatVisibleRows.slice(virtualWin.start, virtualWin.end).map(({ node, depth }) => {
+                  const isOpen = !collapsedDirs.has(node.path);
+                  const isSelected = node.path === selectedFilePath;
+                  const change = gitChangeMap.get(node.path);
+                  if (node.isDir) {
+                    return (
+                      <div
+                        key={node.path}
+                        style={{ paddingLeft: `${6 + depth * 12}px`, height: '26px' }}
+                        onContextMenu={(ev) => openMenuAt(ev, node)}
+                        className="group w-full pr-1 rounded-md text-xs flex items-center gap-1 text-[var(--foreground)] hover:bg-[var(--background)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleDir(node.path)}
+                          className="flex-1 min-w-0 flex items-center gap-1 text-left"
+                        >
+                          {isOpen ? (
+                            <ChevronDown size={11} className="text-[var(--muted-foreground)] shrink-0" />
+                          ) : (
+                            <ChevronRight size={11} className="text-[var(--muted-foreground)] shrink-0" />
+                          )}
+                          {isOpen ? (
+                            <FolderOpen size={12} className="text-[var(--accent)] shrink-0" />
+                          ) : (
+                            <Folder size={12} className="text-[var(--muted-foreground)] shrink-0" />
+                          )}
+                          <span className="truncate font-mono">{node.name}</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={node.path}
+                      style={{ paddingLeft: `${20 + depth * 12}px`, height: '26px' }}
+                      onContextMenu={(ev) => openMenuAt(ev, node)}
+                      className={`group w-full pr-1 rounded-md text-xs flex items-center gap-1 ${
+                        isSelected
+                          ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
+                          : 'text-foreground/80 hover:bg-[var(--background)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void selectFile(node.path, true)}
+                        className="flex-1 min-w-0 text-left flex items-center gap-1.5"
+                      >
+                        <FileCode2 size={12} className={`shrink-0 ${fileIconTone(node.name)}`} />
+                        <span className="truncate font-mono flex-1">{node.name}</span>
+                        {change && (
+                          <span className={`font-mono text-[10px] shrink-0 ${gitBadgeStyle(change.code)}`}>
+                            {change.code}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+                {virtualWin.bottomPad > 0 && <div style={{ height: `${virtualWin.bottomPad}px` }} />}
               </div>
             ) : (
               renderNodes(tree, 0)

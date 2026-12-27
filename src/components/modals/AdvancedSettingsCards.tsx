@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
-  Sparkles,
+  Terminal as MacroIcon,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -312,9 +312,9 @@ export function RoutingAndHardwareSection() {
             </div>
             {hardware && (
               <div className="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                {hardware.cpuName} ({hardware.cpuCores} cores) · {hardware.totalRamGb.toFixed(1)} GB RAM
+                {hardware.cpuName} ({hardware.cpuCores} cores) / {hardware.totalRamGb.toFixed(1)} GB RAM
                 {hardware.gpuName
-                  ? ` · ${hardware.gpuName}${hardware.gpuVramGb ? ` (${hardware.gpuVramGb.toFixed(1)} GB VRAM)` : ''}`
+                  ? ` / ${hardware.gpuName}${hardware.gpuVramGb ? ` (${hardware.gpuVramGb.toFixed(1)} GB VRAM)` : ''}`
                   : ''}
               </div>
             )}
@@ -351,7 +351,7 @@ export function RoutingAndHardwareSection() {
                   </span>
                 </div>
                 <div className="text-[11px] text-[var(--muted-foreground)]">
-                  {rec.role} · {rec.sizeLabel} · {rec.reason}
+                  {rec.role} / {rec.sizeLabel} / {rec.reason}
                 </div>
                 <div className="flex items-center justify-between pt-0.5">
                   <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -581,7 +581,7 @@ export function PrivacyAuditTelemetrySection() {
                 >
                   <span className="text-[var(--foreground)]">{p.provider}</span>
                   <span className="text-[var(--muted-foreground)]">
-                    {p.runs} runs · {p.tokens.toLocaleString()} tok · {(p.avgDurationMs / 1000).toFixed(1)}s avg · ${p.estimatedCostUsd.toFixed(4)}
+                    {p.runs} runs / {p.tokens.toLocaleString()} tok / {(p.avgDurationMs / 1000).toFixed(1)}s avg / ${p.estimatedCostUsd.toFixed(4)}
                   </span>
                 </div>
               ))}
@@ -886,7 +886,7 @@ export function ExtensionsV2Section() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="rounded-2xl glass-card p-3.5 space-y-2">
           <div className="font-medium text-[var(--foreground)] flex items-center gap-1.5">
-            <Sparkles size={12} className="text-[var(--accent)]" />
+            <MacroIcon size={12} className="text-[var(--accent)]" />
             <span>Custom Slash Prompt Templates</span>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -937,7 +937,7 @@ export function ExtensionsV2Section() {
           <div className="space-y-1">
             {templates.map((t) => (
               <div key={t.id} className="px-2.5 py-1.5 rounded-lg glass-well flex items-center justify-between gap-2">
-                <span className="font-mono text-[11px] truncate">/{t.slashName} · {t.title}</span>
+                <span className="font-mono text-[11px] truncate">/{t.slashName} ({t.title})</span>
                 <button
                   type="button"
                   onClick={() =>

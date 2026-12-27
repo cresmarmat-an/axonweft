@@ -64,6 +64,8 @@ export function StatusBar() {
   const providers = useWorkspaceStore((s) => s.providers);
   const config = useWorkspaceStore((s) => s.config);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
+  const runProgressLabel = useWorkspaceStore((s) => s.runProgressLabel);
+  const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
   const modelUsage = useWorkspaceStore((s) => s.modelUsage);
   const quotaUsage = useWorkspaceStore((s) => s.quotaUsage);
   const loadingQuota = useWorkspaceStore((s) => s.loadingQuota);
@@ -80,6 +82,7 @@ export function StatusBar() {
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
   const openPanel = useLayoutStore((s) => s.openPanel);
+  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
 
   const [usageOpen, setUsageOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ bottom: number; right: number }>({ bottom: 32, right: 12 });
@@ -181,6 +184,14 @@ export function StatusBar() {
 
   const primaryWeeklyForPill = effectiveModelWeekly ?? effectiveWeekly;
 
+  const calmStatus = flowDebugState.paused
+    ? 'Paused at breakpoint'
+    : isRunning
+      ? runProgressLabel || 'Running...'
+      : gitChangedCount > 0
+        ? `${gitChangedCount} ${gitChangedCount === 1 ? 'change' : 'changes'} to review`
+        : 'Ready';
+
   return (
     <footer className="relative z-10 h-[26px] shrink-0 px-3.5 glass-footer shadow-[0_-3px_10px_-6px_rgba(0,2,12,0.46)] flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] overflow-x-auto whitespace-nowrap hairline-scroll">
       <div className="flex items-center gap-3 shrink-0">
@@ -189,22 +200,19 @@ export function StatusBar() {
             type="button"
             onClick={() => {
               if (gitChangedCount > 0) {
-                openPanel('files');
-                window.setTimeout(() => {
-                  window.dispatchEvent(new CustomEvent('axonweft-focus-git-changes'));
-                }, 30);
+                setWorkspaceMode('review');
               } else {
                 openPanel('terminal');
               }
             }}
-            title={gitChangedCount > 0 ? 'Review Git Changes' : 'Open Terminal (Ctrl+`)'}
+            title={gitChangedCount > 0 ? 'Review Changes' : 'Open Terminal (Ctrl+`)'}
             className="flex items-center gap-1.5 hover:text-[var(--foreground)] transition-colors"
           >
             <GitBranch size={11} strokeWidth={1.75} />
             <span className="font-mono">{gitBranch ?? 'no-git'}</span>
             {gitChangedCount > 0 && (
               <span className="font-mono text-[var(--warning)] tabular-nums">
-                · {gitChangedCount}
+                ({gitChangedCount})
               </span>
             )}
           </button>
@@ -218,6 +226,20 @@ export function StatusBar() {
             <FolderOpen size={11} strokeWidth={1.75} />
             <span>No folder</span>
           </button>
+        )}
+
+        {rootPath && (
+          <span
+            className={`text-[11px] ${
+              flowDebugState.paused
+                ? 'text-[var(--warning)]'
+                : isRunning
+                  ? 'text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)]'
+            }`}
+          >
+            {calmStatus}
+          </span>
         )}
 
         {rootPath && !trusted && (
@@ -284,10 +306,10 @@ export function StatusBar() {
                   quotaToneClass(primaryWeeklyForPill.usedPercent, primaryWeeklyForPill.status).text
                 }
               >
-                · 7d {Math.round(primaryWeeklyForPill.usedPercent)}%
+                / 7d {Math.round(primaryWeeklyForPill.usedPercent)}%
               </span>
             )}
-            {isRateLimited && <span className="text-[var(--error)] font-medium">· Limited</span>}
+            {isRateLimited && <span className="text-[var(--error)] font-medium">Limited</span>}
           </button>
         )}
 
@@ -547,7 +569,7 @@ export function StatusBar() {
               <div className="rounded-xl glass-well p-2.5">
                 <div className="text-[11px] text-[var(--muted-foreground)]">Est. Cost / Turns</div>
                 <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
-                  ${modelUsage.sessionCostUsd.toFixed(4)} · {modelUsage.turns}t
+                  ${modelUsage.sessionCostUsd.toFixed(4)} ({modelUsage.turns}t)
                 </div>
               </div>
             </div>

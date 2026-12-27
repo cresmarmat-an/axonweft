@@ -33,7 +33,7 @@ const SNAPSHOTS_DIR: &str = "snapshots";
 const TURN_CHECKPOINTS_DIR: &str = "turn_checkpoints";
 const TURN_BLOBS_DIR: &str = "blobs";
 const MAX_CHECKPOINT_BLOB_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_CHECKPOINT_FILES: usize = 8_000;
+const MAX_CHECKPOINT_FILES: usize = 50_000;
 const MAX_RETAINED_TURN_CHECKPOINTS: usize = 40;
 const GLOBAL_CONFIG_FILE: &str = "config.json";
 
@@ -717,7 +717,7 @@ pub fn reconcile_interrupted_state_on_open(
                 timestamp: Utc::now().to_rfc3339(),
                 role: "assistant".to_string(),
                 text: partial_text,
-                meta: Some(format!("{provider} / {model} · Interrupted")),
+                meta: Some(format!("{provider} / {model} (Interrupted)")),
                 scope_node_title: sess.messages.last().and_then(|m| m.scope_node_title.clone()),
                 attachments: Vec::new(),
                 thinking_text,
@@ -741,6 +741,9 @@ pub fn reconcile_interrupted_state_on_open(
                 duration_ms: None,
                 diff: None,
                 flow_patch: None,
+                verification_badge: None,
+                clarify_prompt: None,
+                impact_report: None,
             };
             sess.messages.push(recovered);
             sess.updated_at = Utc::now().to_rfc3339();
@@ -905,6 +908,8 @@ struct TurnCheckpointManifest {
     files: BTreeMap<String, String>,
     #[serde(default)]
     large_files: Vec<String>,
+    #[serde(default)]
+    git_stash_ref: Option<String>,
 }
 
 fn is_ignored_checkpoint_dir(name: &str) -> bool {
@@ -1004,6 +1009,7 @@ pub fn create_turn_checkpoint(root: &Path, graph: &FlowGraph) -> AxonResult<Stri
         files.insert(rel, hash);
     }
 
+    let git_stash_ref = capture_git_checkpoint(&canonical);
     let (workflows, active_workflow_id) = load_workflows(&canonical).unwrap_or_default();
     let short_id = Uuid::new_v4().simple().to_string();
     let id = format!(
@@ -1019,6 +1025,7 @@ pub fn create_turn_checkpoint(root: &Path, graph: &FlowGraph) -> AxonResult<Stri
         active_workflow_id,
         files,
         large_files,
+        git_stash_ref,
     };
     let bytes = serde_json::to_vec(&manifest)?;
     atomic_write_bytes(&cp_dir.join(format!("{id}.json")), &bytes)?;
@@ -1138,6 +1145,16 @@ pub fn restore_turn_checkpoint(root: &Path, checkpoint_id: &str) -> AxonResult<T
         if !target.exists() {
             let _ = run_probe_command("git", &["checkout", "--", rel], Some(&canonical), 6);
             if target.exists() {
+                restored_files += 1;
+            }
+        }
+    }
+
+    if restored_files == 0 && manifest.files.is_empty() {
+        if let Some(git_ref) = manifest.git_stash_ref.as_deref() {
+            if run_probe_command("git", &["checkout", git_ref, "--", "."], Some(&canonical), 12)
+                .is_ok_and(|o| o.success)
+            {
                 restored_files += 1;
             }
         }
@@ -1457,6 +1474,9 @@ mod tests {
             duration_ms: None,
             diff: None,
             flow_patch: None,
+            verification_badge: None,
+            clarify_prompt: None,
+            impact_report: None,
         };
         append_chat_message(dir.path(), &msg).expect("append");
 
@@ -1630,6 +1650,9 @@ mod tests {
             duration_ms: None,
             diff: None,
             flow_patch: None,
+            verification_badge: None,
+            clarify_prompt: None,
+            impact_report: None,
         };
         let mut sessions = vec![default_chat_session(
             vec![user_msg],

@@ -1324,6 +1324,13 @@ mod tests {
             gate_expect_regex: None,
             subflow_id: None,
             guardrails: None,
+            breakpoint: false,
+            race_targets: Vec::new(),
+            critic_provider: None,
+            critic_model: None,
+            foreach_glob: None,
+            batch_size: None,
+            bound_folder: None,
             run_state: NodeRunState::Idle,
         };
 

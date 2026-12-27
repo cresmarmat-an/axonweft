@@ -10,32 +10,36 @@
   </p>
 
   <p>
-    One desktop app to chat, code, and run AI agent teams using your own AI tools and local models.
+    One Windows desktop app to map software visually, share one project memory across AI models, and build code with your own AI CLIs and offline local models.
   </p>
 </div>
 
 ---
 
 <p align="center">
+  <img src="assets/screenshots/axonweft-canvas.png" alt="Axonweft Architecture and Multi-AI Flow Canvas" width="100%" />
+</p>
+
+<p align="center">
   <img src="assets/screenshots/axonweft-workspace.png" alt="Axonweft Chat and Live Preview" width="100%" />
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/axonweft-team.png" alt="Axonweft Agent Team" width="100%" />
+  <img src="assets/screenshots/axonweft-review.png" alt="Axonweft Risk-First Review and Breaking Change Guard" width="100%" />
 </p>
 
 ## What Axonweft Can Do
 
-Axonweft puts all your AI models in one fast Windows app. You can chat for daily work, write code, or let a team of AI agents work on the same project together.
+Axonweft brings all your AI tools into one fast Windows app. Draw your software plan on a visual board, run different AI models together on the same project memory, and check every edit safely before you commit.
 
-- **Use any AI you already have:** Connect Claude, Antigravity, Codex, your own API keys, custom CLI tools, or offline local models (Ollama and LM Studio). If one AI hits its limit, Axonweft can switch to a backup AI automatically.
-- **5 simple views at the top:** Switch in one click between **Chat** (talk and see live previews), **Code** (files, editor, and terminal), **Team** (run several AI agents together), **Flows** (draw step-by-step plans on a visual board), and **Review** (check file changes and approve edits).
-- **Run a custom AI Team:** Pick built-in helpers (Architect, UI Builder, Backend Builder, Security Breaker, QA Tester) or create your own. Each agent works safely on its own branch, and you can pause, guide, or change its model while it runs, then merge the finished work.
-- **Live Preview while chatting:** When AI builds a web page, SVG graphic, or diagram, see it live beside your chat and ask for quick changes.
-- **Works with or without code folders:** Open any code repo, or create simple **Projects** for notes, PDFs, images, and everyday chats without needing Git.
-- **Voice, screen capture, and Quick Ask:** Press `Alt+Shift+Space` from anywhere on Windows to open **Quick Ask**, talk hands-free with **Live Voice** (offline Whisper speech-to-text), draw on screenshots for AI, or attach text from another open app.
-- **Built-in developer tools:** Includes a code editor with live error checks and local autocomplete, split terminals, a built-in web browser, API tester, SQLite viewer, Git branches and PR review, scheduled auto tasks, and a standalone CLI (`axonweft-cli`).
-- **Private and safe by default:** Hide secrets and API keys before prompts leave your PC, turn on **Local Only** mode to block all cloud AI, undo any AI turn cleanly, and optionally approve tasks from your phone on the same Wi-Fi.
+- **Use any AI you already have:** Connect Claude, Antigravity, Codex, your own API keys, custom CLI tools, or offline local models (Ollama and LM Studio). If one AI hits its limit, Axonweft switches to a backup AI automatically.
+- **4 clean views at the top:** Switch in one click between **Canvas** (visual architecture flows and parallel AI teams), **Chat** (talk, tag files, and view live previews), **Code** (fast file tree, editor, and split terminals), and **Review** (risk-first diffs, breaking-change checks, branches, and rollback checkpoints).
+- **Live Architecture and Multi-AI Canvas:** Wire nodes for planning, coding, review, race comparisons, builder/critic loops, and zero-token shell test gates. Parallel nodes run in isolated Git worktrees, only changed nodes re-run when cached, and you can set breakpoints, step node by node, or click any wire to inspect and pin its data packet.
+- **Shared project memory built for large repositories:** Pin important rules and facts to your project so every AI model remembers them, with automatic warnings when linked files change. Built for massive repos with virtualized file trees, monorepo folder scoping, pre-edit caller and test impact checks, and SQL/schema breaking-change warnings.
+- **Chat with Live Preview and point-and-click Inspect:** Preview web pages, SVGs, and Mermaid diagrams right beside chat, click any element on screen to ask for targeted UI fixes, or click **Draft on Canvas** to turn a chat idea into a runnable visual flow.
+- **Works with or without code folders:** Open any Git repository, or create simple **Projects** for notes, PDFs, images, and everyday chats.
+- **Voice, screen capture, and Quick Ask:** Press `Alt+Shift+Space` from anywhere on Windows to open **Quick Ask**, dictate hands-free with offline Whisper speech-to-text, or annotate screenshots for AI.
+- **Private and safe by default:** Hide secrets and API keys before prompts leave your PC, turn on **Local Only** mode to block all cloud AI, undo any AI turn cleanly, and run automated flows headless with `axonweft-cli`.
 
 ## Installation (Windows x64)
 
@@ -56,7 +60,7 @@ irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/instal
 Install a specific version or show the setup window:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.3.0 -Interactive
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.4.0 -Interactive
 ```
 
 Uninstall via PowerShell:

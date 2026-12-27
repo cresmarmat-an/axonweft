@@ -15,8 +15,10 @@ pub mod memory;
 pub mod orchestrator;
 pub mod privacy;
 pub mod process;
+pub mod project_db;
 pub mod projects;
 pub mod remote;
+pub mod safety_guards;
 pub mod scheduler;
 pub mod security;
 pub mod skills;
@@ -108,8 +110,19 @@ use crate::storage::{
     restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
     save_chat_sessions, save_global_config, save_graph, save_project_config, save_workflows,
 };
+use crate::project_db::{
+    delete_pinned_fact as db_delete_pinned_fact, invalidate_node_cache as db_invalidate_node_cache,
+    list_pinned_facts as db_list_pinned_facts, load_wire_packets as db_load_wire_packets,
+    refresh_pinned_fact_hashes as db_refresh_pinned_fact, update_wire_packet as db_update_wire_packet,
+    upsert_pinned_fact as db_upsert_pinned_fact,
+};
+use crate::safety_guards::{
+    analyze_change_impact as sg_analyze_change_impact,
+    detect_schema_breaking_changes as sg_detect_schema_breaking_changes,
+};
 use crate::symbols::{
-    find_related_files, index_workspace_symbols, reverse_map_workspace_to_graph,
+    check_canvas_architecture_boundaries as sym_check_arch_boundaries, find_related_files,
+    index_workspace_symbols, reverse_map_workspace_to_graph,
 };
 use crate::system_info::{
     capture_screen_region_png_base64, detect_system_hardware, list_wsl_distros,
@@ -145,21 +158,23 @@ use crate::swarm::{
     SwarmManager,
 };
 use crate::types::{
-    AdversarialResult, AgentPersona, ApiProviderTestResult, BackgroundTaskInfo, BrowserFetchResult,
-    ChatAttachment, ChatMessage, ChatSession, CodeIndexStatus, CodeSymbol, CompareArenaResult,
-    CompareModelTarget, CompiledSpec, CustomApiProviderConfig, CustomCliConfig,
-    CustomCliTestResult, DependencyAuditIssue, DesktopContextSnapshot, DesktopWindowInfo,
-    EnvCheckEntry, FileEntry, FilePreview, FlowContinuationState, FlowGraph, FlowNode,
-    GeneralProject, GitBranchInfo, GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary,
-    HttpPlaygroundRequest, HttpPlaygroundResponse, JuryResult, LocalAiActionResult,
-    LocalAiEndpointStatus, LspHoverInfo, LspServerStatus, McpProbeResult, McpServerConfig,
-    MediaFilePayload, MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, ProjectConfig,
+    AdversarialResult, AgentPersona, ApiProviderTestResult, ArchitectureViolation,
+    BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession,
+    CodeIndexStatus, CodeSymbol, CompareArenaResult, CompareModelTarget, CompiledSpec,
+    CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult, DependencyAuditIssue,
+    DesktopContextSnapshot, DesktopWindowInfo, EnvCheckEntry, FileEntry, FilePreview,
+    FlowContinuationState, FlowDebugState, FlowGraph, FlowNode, GeneralProject, GitBranchInfo,
+    GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary, HttpPlaygroundRequest,
+    HttpPlaygroundResponse, ImpactReport, JuryResult, LocalAiActionResult, LocalAiEndpointStatus,
+    LspHoverInfo, LspServerStatus, McpProbeResult, McpServerConfig, MediaFilePayload,
+    MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, PinnedFact, ProjectConfig,
     ProjectMemory, ProviderDetection, ProviderQuotaUsage, RemoteCompanionConfig,
-    RemoteCompanionStatus, RunManifest, RunRecord, SearchMatch, SemanticCodeChunk, SkillInfo,
-    SnapshotMeta, SqliteQueryResult, SqliteTableSummary, StagedUpdateInfo, SubagentRunSummary,
-    SubagentSpec, SwarmMergeReport, SwarmRun, SystemHardwareInfo, TelemetrySummary, TimelineEntry,
-    TurnRevertResult, UpdateCheckResult, VoiceRecordingResult, WebhookConfig, WorkflowCanvas,
-    WorkspaceDiagnostic, WorkspaceLoadResult, WslDistroInfo,
+    RemoteCompanionStatus, RunManifest, RunRecord, SchemaSafetyIssue, SearchMatch,
+    SemanticCodeChunk, SkillInfo, SnapshotMeta, SqliteQueryResult, SqliteTableSummary,
+    StagedUpdateInfo, SubagentRunSummary, SubagentSpec, SwarmMergeReport, SwarmRun,
+    SystemHardwareInfo, TelemetrySummary, TimelineEntry, TurnRevertResult, UpdateCheckResult,
+    VoiceRecordingResult, WebhookConfig, WirePacket, WorkflowCanvas, WorkspaceDiagnostic,
+    WorkspaceLoadResult, WslDistroInfo,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
@@ -935,6 +950,7 @@ async fn send_chat_turn(
     pinned_agents: Option<Vec<String>>,
     worktree_id: Option<String>,
     tagged_doc_ids: Option<Vec<String>>,
+    draft_on_canvas: Option<bool>,
 ) -> AxonResult<ChatMessage> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
@@ -959,6 +975,7 @@ async fn send_chat_turn(
             pinned_agents.unwrap_or_default(),
             worktree_id,
             tagged_doc_ids.unwrap_or_default(),
+            draft_on_canvas.unwrap_or(false),
         )
         .await
 }
@@ -1006,6 +1023,7 @@ async fn execute_flow_run(
     workflow_id: Option<String>,
     workflow_name: Option<String>,
     resume_continuation: Option<bool>,
+    dirty_only: Option<bool>,
 ) -> AxonResult<RunRecord> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     if !plan_only {
@@ -1022,8 +1040,95 @@ async fn execute_flow_run(
             workflow_id,
             workflow_name,
             resume_continuation.unwrap_or(false),
+            dirty_only.unwrap_or(false),
         )
         .await
+}
+
+#[tauri::command]
+fn flow_debug_control(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> FlowDebugState {
+    state.engine.debug_control(&app, &action)
+}
+
+#[tauri::command]
+fn get_wire_packets(folder_path: String, workflow_id: String) -> AxonResult<Vec<WirePacket>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_load_wire_packets(&root, &workflow_id)
+}
+
+#[tauri::command]
+fn save_wire_packet_override(
+    app: AppHandle,
+    folder_path: String,
+    workflow_id: String,
+    edge_id: String,
+    payload_json: String,
+    pinned: bool,
+) -> AxonResult<WirePacket> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    let updated = db_update_wire_packet(&root, &workflow_id, &edge_id, &payload_json, pinned)?;
+    let _ = app.emit("flow://wire-packet", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn invalidate_flow_cache(folder_path: String, workflow_id: String) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_invalidate_node_cache(&root, &workflow_id)
+}
+
+#[tauri::command]
+fn check_architecture_boundaries(
+    folder_path: String,
+    graph: FlowGraph,
+) -> AxonResult<Vec<ArchitectureViolation>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    sym_check_arch_boundaries(&root, &graph)
+}
+
+#[tauri::command]
+fn analyze_files_impact(folder_path: String, files: Vec<String>) -> AxonResult<ImpactReport> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    sg_analyze_change_impact(&root, &files)
+}
+
+#[tauri::command]
+fn check_schema_breaking_changes(folder_path: String) -> AxonResult<Vec<SchemaSafetyIssue>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    sg_detect_schema_breaking_changes(&root)
+}
+
+#[tauri::command]
+fn list_pinned_facts(folder_path: String) -> AxonResult<Vec<PinnedFact>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_list_pinned_facts(&root)
+}
+
+#[tauri::command]
+fn upsert_pinned_fact(
+    folder_path: String,
+    statement: String,
+    category: String,
+    linked_files: Vec<String>,
+) -> AxonResult<PinnedFact> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_upsert_pinned_fact(&root, &statement, &category, linked_files, "user")
+}
+
+#[tauri::command]
+fn refresh_pinned_fact(folder_path: String, fact_id: String) -> AxonResult<Vec<PinnedFact>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_refresh_pinned_fact(&root, &fact_id)
+}
+
+#[tauri::command]
+fn delete_pinned_fact(folder_path: String, fact_id: String) -> AxonResult<Vec<PinnedFact>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    db_delete_pinned_fact(&root, &fact_id)
 }
 
 #[tauri::command]
@@ -2114,6 +2219,17 @@ pub fn run() {
             get_remote_companion_status,
             start_remote_companion,
             stop_remote_companion,
+            flow_debug_control,
+            get_wire_packets,
+            save_wire_packet_override,
+            invalidate_flow_cache,
+            check_architecture_boundaries,
+            analyze_files_impact,
+            check_schema_breaking_changes,
+            list_pinned_facts,
+            upsert_pinned_fact,
+            refresh_pinned_fact,
+            delete_pinned_fact,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Axonweft");

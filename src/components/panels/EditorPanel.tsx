@@ -21,7 +21,7 @@ import {
   RotateCcw,
   Save,
   Search,
-  Sparkles,
+  Code2 as EditActionIcon,
   Terminal,
   Trash2,
   Undo2,
@@ -1050,7 +1050,7 @@ export function EditorPanel() {
                 onClick={askAiReviewFileDiff}
                 className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--accent)] inline-flex items-center gap-1"
               >
-                <Sparkles size={11} strokeWidth={1.75} />
+                <EditActionIcon size={11} strokeWidth={1.75} />
                 <span>Review with AI</span>
               </button>
               <button

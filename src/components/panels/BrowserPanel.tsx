@@ -552,7 +552,7 @@ export function BrowserPanel() {
                 <Globe size={18} strokeWidth={1.5} className="opacity-50" />
                 <div className="font-mono text-foreground/80 truncate max-w-md">
                   {resizingSash || draggingFrameWidth
-                    ? `Resizing Browser · ${measuredDims.w} x ${measuredDims.h} · ${tabZoomPct}%`
+                    ? `Resizing Browser (${measuredDims.w} x ${measuredDims.h}, ${tabZoomPct}%)`
                     : overlayBlocked
                       ? 'Browser paused while menu or modal is open'
                       : activeTab.url}
@@ -599,7 +599,7 @@ export function BrowserPanel() {
                   </span>
                 </div>
                 <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
-                  {activeTab.fetchResult.finalUrl} · {activeTab.fetchResult.contentType}
+                  {activeTab.fetchResult.finalUrl} ({activeTab.fetchResult.contentType})
                 </div>
               </div>
 

@@ -822,7 +822,7 @@ export function CommandPaletteModal() {
 
         {!isCommandQuery && rootPath && (
           <div className="px-4 py-2 bg-white/[0.02] flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]">
-            <span>Enter: open in Editor · Shift+Enter: tag in Chat</span>
+            <span>Enter: open in Editor | Shift+Enter: tag in Chat</span>
             <span>&gt; for commands</span>
           </div>
         )}

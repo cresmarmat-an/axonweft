@@ -1040,7 +1040,7 @@ export function SettingsModal() {
                             <span>axonweft (Built-in Harness MCP)</span>
                           </div>
                           <div className="text-[11px] text-[var(--muted-foreground)] truncate">
-                            browser_open · browser_fetch · browser_capture · symbols_search · diagnostics · terminal_run · task_*
+                            browser_open, browser_fetch, browser_capture, symbols_search, diagnostics, terminal_run, task_*
                           </div>
                         </div>
                         <span className="px-1.5 py-0.5 rounded bg-[var(--card)] font-mono text-[11px] text-[var(--success)] shrink-0">

@@ -325,11 +325,11 @@ pub async fn send_webhook_notification(
         ));
     }
 
-    let formatted = format!("**Axonweft · {title}**\n{message}");
+    let formatted = format!("**Axonweft: {title}**\n{message}");
     let payload = if url.contains("discord.com/api/webhooks") || url.contains("discordapp.com/api/webhooks") {
         serde_json::json!({ "content": formatted })
     } else if url.contains("hooks.slack.com") {
-        serde_json::json!({ "text": format!("*Axonweft · {title}*\n{message}") })
+        serde_json::json!({ "text": format!("*Axonweft: {title}*\n{message}") })
     } else {
         serde_json::json!({
             "source": "axonweft",

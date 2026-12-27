@@ -37,7 +37,7 @@ export const PANEL_LABELS: Record<PanelId, string> = {
   review: 'Review',
   terminal: 'Terminal',
   browser: 'Browser',
-  canvas: 'Flows',
+  canvas: 'Canvas',
   memory: 'Memory',
   runs: 'Runs',
   inspector: 'Inspector',
@@ -49,7 +49,7 @@ export interface PanelPlacement {
   zone: ZoneId;
 }
 
-export const CURRENT_LAYOUT_VERSION = 6;
+export const CURRENT_LAYOUT_VERSION = 7;
 
 export interface DockLayoutSnapshot {
   layoutVersion?: number;
@@ -134,7 +134,7 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
     return {
       layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: {
-        chat: { open: true, zone: 'left' },
+        chat: { open: false, zone: 'left' },
         files: { open: false, zone: 'left' },
         editor: { open: false, zone: 'right' },
         swarm: { open: false, zone: 'center' },
@@ -147,9 +147,9 @@ function buildPreset(key: Exclude<PresetKey, 'custom'>): DockLayoutSnapshot {
         inspector: { open: false, zone: 'right' },
         spec: { open: false, zone: 'right' },
       },
-      activeTab: { left: 'chat', center: 'canvas', right: null, bottom: null },
+      activeTab: { left: null, center: 'canvas', right: null, bottom: null },
       zoneMode: { left: 'tabs', center: 'tabs', right: 'tabs', bottom: 'tabs' },
-      leftWidth: 410,
+      leftWidth: 380,
       rightWidth: 360,
       bottomHeight: 220,
     };
@@ -376,10 +376,11 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   canvasDrawerTab: null,
 
   setWorkspaceMode: (mode) => {
-    const preset: Exclude<PresetKey, 'custom'> = mode === 'chat' ? 'default' : mode;
+    const normalized: WorkspaceMode = mode === 'swarm' ? 'canvas' : mode;
+    const preset: Exclude<PresetKey, 'custom'> = normalized === 'chat' ? 'default' : normalized;
     set({
       ...buildPreset(preset),
-      activeMode: mode,
+      activeMode: normalized,
       activePreset: preset,
       maximizedPanel: null,
     });

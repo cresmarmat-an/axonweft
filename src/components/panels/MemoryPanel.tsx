@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   CheckCircle2,
@@ -7,12 +8,13 @@ import {
   Clock,
   FileCode2,
   Globe,
+  Layers,
   Lightbulb,
   Loader2,
+  Pin,
   Plus,
   RefreshCw,
   Save,
-  Sparkles,
   Trash2,
   User,
   X,
@@ -26,6 +28,11 @@ export function MemoryPanel() {
   const memory = useWorkspaceStore((s) => s.projectMemory);
   const personalMemory = useWorkspaceStore((s) => s.personalMemory);
   const pinnedDocs = useWorkspaceStore((s) => s.pinnedDocs);
+  const pinnedFacts = useWorkspaceStore((s) => s.pinnedFacts);
+  const refreshPinnedFacts = useWorkspaceStore((s) => s.refreshPinnedFacts);
+  const addPinnedFact = useWorkspaceStore((s) => s.addPinnedFact);
+  const verifyPinnedFact = useWorkspaceStore((s) => s.verifyPinnedFact);
+  const removePinnedFact = useWorkspaceStore((s) => s.removePinnedFact);
   const refreshPersonalMemory = useWorkspaceStore((s) => s.refreshPersonalMemory);
   const savePersonalMemory = useWorkspaceStore((s) => s.savePersonalMemory);
   const refreshPinnedDocs = useWorkspaceStore((s) => s.refreshPinnedDocs);
@@ -59,11 +66,14 @@ export function MemoryPanel() {
   const [docUrlDraft, setDocUrlDraft] = useState('');
   const [docTitleDraft, setDocTitleDraft] = useState('');
   const [pinningDoc, setPinningDoc] = useState(false);
+  const [factStatement, setFactStatement] = useState('');
+  const [factFiles, setFactFiles] = useState('');
 
   useEffect(() => {
     void refreshPersonalMemory();
     void refreshPinnedDocs();
-  }, [refreshPersonalMemory, refreshPinnedDocs, rootPath]);
+    void refreshPinnedFacts();
+  }, [refreshPersonalMemory, refreshPinnedDocs, refreshPinnedFacts, rootPath]);
 
   useEffect(() => {
     if (!personalMemory) return;
@@ -141,7 +151,7 @@ export function MemoryPanel() {
         <div className="flex items-center gap-1 rounded-lg glass-well p-0.5">
           {(
             [
-              { id: 'project', label: `Project (${completedTasks}/${memory.tasks.length})`, Icon: Sparkles },
+              { id: 'project', label: `Project (${completedTasks}/${memory.tasks.length})`, Icon: Layers },
               { id: 'personal', label: 'Personal', Icon: User },
               { id: 'docs', label: `@docs (${pinnedDocs.length})`, Icon: BookOpen },
             ] as const
@@ -306,7 +316,7 @@ export function MemoryPanel() {
                   <div className="min-w-0">
                     <div className="font-medium text-[var(--foreground)] truncate">{doc.title}</div>
                     <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
-                      {doc.url} · {(doc.byteSize / 1024).toFixed(1)} KB
+                      {doc.url} ({(doc.byteSize / 1024).toFixed(1)} KB)
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -345,7 +355,101 @@ export function MemoryPanel() {
         <section className="rounded-2xl glass-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5">
-              <Sparkles size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
+              <Pin size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
+              <span>Pinned Facts &amp; Invariants ({pinnedFacts.length})</span>
+            </div>
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              Never truncated, auto-checked against linked files
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_180px_auto] gap-2">
+            <input
+              type="text"
+              value={factStatement}
+              onChange={(ev) => setFactStatement(ev.target.value)}
+              placeholder="e.g. All payment mutations must check idempotency key first"
+              className="h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={factFiles}
+              onChange={(ev) => setFactFiles(ev.target.value)}
+              placeholder="Linked files (comma-separated)"
+              className="h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!factStatement.trim()}
+              onClick={async () => {
+                if (!factStatement.trim()) return;
+                const linked = factFiles
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                await addPinnedFact(factStatement.trim(), 'architecture', linked);
+                setFactStatement('');
+                setFactFiles('');
+              }}
+              className="h-8 px-3 rounded-xl glass-gem text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40"
+            >
+              <Plus size={12} />
+              <span>Pin</span>
+            </button>
+          </div>
+          {pinnedFacts.length > 0 && (
+            <div className="space-y-1.5">
+              {pinnedFacts.map((fact) => (
+                <div
+                  key={fact.id}
+                  className="rounded-xl glass-well px-3 py-2 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[var(--foreground)]">{fact.statement}</span>
+                      {fact.stale && (
+                        <span
+                          title={fact.staleReason ?? 'Linked file modified'}
+                          className="px-1.5 py-0.5 rounded bg-warning/20 text-[var(--warning)] font-mono text-[10px] inline-flex items-center gap-1"
+                        >
+                          <AlertTriangle size={10} />
+                          <span>Stale</span>
+                        </span>
+                      )}
+                    </div>
+                    {fact.linkedFiles.length > 0 && (
+                      <div className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                        {fact.linkedFiles.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {fact.stale && (
+                      <button
+                        type="button"
+                        onClick={() => void verifyPinnedFact(fact.id)}
+                        className="h-6 px-2 rounded-lg glass-pill text-[10.5px] text-[var(--success)]"
+                      >
+                        Verify
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void removePinnedFact(fact.id)}
+                      className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl glass-card p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5">
+              <Layers size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
               <span>Project Overview &amp; Goals</span>
             </div>
             {editingOverview ? (

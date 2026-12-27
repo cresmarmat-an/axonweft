@@ -22,34 +22,46 @@ use crate::git::git_head_sha;
 use crate::mcp_bridge::HarnessBridgeHandle;
 use crate::memory::{
     apply_mcp_memory_mutation, build_personal_memory_prompt_block,
-    build_project_memory_prompt_block, load_or_init_project_memory, load_personal_memory,
-    read_pinned_doc_text, reconcile_tasks_after_turn, record_turn_in_memory,
-    sync_flow_node_task_status, sync_plan_entries_to_memory,
+    build_project_memory_prompt_block, build_project_memory_prompt_block_with_root,
+    load_or_init_project_memory, load_personal_memory, reconcile_tasks_after_turn,
+    record_turn_in_memory, sync_flow_node_task_status, sync_plan_entries_to_memory,
 };
 use crate::orchestrator::{
     build_structured_handoff_json, evaluate_node_guardrails, execute_deterministic_gate,
-    pick_quota_failover_target, resolve_effective_provider_and_model,
+    pick_quota_failover_target, resolve_effective_provider_and_model, run_compare_arena,
 };
 use crate::privacy::{ensure_provider_allowed_by_privacy, ScrubContext};
 use crate::process::{configure_tokio_command, run_probe_command, JobProcessHandle};
+use crate::project_db::{
+    append_full_handoff_record, compute_node_cache_hash, is_node_cache_hit, load_wire_packets,
+    record_node_cache_hit, save_wire_packet, search_pinned_doc_chunks,
+};
+use crate::safety_guards::{
+    analyze_change_impact, format_impact_prompt_block, format_touched_files_only,
+    DeathSpiralDetector,
+};
 use crate::security::{canonicalize_inside_root, check_command_denied, check_path_denied};
 use crate::skills::build_active_skills_prompt;
 use crate::storage::{
     append_chat_message, append_run_record, clear_flow_continuation, clear_inflight_chat_turn,
     create_snapshot, create_turn_checkpoint, load_chat_messages, load_flow_continuation,
-    load_global_config, load_project_config, load_workflows, save_flow_continuation,
-    save_inflight_chat_turn, save_project_config, RunLockManager,
+    load_global_config, load_project_config, load_workflows, restore_snapshot,
+    save_flow_continuation, save_inflight_chat_turn, save_project_config, RunLockManager,
 };
 use crate::tasks::BackgroundTaskManager;
 use crate::timeline::{
     estimate_turn_cost_usd, record_telemetry, save_run_manifest, send_webhook_notification,
 };
 use crate::types::{
-    ActivityStep, AgentEvent, ApprovalMode, ChatAttachment, ChatMessage, DiffPayload,
-    ExecutionMode, FlowContinuationState, FlowEdge, FlowGraph, FlowNode, FlowPatch, HookEvent,
+    ActivityStep, AgentEvent, ApprovalMode, ChatAttachment, ChatMessage, ClarifyOption,
+    ClarifyPrompt, CompareModelTarget, DiffPayload, ExecutionMode, FlowContinuationState,
+    FlowDebugState, FlowEdge, FlowGraph, FlowNode, FlowPatch, HookEvent, ImpactReport,
     InFlightChatTurn, McpServerConfig, MemoryTurnDigest, NodeManifestEntry, NodePort, NodeRunState,
     NodeType, ProjectConfig, ProviderDetection, RunManifest, RunRecord, SubagentRunSummary,
-    SubagentSpec, TelemetryRecord, TurnInterruption, TurnSegment, WorkflowCanvas,
+    SubagentSpec, TelemetryRecord, TurnInterruption, TurnSegment, WirePacket, WorkflowCanvas,
+};
+use crate::worktree::{
+    create_worktree, isolated_worktree_env, merge_worktree_into_workspace, remove_worktree,
 };
 
 #[derive(Clone, Serialize)]
@@ -74,6 +86,10 @@ pub struct ExecutionEngine {
     active_turn_tx: Arc<Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>>,
     file_claims: Arc<AsyncMutex<HashSet<String>>>,
     file_claims_notify: Arc<Notify>,
+    debug_paused: Arc<Mutex<bool>>,
+    debug_step_mode: Arc<Mutex<bool>>,
+    debug_paused_node: Arc<Mutex<Option<String>>>,
+    debug_notify: Arc<Notify>,
     diagnostics: Arc<DiagnosticsLogger>,
     bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
     tasks: BackgroundTaskManager,
@@ -88,9 +104,111 @@ impl ExecutionEngine {
             active_turn_tx: Arc::new(Mutex::new(None)),
             file_claims: Arc::new(AsyncMutex::new(HashSet::new())),
             file_claims_notify: Arc::new(Notify::new()),
+            debug_paused: Arc::new(Mutex::new(false)),
+            debug_step_mode: Arc::new(Mutex::new(false)),
+            debug_paused_node: Arc::new(Mutex::new(None)),
+            debug_notify: Arc::new(Notify::new()),
             diagnostics,
             bridge: Arc::new(Mutex::new(None)),
             tasks,
+        }
+    }
+
+    pub fn debug_control(&self, app: &AppHandle, action: &str) -> FlowDebugState {
+        let mut paused = self.debug_paused.lock().map(|g| *g).unwrap_or(false);
+        let mut step_mode = self.debug_step_mode.lock().map(|g| *g).unwrap_or(false);
+        let mut paused_node = self
+            .debug_paused_node
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+
+        match action.trim().to_ascii_lowercase().as_str() {
+            "pause" => {
+                paused = true;
+                if let Ok(mut g) = self.debug_paused.lock() {
+                    *g = true;
+                }
+            }
+            "step" => {
+                step_mode = true;
+                paused = false;
+                paused_node = None;
+                if let Ok(mut g) = self.debug_step_mode.lock() {
+                    *g = true;
+                }
+                if let Ok(mut g) = self.debug_paused.lock() {
+                    *g = false;
+                }
+                if let Ok(mut g) = self.debug_paused_node.lock() {
+                    *g = None;
+                }
+                self.debug_notify.notify_waiters();
+            }
+            "continue" | "resume" => {
+                step_mode = false;
+                paused = false;
+                paused_node = None;
+                if let Ok(mut g) = self.debug_step_mode.lock() {
+                    *g = false;
+                }
+                if let Ok(mut g) = self.debug_paused.lock() {
+                    *g = false;
+                }
+                if let Ok(mut g) = self.debug_paused_node.lock() {
+                    *g = None;
+                }
+                self.debug_notify.notify_waiters();
+            }
+            _ => {}
+        }
+
+        let state = FlowDebugState {
+            paused,
+            paused_node_id: paused_node,
+            step_mode,
+            cached_node_ids: Vec::new(),
+        };
+        let _ = app.emit("flow://debug-state", &state);
+        state
+    }
+
+    async fn wait_if_debug_breakpoint(
+        &self,
+        app: &AppHandle,
+        node: &FlowNode,
+        cancel: &CancellationToken,
+        cached_node_ids: &[String],
+    ) -> bool {
+        let should_pause = node.breakpoint
+            || self.debug_paused.lock().map(|g| *g).unwrap_or(false)
+            || self.debug_step_mode.lock().map(|g| *g).unwrap_or(false);
+        if !should_pause {
+            return true;
+        }
+        if let Ok(mut g) = self.debug_paused.lock() {
+            *g = true;
+        }
+        if let Ok(mut g) = self.debug_paused_node.lock() {
+            *g = Some(node.id.clone());
+        }
+        emit_node_state(
+            app,
+            &node.id,
+            NodeRunState::WaitingApproval,
+            Some(format!("Paused at {}", node.title)),
+        );
+        let state = FlowDebugState {
+            paused: true,
+            paused_node_id: Some(node.id.clone()),
+            step_mode: self.debug_step_mode.lock().map(|g| *g).unwrap_or(false),
+            cached_node_ids: cached_node_ids.to_vec(),
+        };
+        let _ = app.emit("flow://debug-state", &state);
+
+        tokio::select! {
+            _ = cancel.cancelled() => false,
+            _ = self.debug_notify.notified() => true,
         }
     }
 
@@ -127,6 +245,16 @@ impl ExecutionEngine {
 
     pub fn stop_active(&self) -> bool {
         self.approvals.cancel_all();
+        if let Ok(mut g) = self.debug_paused.lock() {
+            *g = false;
+        }
+        if let Ok(mut g) = self.debug_step_mode.lock() {
+            *g = false;
+        }
+        if let Ok(mut g) = self.debug_paused_node.lock() {
+            *g = None;
+        }
+        self.debug_notify.notify_waiters();
         if let Ok(mut guard) = self.active_runs.lock() {
             if guard.is_empty() {
                 return false;
@@ -588,6 +716,7 @@ impl ExecutionEngine {
         pinned_agents: Vec<String>,
         worktree_id: Option<String>,
         tagged_doc_ids: Vec<String>,
+        draft_on_canvas: bool,
     ) -> AxonResult<ChatMessage> {
         let global = load_global_config()?;
         let exec_root = if let Some(ref wt_id) = worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -636,6 +765,9 @@ impl ExecutionEngine {
             duration_ms: None,
             diff: None,
             flow_patch: None,
+            verification_badge: None,
+            clarify_prompt: None,
+            impact_report: None,
         };
         if !isolated_session {
             append_chat_message(&root, &user_msg)?;
@@ -661,32 +793,59 @@ impl ExecutionEngine {
             .collect();
 
         let memory = load_or_init_project_memory(&root).unwrap_or_default();
-        let mut memory_block = build_project_memory_prompt_block(&memory);
+        let mut memory_block = build_project_memory_prompt_block_with_root(&root, &memory);
         if let Ok(pm) = load_personal_memory() {
             let pblock = build_personal_memory_prompt_block(&pm);
             if !pblock.is_empty() {
                 memory_block = format!("{pblock}{memory_block}");
             }
         }
+        if let Some(scope) = config.scope_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            memory_block.push_str(&format!(
+                "\n## Active Monorepo Scope\nFocus edits, search, and verification inside `{scope}` unless another package is explicitly required.\n\n"
+            ));
+        }
+        if config.strict_bugfix_tdd {
+            memory_block.push_str(
+                "\n## Strict Bugfix Verification Rule\nWhen fixing a bug, write or run a failing reproduction test first, then apply the fix and verify the test passes.\n\n",
+            );
+        }
+        if draft_on_canvas {
+            memory_block.push_str(
+                "\n## Draft on Canvas Mode Active\nDesign or update the visual architecture workflow first by returning a concrete `axonweft-flow-patch` JSON block with multi-stage nodes, typed inputs/outputs, file attachments, and verification gates before making broad code edits.\n\n",
+            );
+        }
         if global.desktop.semantic_index_enabled && user_prompt.trim().len() >= 10 {
             if let Some(sem_block) =
-                crate::code_index::build_semantic_context_block(&root, &user_prompt, 3200)
+                crate::code_index::build_semantic_context_block(&root, &user_prompt, 4800)
             {
                 memory_block = format!("{memory_block}\n{sem_block}");
             }
         }
         if !tagged_doc_ids.is_empty() {
-            let mut docs_section = String::from("## Session-Pinned External Docs (@docs)\n");
-            let mut added_docs = false;
-            for doc_id in tagged_doc_ids.iter().take(4) {
-                if let Some(txt) = read_pinned_doc_text(&root, doc_id) {
-                    docs_section.push_str(&format!("### Doc ({doc_id})\n{}\n\n", txt.chars().take(4000).collect::<String>()));
-                    added_docs = true;
-                }
-            }
-            if added_docs {
+            let docs_section = search_pinned_doc_chunks(&root, &tagged_doc_ids, &user_prompt, 12_000);
+            if !docs_section.is_empty() {
                 memory_block.push_str(&docs_section);
             }
+        }
+        let mut impact_targets: Vec<String> = tagged_files.clone();
+        if let Some(ref sn) = scoped_node {
+            for f in &sn.files {
+                if !impact_targets.contains(f) {
+                    impact_targets.push(f.clone());
+                }
+            }
+        }
+        let pre_edit_impact: Option<ImpactReport> =
+            if config.accuracy_mode && !impact_targets.is_empty() {
+                analyze_change_impact(&exec_root, &impact_targets)
+                    .ok()
+                    .filter(|r| !r.target_files.is_empty())
+            } else {
+                None
+            };
+        if let Some(ref report) = pre_edit_impact {
+            memory_block.push_str(&format_impact_prompt_block(report));
         }
         let before_fp = capture_workspace_file_fingerprints(&exec_root);
 
@@ -1200,15 +1359,18 @@ impl ExecutionEngine {
             if !steps.is_empty() {
                 parts.push(format!("{} tool calls", steps.len()));
             }
-            Some(parts.join(" · "))
+            Some(parts.join(" / "))
         };
 
-        let cleaned_text = strip_flow_patch_fences(&sanitized_response);
+        let clarify_prompt = extract_clarify_prompt(&sanitized_response);
+        let mut cleaned_text = strip_clarify_fences(&strip_flow_patch_fences(&sanitized_response));
         let cleaned_segments: Vec<TurnSegment> = segments
             .into_iter()
             .filter_map(|seg| match seg {
                 TurnSegment::Text { id, text } => {
-                    let stripped = strip_flow_patch_fences(&strip_leaked_internal_prompt(&text));
+                    let stripped = strip_clarify_fences(&strip_flow_patch_fences(
+                        &strip_leaked_internal_prompt(&text),
+                    ));
                     if stripped.trim().is_empty() {
                         None
                     } else {
@@ -1235,6 +1397,80 @@ impl ExecutionEngine {
 
         let after_fp = capture_workspace_file_fingerprints(&exec_root);
         let touched_files = diff_workspace_fingerprints(&before_fp, &after_fp);
+
+        if config.auto_format_touched && !touched_files.is_empty() {
+            format_touched_files_only(&exec_root, &touched_files);
+        }
+
+        let mut verification_badge: Option<String> = None;
+        if interrupted.is_none() && !touched_files.is_empty() {
+            let verify_cmd = config.verify_command.trim();
+            if !verify_cmd.is_empty() && check_command_denied(verify_cmd, &config.deny_rules).is_none() {
+                match execute_deterministic_gate(&exec_root, verify_cmd, None, &config.deny_rules, 90).await {
+                    Ok((true, _, _)) => {
+                        verification_badge = Some(format!("Verified: {verify_cmd}"));
+                    }
+                    Ok((false, code, _)) => {
+                        verification_badge = Some(format!(
+                            "Check failed (exit {}): {verify_cmd}",
+                            code.unwrap_or(-1)
+                        ));
+                    }
+                    Err(_) => {
+                        verification_badge = Some("Not tested".to_string());
+                    }
+                }
+            } else {
+                verification_badge = Some(format!(
+                    "Edited {} {} (not tested)",
+                    touched_files.len(),
+                    if touched_files.len() == 1 { "file" } else { "files" }
+                ));
+            }
+
+            if config.second_opinion_verifier {
+                let (rev_provider, rev_model) =
+                    resolve_effective_provider_and_model(&global, &config, None, None, Some("reviewer"));
+                if ensure_provider_allowed_by_privacy(&global, &rev_provider).is_ok() {
+                    let rev_prompt = format!(
+                        "Read-only Second-Opinion Review. Inspect modified files: {}. Report only real bugs, regressions, or missing edge cases in 3 concise bullet points, or write 'LGTM' if clean.",
+                        touched_files.join(", ")
+                    );
+                    let rev_req = build_backend_request(
+                        &exec_root,
+                        &config,
+                        &global,
+                        &rev_provider,
+                        &rev_model,
+                        rev_prompt,
+                        true,
+                        Vec::new(),
+                    );
+                    let (rtx, _rrx) = mpsc::unbounded_channel::<AgentEvent>();
+                    let rcancel = CancellationToken::new();
+                    let rjob = JobProcessHandle::new_kill_on_close();
+                    if let Ok(rev_out) =
+                        execute_backend_request(rev_req, rtx, self.approvals.clone(), rjob, rcancel).await
+                    {
+                        let rev_clean = strip_leaked_internal_prompt(&rev_out).trim().to_string();
+                        if !rev_clean.is_empty() && !rev_clean.eq_ignore_ascii_case("lgtm") {
+                            cleaned_text.push_str(&format!(
+                                "\n\n### Second-Opinion Review ({rev_provider})\n{rev_clean}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let final_impact = pre_edit_impact.or_else(|| {
+            if config.accuracy_mode && !touched_files.is_empty() {
+                analyze_change_impact(&exec_root, &touched_files).ok()
+            } else {
+                None
+            }
+        });
+
         let scoped_node_pair = scoped_node
             .as_ref()
             .map(|n| (n.id.as_str(), n.title.as_str()));
@@ -1281,7 +1517,7 @@ impl ExecutionEngine {
             timestamp: Utc::now().to_rfc3339(),
             role: "assistant".to_string(),
             text: cleaned_text.clone(),
-            meta: Some(meta_parts.join(" · ")),
+            meta: Some(meta_parts.join(" | ")),
             scope_node_title: scoped_node.as_ref().map(|n| n.title.clone()),
             attachments: Vec::new(),
             thinking_text: thinking_opt,
@@ -1293,6 +1529,9 @@ impl ExecutionEngine {
             duration_ms: Some(elapsed_ms),
             diff: last_diff,
             flow_patch,
+            verification_badge,
+            clarify_prompt,
+            impact_report: final_impact,
         };
         append_chat_message(&root, &assistant_msg)?;
 
@@ -1336,6 +1575,7 @@ impl ExecutionEngine {
         workflow_id: Option<String>,
         workflow_name: Option<String>,
         resume_continuation: bool,
+        dirty_only: bool,
     ) -> AxonResult<RunRecord> {
         let global = load_global_config()?;
         let config = load_project_config(&root)?;
@@ -1383,7 +1623,7 @@ impl ExecutionEngine {
         let mut manifest_nodes: Vec<NodeManifestEntry> = Vec::new();
         let mut structured_handoffs: Vec<serde_json::Value> = Vec::new();
         let mut memory_block = load_or_init_project_memory(&root)
-            .map(|m| build_project_memory_prompt_block(&m))
+            .map(|m| build_project_memory_prompt_block_with_root(&root, &m))
             .unwrap_or_default();
         if let Ok(pm) = load_personal_memory() {
             let pblock = build_personal_memory_prompt_block(&pm);
@@ -1542,7 +1782,15 @@ impl ExecutionEngine {
         }
 
         let mut prev_failure_fingerprint: Option<String> = None;
+        let mut death_spiral = DeathSpiralDetector::default();
         let mut repair_context: Option<String> = None;
+        let mut edge_packets: HashMap<String, WirePacket> = load_wire_packets(&root, &wf_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.edge_id.clone(), p))
+            .collect();
+        let mut activated_ports: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut cached_node_ids: Vec<String> = Vec::new();
 
         for attempt in 1..=max_attempts {
             cont_state.verify_attempt = attempt;
@@ -1710,7 +1958,7 @@ impl ExecutionEngine {
                                     timestamp: Utc::now().to_rfc3339(),
                                     role: "assistant".to_string(),
                                     text,
-                                    meta: Some(format!("{kind} · {provider_id} / {model_name}")),
+                                    meta: Some(format!("{kind} | {provider_id} / {model_name}")),
                                     scope_node_title: None,
                                     attachments: Vec::new(),
                                     thinking_text: None,
@@ -1722,6 +1970,9 @@ impl ExecutionEngine {
                                     duration_ms: None,
                                     diff: None,
                                     flow_patch: None,
+                                    verification_badge: None,
+                                    clarify_prompt: None,
+                                    impact_report: None,
                                 },
                             );
                         }
@@ -1753,6 +2004,10 @@ impl ExecutionEngine {
                     let total = ordered_nodes.len();
                     let mut dag_aborted = false;
                     let mut retry_counts: HashMap<String, u8> = HashMap::new();
+                    let mut node_order_pos: HashMap<String, usize> = HashMap::new();
+                    for (pos, n) in ordered_nodes.iter().enumerate() {
+                        node_order_pos.insert(n.id.clone(), pos);
+                    }
                     let mut idx = start_idx;
 
                     while idx < ordered_nodes.len() {
@@ -1763,9 +2018,518 @@ impl ExecutionEngine {
                             continue;
                         }
 
+                        /* Conditional branch routing: skip node if all upstream forward edges come from executed nodes and none fired an active port. */
+                        let incoming_forward: Vec<&FlowEdge> = graph
+                            .edges
+                            .iter()
+                            .filter(|e| {
+                                e.target == node.id
+                                    && node_order_pos
+                                        .get(&e.source)
+                                        .is_some_and(|&src_pos| src_pos < idx)
+                            })
+                            .collect();
+                        if !incoming_forward.is_empty()
+                            && incoming_forward
+                                .iter()
+                                .all(|e| activated_ports.contains_key(&e.source))
+                        {
+                            let any_active = incoming_forward.iter().any(|e| {
+                                activated_ports.get(&e.source).is_some_and(|ports| {
+                                    ports.iter().any(|p| p.eq_ignore_ascii_case(&e.source_port))
+                                })
+                            });
+                            if !any_active {
+                                emit_node_state(
+                                    &app,
+                                    &node.id,
+                                    NodeRunState::Idle,
+                                    Some("Skipped branch".to_string()),
+                                );
+                                idx += 1;
+                                continue;
+                            }
+                        }
+
+                        let incoming_packets: Vec<WirePacket> = graph
+                            .edges
+                            .iter()
+                            .filter(|e| e.target == node.id)
+                            .filter_map(|e| edge_packets.get(&e.id).cloned())
+                            .collect();
+
+                        let node_cache_hash =
+                            compute_node_cache_hash(&root, node, &incoming_packets, &graph.frames);
+                        if dirty_only
+                            && !node.breakpoint
+                            && is_node_cache_hit(&root, &wf_id, &node.id, &node_cache_hash)
+                        {
+                            cached_node_ids.push(node.id.clone());
+                            emit_node_state(
+                                &app,
+                                &node.id,
+                                NodeRunState::Verified,
+                                Some("Cached".to_string()),
+                            );
+                            let default_ports: Vec<String> = node
+                                .resolved_outputs()
+                                .into_iter()
+                                .map(|p| p.id)
+                                .collect();
+                            let fired = if default_ports.is_empty() {
+                                vec!["out".to_string()]
+                            } else {
+                                vec![default_ports[0].clone()]
+                            };
+                            activated_ports
+                                .entry(node.id.clone())
+                                .or_default()
+                                .extend(fired.iter().cloned());
+                            emit_and_store_outgoing_packets(
+                                &app,
+                                &root,
+                                &wf_id,
+                                &graph,
+                                node,
+                                &fired,
+                                "Reused verified cached stage",
+                                serde_json::json!({ "cached": true, "nodeId": node.id }),
+                                &[],
+                                &mut edge_packets,
+                            );
+                            completed_node_ids.push(node.id.clone());
+                            idx += 1;
+                            continue;
+                        }
+
+                        if !self
+                            .wait_if_debug_breakpoint(&app, node, &cancel, &cached_node_ids)
+                            .await
+                        {
+                            status = "Stopped".to_string();
+                            emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
+                            dag_aborted = true;
+                            break;
+                        }
+
                         let eff_ctx = resolve_effective_node_context(node, &graph.frames);
                         let exec_kind = node.execution_kind.trim().to_ascii_lowercase();
                         let node_started = std::time::Instant::now();
+
+                        /* Parallel Fork Wave execution in isolated Git worktrees for 2..=4 independent adjacent AI stages. */
+                        if exec_kind == "ai" && git_head_before.is_some() && !node.breakpoint {
+                            let mut wave_indices = vec![idx];
+                            for look in (idx + 1)..ordered_nodes.len().min(idx + 4) {
+                                let cand = &ordered_nodes[look];
+                                if completed_node_ids.iter().any(|id| id == &cand.id)
+                                    || cand.breakpoint
+                                    || !cand.execution_kind.eq_ignore_ascii_case("ai")
+                                {
+                                    break;
+                                }
+                                let depends_on_wave = graph.edges.iter().any(|e| {
+                                    e.target == cand.id
+                                        && wave_indices.iter().any(|&wi| ordered_nodes[wi].id == e.source)
+                                });
+                                if depends_on_wave {
+                                    break;
+                                }
+                                wave_indices.push(look);
+                            }
+
+                            if wave_indices.len() >= 2 {
+                                let mut created_worktrees: Vec<(usize, String, PathBuf)> = Vec::new();
+                                let mut wt_ok = true;
+                                for &wi in &wave_indices {
+                                    let wnode = &ordered_nodes[wi];
+                                    match create_worktree(&root, &wnode.title) {
+                                        Ok(info) => {
+                                            let _ = isolated_worktree_env(&root, &info.id);
+                                            created_worktrees.push((wi, info.id, PathBuf::from(info.path)));
+                                        }
+                                        Err(_) => {
+                                            wt_ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                if wt_ok && created_worktrees.len() == wave_indices.len() {
+                                    let mut wave_futs = Vec::new();
+                                    for (wi, wt_id, wt_path) in &created_worktrees {
+                                        let wnode = ordered_nodes[*wi].clone();
+                                        let w_ctx = resolve_effective_node_context(&wnode, &graph.frames);
+                                        let (w_prov, w_model) = resolve_effective_provider_and_model(
+                                            &global,
+                                            &config,
+                                            Some(&wnode),
+                                            Some(&w_ctx),
+                                            None,
+                                        );
+                                        emit_node_state(
+                                            &app,
+                                            &wnode.id,
+                                            NodeRunState::Running,
+                                            Some(format!("Parallel fork ({w_prov})")),
+                                        );
+                                        let mut eff_n = wnode.clone();
+                                        eff_n.contract = interpolate_variables(&wnode.contract, &graph.variables);
+                                        eff_n.files = w_ctx.files.clone();
+                                        let prompt = build_dag_node_handoff(
+                                            &spec.hash,
+                                            &eff_n,
+                                            &handoff_summaries,
+                                            &memory_block,
+                                        );
+                                        let req = build_backend_request(
+                                            wt_path,
+                                            &config,
+                                            &global,
+                                            &w_prov,
+                                            &w_model,
+                                            prompt,
+                                            false,
+                                            self.effective_mcp_servers(&config),
+                                        );
+                                        let approvals = self.approvals.clone();
+                                        let job_c = job.clone();
+                                        let cancel_c = cancel.clone();
+                                        let wt_id_c = wt_id.clone();
+                                        let wt_path_c = wt_path.clone();
+                                        let wi_val = *wi;
+                                        wave_futs.push(async move {
+                                            let before_w = capture_workspace_file_fingerprints(&wt_path_c);
+                                            let (tx, _rx) = mpsc::unbounded_channel::<AgentEvent>();
+                                            let res = execute_backend_request(req, tx, approvals, job_c, cancel_c).await;
+                                            let after_w = capture_workspace_file_fingerprints(&wt_path_c);
+                                            let touched = diff_workspace_fingerprints(&before_w, &after_w);
+                                            (wi_val, wt_id_c, w_prov, w_model, res, touched)
+                                        });
+                                    }
+
+                                    let wave_results = join_all(wave_futs).await;
+                                    let mut merged_files: HashSet<String> = HashSet::new();
+                                    let mut wave_failed = false;
+
+                                    for (wi, wt_id, w_prov, w_model, res, touched) in wave_results {
+                                        let wnode = &ordered_nodes[wi];
+                                        if !used_providers.contains(&w_prov) {
+                                            used_providers.push(w_prov.clone());
+                                        }
+                                        match res {
+                                            Ok(out_txt) => {
+                                                let clean_out = strip_leaked_internal_prompt(&out_txt);
+                                                let has_overlap = touched.iter().any(|f| merged_files.contains(f));
+                                                if has_overlap {
+                                                    let _ = remove_worktree(&root, &wt_id);
+                                                    emit_node_state(&app, &wnode.id, NodeRunState::Failed, None);
+                                                    status = "Failed".to_string();
+                                                    failed_node_id = Some(wnode.id.clone());
+                                                    error_message = Some(format!(
+                                                        "Parallel branch '{}' modified the same file as a sibling fork branch. Resolve file scopes before merging.",
+                                                        wnode.title
+                                                    ));
+                                                    wave_failed = true;
+                                                } else {
+                                                    let _ = merge_worktree_into_workspace(&root, &wt_id);
+                                                    for tf in &touched {
+                                                        merged_files.insert(tf.clone());
+                                                    }
+                                                    let hj = build_structured_handoff_json(
+                                                        wnode,
+                                                        &w_prov,
+                                                        &w_model,
+                                                        &touched,
+                                                        &clean_out,
+                                                        None,
+                                                        &[],
+                                                    );
+                                                    let _ = append_full_handoff_record(&root, &flow_run_id, hj.clone());
+                                                    emit_and_store_outgoing_packets(
+                                                        &app,
+                                                        &root,
+                                                        &wf_id,
+                                                        &graph,
+                                                        wnode,
+                                                        &["out".to_string()],
+                                                        &summarize_output_line(&clean_out, "Parallel branch completed"),
+                                                        hj.clone(),
+                                                        &touched,
+                                                        &mut edge_packets,
+                                                    );
+                                                    activated_ports
+                                                        .entry(wnode.id.clone())
+                                                        .or_default()
+                                                        .insert("out".to_string());
+                                                    structured_handoffs.push(hj);
+                                                    let snippet: String = clean_out.chars().take(400).collect();
+                                                    handoff_summaries.push(format!("[{}] {}", wnode.title, snippet));
+                                                    completed_node_ids.push(wnode.id.clone());
+                                                    let w_in_pkts: Vec<WirePacket> = graph
+                                                        .edges
+                                                        .iter()
+                                                        .filter(|e| e.target == wnode.id)
+                                                        .filter_map(|e| edge_packets.get(&e.id).cloned())
+                                                        .collect();
+                                                    let w_hash = compute_node_cache_hash(&root, wnode, &w_in_pkts, &graph.frames);
+                                                    let _ = record_node_cache_hit(&root, &wf_id, &wnode.id, &w_hash);
+                                                    emit_node_state(&app, &wnode.id, NodeRunState::Verified, None);
+                                                }
+                                            }
+                                            Err(err) => {
+                                                let _ = remove_worktree(&root, &wt_id);
+                                                emit_node_state(&app, &wnode.id, NodeRunState::Failed, None);
+                                                status = "Failed".to_string();
+                                                failed_node_id = Some(wnode.id.clone());
+                                                error_message = Some(err.to_string());
+                                                wave_failed = true;
+                                            }
+                                        }
+                                    }
+
+                                    if wave_failed {
+                                        dag_aborted = true;
+                                        break;
+                                    }
+                                    idx += wave_indices.len();
+                                    continue;
+                                } else {
+                                    for (_, wt_id, _) in created_worktrees {
+                                        let _ = remove_worktree(&root, &wt_id);
+                                    }
+                                }
+                            }
+                        }
+
+                        if exec_kind == "race" {
+                            let progress = format!("{}/{} Model Race: {}", idx + 1, total, node.title);
+                            emit_node_state(&app, &node.id, NodeRunState::Running, Some(progress));
+                            let mut targets = node.race_targets.clone();
+                            if targets.is_empty() {
+                                let avail = self.list_available_agents(Some(&root)).await.unwrap_or_default();
+                                for p in avail.into_iter().take(2) {
+                                    if let Some(m) = p.models.first() {
+                                        targets.push(CompareModelTarget {
+                                            provider: p.id,
+                                            model: m.clone(),
+                                            label: None,
+                                        });
+                                    }
+                                }
+                            }
+                            if targets.is_empty() {
+                                let (p, m) = resolve_effective_provider_and_model(&global, &config, Some(node), Some(&eff_ctx), None);
+                                targets.push(CompareModelTarget { provider: p, model: m, label: None });
+                            }
+                            let race_prompt = interpolate_variables(&node.contract, &graph.variables);
+                            let race_verify = node
+                                .verify_command
+                                .as_deref()
+                                .or(node.gate_command.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| interpolate_variables(s, &graph.variables));
+                            match run_compare_arena(self, Some(app.clone()), root.clone(), race_prompt, targets, race_verify).await {
+                                Ok(arena) => {
+                                    let winner = arena
+                                        .results
+                                        .iter()
+                                        .find(|r| r.verify_passed == Some(true))
+                                        .or_else(|| arena.results.iter().find(|r| r.status == "completed"))
+                                        .or_else(|| arena.results.first());
+                                    if let Some(win) = winner {
+                                        if let Some(wt_id) = win.worktree_id.as_deref() {
+                                            let _ = merge_worktree_into_workspace(&root, wt_id);
+                                        }
+                                        for other in &arena.results {
+                                            if other.worktree_id != win.worktree_id {
+                                                if let Some(oid) = other.worktree_id.as_deref() {
+                                                    let _ = remove_worktree(&root, oid);
+                                                }
+                                            }
+                                        }
+                                        let hj = build_structured_handoff_json(
+                                            node,
+                                            &win.provider,
+                                            &win.model,
+                                            &win.touched_files,
+                                            &win.output,
+                                            win.verify_passed,
+                                            &[],
+                                        );
+                                        emit_and_store_outgoing_packets(
+                                            &app,
+                                            &root,
+                                            &wf_id,
+                                            &graph,
+                                            node,
+                                            &["out".to_string()],
+                                            &format!("Race winner: {} / {}", win.provider, win.model),
+                                            hj.clone(),
+                                            &win.touched_files,
+                                            &mut edge_packets,
+                                        );
+                                        activated_ports.entry(node.id.clone()).or_default().insert("out".to_string());
+                                        structured_handoffs.push(hj);
+                                        completed_node_ids.push(node.id.clone());
+                                        handoff_summaries.push(format!(
+                                            "[Race: {}] Winner: {} / {} ({}ms)",
+                                            node.title, win.provider, win.model, win.duration_ms
+                                        ));
+                                        let _ = record_node_cache_hit(&root, &wf_id, &node.id, &node_cache_hash);
+                                        emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                                        idx += 1;
+                                        continue;
+                                    }
+                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                    status = "Failed".to_string();
+                                    failed_node_id = Some(node.id.clone());
+                                    error_message = Some(format!("Race node '{}' produced no passing candidate.", node.title));
+                                    dag_aborted = true;
+                                    break;
+                                }
+                                Err(err) => {
+                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                    status = "Failed".to_string();
+                                    failed_node_id = Some(node.id.clone());
+                                    error_message = Some(err.to_string());
+                                    dag_aborted = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if exec_kind == "foreach" {
+                            let batch_size = usize::from(node.batch_size.unwrap_or(4).clamp(1, 20));
+                            let mut target_files: Vec<String> = Vec::new();
+                            if let Some(glob_pat) = node.foreach_glob.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                if let Ok(all) = crate::files::list_workspace_files(&root, None) {
+                                    for entry in all {
+                                        if !entry.is_dir && simple_glob_matches(glob_pat, &entry.path) {
+                                            target_files.push(entry.path);
+                                        }
+                                    }
+                                }
+                            }
+                            if target_files.is_empty() {
+                                for pkt in &incoming_packets {
+                                    for f in &pkt.touched_files {
+                                        if !target_files.contains(f) {
+                                            target_files.push(f.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            if target_files.is_empty() {
+                                target_files = eff_ctx.files.clone();
+                            }
+                            let (b_prov, b_model) = resolve_effective_provider_and_model(&global, &config, Some(node), Some(&eff_ctx), None);
+                            let mut all_touched = Vec::new();
+                            let chunks: Vec<&[String]> = if target_files.is_empty() {
+                                Vec::new()
+                            } else {
+                                target_files.chunks(batch_size).collect()
+                            };
+                            let total_batches = chunks.len().max(1);
+                            let mut batch_failed = false;
+
+                            for (bi, batch) in chunks.iter().enumerate() {
+                                emit_node_state(
+                                    &app,
+                                    &node.id,
+                                    NodeRunState::Running,
+                                    Some(format!("Batch {}/{total_batches} ({} files)", bi + 1, batch.len())),
+                                );
+                                let b_before = capture_workspace_file_fingerprints(&root);
+                                let b_prompt = format!(
+                                    "Batch Migration Stage ({}/{total_batches}) for '{}'.\nApply the contract strictly to ONLY these files:\n{}\n\nContract:\n{}",
+                                    bi + 1,
+                                    node.title,
+                                    batch.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"),
+                                    interpolate_variables(&node.contract, &graph.variables)
+                                );
+                                let breq = build_backend_request(
+                                    &root,
+                                    &config,
+                                    &global,
+                                    &b_prov,
+                                    &b_model,
+                                    b_prompt,
+                                    false,
+                                    self.effective_mcp_servers(&config),
+                                );
+                                let (btx, mut brx) = mpsc::unbounded_channel::<AgentEvent>();
+                                let app_b = app.clone();
+                                let bdrain = tokio::spawn(async move {
+                                    while let Some(ev) = brx.recv().await {
+                                        let _ = app_b.emit("agent://event", &ev);
+                                    }
+                                });
+                                let bres = execute_backend_request(breq, btx, self.approvals.clone(), job.clone(), cancel.clone()).await;
+                                let _ = bdrain.await;
+                                let b_after = capture_workspace_file_fingerprints(&root);
+                                for tf in diff_workspace_fingerprints(&b_before, &b_after) {
+                                    if !all_touched.contains(&tf) {
+                                        all_touched.push(tf);
+                                    }
+                                }
+                                if let Err(err) = bres {
+                                    status = "Failed".to_string();
+                                    failed_node_id = Some(node.id.clone());
+                                    error_message = Some(format!("Batch {} failed: {err}", bi + 1));
+                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                    batch_failed = true;
+                                    break;
+                                }
+                                if let Some(vcmd) = node.verify_command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                    if let Ok((false, code, out)) = execute_deterministic_gate(&root, vcmd, None, &config.deny_rules, 120).await {
+                                        status = "Failed".to_string();
+                                        failed_node_id = Some(node.id.clone());
+                                        error_message = Some(format!(
+                                            "Batch {} failed verify `{vcmd}` (exit {}): {}",
+                                            bi + 1,
+                                            code.unwrap_or(-1),
+                                            tail_chars(&out, 240)
+                                        ));
+                                        emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                        batch_failed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if batch_failed {
+                                dag_aborted = true;
+                                break;
+                            }
+                            let hj = build_structured_handoff_json(
+                                node,
+                                &b_prov,
+                                &b_model,
+                                &all_touched,
+                                &format!("Completed {total_batches} batch(es) across {} target files.", target_files.len()),
+                                Some(true),
+                                &[],
+                            );
+                            emit_and_store_outgoing_packets(
+                                &app,
+                                &root,
+                                &wf_id,
+                                &graph,
+                                node,
+                                &["out".to_string()],
+                                &format!("Processed {} files in {total_batches} batches", target_files.len()),
+                                hj.clone(),
+                                &all_touched,
+                                &mut edge_packets,
+                            );
+                            activated_ports.entry(node.id.clone()).or_default().insert("out".to_string());
+                            structured_handoffs.push(hj);
+                            completed_node_ids.push(node.id.clone());
+                            handoff_summaries.push(format!("[Batch: {}] {} files processed", node.title, target_files.len()));
+                            let _ = record_node_cache_hit(&root, &wf_id, &node.id, &node_cache_hash);
+                            emit_node_state(&app, &node.id, NodeRunState::Verified, None);
+                            idx += 1;
+                            continue;
+                        }
 
                         if exec_kind == "gate" {
                             let raw_cmd = node
@@ -1839,8 +2603,24 @@ impl ExecutionEngine {
                                         handoff_json: Some(handoff_json.clone()),
                                         guardrail_violations: Vec::new(),
                                     });
-                                    structured_handoffs.push(handoff_json);
+                                    structured_handoffs.push(handoff_json.clone());
                                     if passed {
+                                        emit_and_store_outgoing_packets(
+                                            &app,
+                                            &root,
+                                            &wf_id,
+                                            &graph,
+                                            node,
+                                            &["pass".to_string(), "out".to_string()],
+                                            &format!("Gate passed (exit {})", exit_code.unwrap_or(0)),
+                                            handoff_json,
+                                            &[],
+                                            &mut edge_packets,
+                                        );
+                                        let entry = activated_ports.entry(node.id.clone()).or_default();
+                                        entry.insert("pass".to_string());
+                                        entry.insert("out".to_string());
+                                        let _ = record_node_cache_hit(&root, &wf_id, &node.id, &node_cache_hash);
                                         emit_node_state(&app, &node.id, NodeRunState::Verified, None);
                                         completed_node_ids.push(node.id.clone());
                                         handoff_summaries.push(format!(
@@ -1851,32 +2631,59 @@ impl ExecutionEngine {
                                         idx += 1;
                                         continue;
                                     } else {
-                                        let max_loops = eff_ctx.guardrails.max_loops.unwrap_or(2).clamp(0, 3);
+                                        emit_and_store_outgoing_packets(
+                                            &app,
+                                            &root,
+                                            &wf_id,
+                                            &graph,
+                                            node,
+                                            &["fail".to_string(), "false".to_string()],
+                                            &format!("Gate failed (exit {})", exit_code.unwrap_or(-1)),
+                                            handoff_json,
+                                            &[],
+                                            &mut edge_packets,
+                                        );
+                                        let entry = activated_ports.entry(node.id.clone()).or_default();
+                                        entry.insert("fail".to_string());
+                                        entry.insert("false".to_string());
                                         let loop_edge = graph.edges.iter().find(|e| {
                                             e.source == node.id
                                                 && (e.source_port.eq_ignore_ascii_case("fail")
                                                     || e.source_port.eq_ignore_ascii_case("false"))
                                         });
                                         if let Some(edge) = loop_edge {
-                                            let count = retry_counts.entry(node.id.clone()).or_insert(0);
-                                            if *count < max_loops {
-                                                if let Some(target_idx) = ordered_nodes.iter().position(|n| n.id == edge.target) {
-                                                    *count += 1;
-                                                    handoff_summaries.push(format!(
-                                                        "[Gate Retry {}/{} on {}] Command `{}` failed (exit {}): {}",
-                                                        *count,
-                                                        max_loops,
-                                                        node.title,
-                                                        resolved_cmd,
-                                                        exit_code.unwrap_or(-1),
-                                                        tail_chars(&out, 400)
-                                                    ));
-                                                    let reset_ids: HashSet<String> = ordered_nodes[target_idx..=idx]
-                                                        .iter()
-                                                        .map(|n| n.id.clone())
-                                                        .collect();
-                                                    completed_node_ids.retain(|id| !reset_ids.contains(id));
-                                                    idx = target_idx;
+                                            let max_loops = edge
+                                                .max_loops
+                                                .or(eff_ctx.guardrails.max_loops)
+                                                .unwrap_or(3)
+                                                .clamp(0, 5);
+                                            if let Some(target_idx) = ordered_nodes.iter().position(|n| n.id == edge.target) {
+                                                if target_idx <= idx {
+                                                    let count = retry_counts.entry(node.id.clone()).or_insert(0);
+                                                    if *count < max_loops {
+                                                        *count += 1;
+                                                        handoff_summaries.push(format!(
+                                                            "[Gate Retry {}/{} on {}] Command `{}` failed (exit {}): {}",
+                                                            *count,
+                                                            max_loops,
+                                                            node.title,
+                                                            resolved_cmd,
+                                                            exit_code.unwrap_or(-1),
+                                                            tail_chars(&out, 400)
+                                                        ));
+                                                        let reset_ids: HashSet<String> = ordered_nodes[target_idx..=idx]
+                                                            .iter()
+                                                            .map(|n| n.id.clone())
+                                                            .collect();
+                                                        completed_node_ids.retain(|id| !reset_ids.contains(id));
+                                                        idx = target_idx;
+                                                        continue;
+                                                    }
+                                                } else {
+                                                    /* Forward fail branch (e.g. Gate -> Diagnose & Repair): continue along graph! */
+                                                    completed_node_ids.push(node.id.clone());
+                                                    emit_node_state(&app, &node.id, NodeRunState::Failed, None);
+                                                    idx += 1;
                                                     continue;
                                                 }
                                             }
@@ -1962,12 +2769,60 @@ impl ExecutionEngine {
                                 guardrail_violations: Vec::new(),
                             });
                             if approved {
+                                emit_and_store_outgoing_packets(
+                                    &app,
+                                    &root,
+                                    &wf_id,
+                                    &graph,
+                                    node,
+                                    &["approve".to_string(), "out".to_string()],
+                                    "Approved at review gate",
+                                    serde_json::json!({ "approved": true, "nodeId": node.id }),
+                                    &[],
+                                    &mut edge_packets,
+                                );
+                                let entry = activated_ports.entry(node.id.clone()).or_default();
+                                entry.insert("approve".to_string());
+                                entry.insert("out".to_string());
                                 emit_node_state(&app, &node.id, NodeRunState::Verified, None);
                                 completed_node_ids.push(node.id.clone());
                                 handoff_summaries.push(format!("[Review Gate: {}] Approved", node.title));
                                 idx += 1;
                                 continue;
                             } else {
+                                if let Some(rej_edge) = graph.edges.iter().find(|e| {
+                                    e.source == node.id && e.source_port.eq_ignore_ascii_case("reject")
+                                }) {
+                                    let max_loops = rej_edge.max_loops.unwrap_or(2).clamp(1, 5);
+                                    let count = retry_counts.entry(node.id.clone()).or_insert(0);
+                                    if *count < max_loops {
+                                        if let Some(target_idx) = ordered_nodes.iter().position(|n| n.id == rej_edge.target) {
+                                            *count += 1;
+                                            emit_and_store_outgoing_packets(
+                                                &app,
+                                                &root,
+                                                &wf_id,
+                                                &graph,
+                                                node,
+                                                &["reject".to_string()],
+                                                "Rejected at review gate, looping back for revision",
+                                                serde_json::json!({ "approved": false, "attempt": *count }),
+                                                &[],
+                                                &mut edge_packets,
+                                            );
+                                            handoff_summaries.push(format!("[Review Gate: {}] Rejected (pass {}) - revise upstream output.", node.title, *count));
+                                            if target_idx <= idx {
+                                                let reset_ids: HashSet<String> = ordered_nodes[target_idx..=idx]
+                                                    .iter()
+                                                    .map(|n| n.id.clone())
+                                                    .collect();
+                                                completed_node_ids.retain(|id| !reset_ids.contains(id));
+                                                idx = target_idx;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
                                 emit_node_state(&app, &node.id, NodeRunState::Canceled, None);
                                 status = "Stopped".to_string();
                                 failed_node_id = Some(node.id.clone());
@@ -2065,7 +2920,18 @@ impl ExecutionEngine {
                                 eff_ctx.guardrails.allowed_paths.join(", ")
                             ));
                         }
-                        if let Some(last_json) = structured_handoffs.last() {
+                        if !incoming_packets.is_empty() {
+                            raw_handoff_prompt.push_str("\nIncoming Wire Packets:\n");
+                            for pkt in &incoming_packets {
+                                raw_handoff_prompt.push_str(&format!(
+                                    "- Port `{}` ({}): {}\n```json\n{}\n```\n",
+                                    pkt.target_port,
+                                    if pkt.artifact_type.is_empty() { "json" } else { pkt.artifact_type.as_str() },
+                                    pkt.summary,
+                                    pkt.payload_json.chars().take(3500).collect::<String>()
+                                ));
+                            }
+                        } else if let Some(last_json) = structured_handoffs.last() {
                             if let Ok(pretty) = serde_json::to_string_pretty(last_json) {
                                 raw_handoff_prompt.push_str(&format!(
                                     "\nStructured Upstream Handoff Packet (JSON):\n```json\n{pretty}\n```\n"
@@ -2272,12 +3138,13 @@ impl ExecutionEngine {
                                     estimated_cost_usd: node_cost,
                                     checkpoint_id: node_checkpoint_id,
                                     verify_exit_code: None,
-                                    touched_files: node_touched,
+                                    touched_files: node_touched.clone(),
                                     output_excerpt: summary_text.chars().take(600).collect(),
                                     handoff_json: Some(handoff_json.clone()),
                                     guardrail_violations: violations.clone(),
                                 });
-                                structured_handoffs.push(handoff_json);
+                                let _ = append_full_handoff_record(&root, &flow_run_id, handoff_json.clone());
+                                structured_handoffs.push(handoff_json.clone());
 
                                 if !violations.is_empty() {
                                     status = "Failed".to_string();
@@ -2294,6 +3161,123 @@ impl ExecutionEngine {
                                     dag_aborted = true;
                                     break;
                                 }
+
+                                /* Cross-Model Critic stage: second model audits this node's output and routes approve or reject. */
+                                let mut fired_ports = vec!["out".to_string()];
+                                if exec_kind == "critic" {
+                                    let (crit_prov, crit_model) = if let Some(cp) = node.critic_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        (cp.to_string(), node.critic_model.clone().unwrap_or_default())
+                                    } else {
+                                        resolve_effective_provider_and_model(&global, &config, None, None, Some("reviewer"))
+                                    };
+                                    emit_node_state(
+                                        &app,
+                                        &node.id,
+                                        NodeRunState::Running,
+                                        Some(format!("Critic review ({crit_prov})")),
+                                    );
+                                    let crit_prompt = format!(
+                                        "You are an independent Critic Reviewer auditing stage '{}'.\nContract:\n{}\n\nTouched files: {}\nBuilder summary:\n{}\n\nReply starting with 'APPROVE' if the implementation satisfies the contract cleanly, or 'REJECT' followed by the exact defects.",
+                                        node.title,
+                                        effective_node.contract,
+                                        node_touched.join(", "),
+                                        summary_text.chars().take(3000).collect::<String>()
+                                    );
+                                    let crit_req = build_backend_request(
+                                        &root,
+                                        &config,
+                                        &global,
+                                        &crit_prov,
+                                        &crit_model,
+                                        crit_prompt,
+                                        true,
+                                        Vec::new(),
+                                    );
+                                    let (ctx_tx, _ctx_rx) = mpsc::unbounded_channel::<AgentEvent>();
+                                    if let Ok(crit_out) = execute_backend_request(
+                                        crit_req,
+                                        ctx_tx,
+                                        self.approvals.clone(),
+                                        job.clone(),
+                                        cancel.clone(),
+                                    )
+                                    .await
+                                    {
+                                        let crit_clean = strip_leaked_internal_prompt(&crit_out);
+                                        let upper = crit_clean.trim().to_ascii_uppercase();
+                                        let rejected = upper.starts_with("REJECT") && !upper.starts_with("APPROVE");
+                                        if rejected {
+                                            fired_ports = vec!["reject".to_string()];
+                                            emit_and_store_outgoing_packets(
+                                                &app,
+                                                &root,
+                                                &wf_id,
+                                                &graph,
+                                                node,
+                                                &fired_ports,
+                                                &summarize_output_line(&crit_clean, "Critic rejected implementation"),
+                                                serde_json::json!({ "approved": false, "critique": crit_clean.chars().take(2000).collect::<String>() }),
+                                                &node_touched,
+                                                &mut edge_packets,
+                                            );
+                                            activated_ports.entry(node.id.clone()).or_default().insert("reject".to_string());
+                                            if let Some(rej_edge) = graph.edges.iter().find(|e| {
+                                                e.source == node.id && e.source_port.eq_ignore_ascii_case("reject")
+                                            }) {
+                                                let max_loops = rej_edge.max_loops.unwrap_or(2).clamp(1, 5);
+                                                let count = retry_counts.entry(node.id.clone()).or_insert(0);
+                                                if *count < max_loops {
+                                                    if let Some(target_idx) = ordered_nodes.iter().position(|n| n.id == rej_edge.target) {
+                                                        if target_idx <= idx {
+                                                            *count += 1;
+                                                            handoff_summaries.push(format!(
+                                                                "[Critic Reject {}/{} on {}] {}",
+                                                                *count,
+                                                                max_loops,
+                                                                node.title,
+                                                                crit_clean.chars().take(500).collect::<String>()
+                                                            ));
+                                                            let reset_ids: HashSet<String> = ordered_nodes[target_idx..=idx]
+                                                                .iter()
+                                                                .map(|n| n.id.clone())
+                                                                .collect();
+                                                            completed_node_ids.retain(|id| !reset_ids.contains(id));
+                                                            idx = target_idx;
+                                                            continue;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            fired_ports = vec!["approve".to_string(), "out".to_string()];
+                                        }
+                                    }
+                                } else if node.node_type == NodeType::Decision {
+                                    let lower_sum = summary_text.to_ascii_lowercase();
+                                    if lower_sum.contains("decision: false") || lower_sum.contains("result: false") {
+                                        fired_ports = vec!["false".to_string()];
+                                    } else {
+                                        fired_ports = vec!["true".to_string(), "out".to_string()];
+                                    }
+                                }
+
+                                emit_and_store_outgoing_packets(
+                                    &app,
+                                    &root,
+                                    &wf_id,
+                                    &graph,
+                                    node,
+                                    &fired_ports,
+                                    &summarize_output_line(&summary_text, "Stage completed"),
+                                    handoff_json,
+                                    &node_touched,
+                                    &mut edge_packets,
+                                );
+                                activated_ports
+                                    .entry(node.id.clone())
+                                    .or_default()
+                                    .extend(fired_ports.into_iter());
+                                let _ = record_node_cache_hit(&root, &wf_id, &node.id, &node_cache_hash);
 
                                 emit_node_state(&app, &node.id, NodeRunState::Verified, None);
                                 if let Ok(Some(updated_mem)) = sync_flow_node_task_status(
@@ -2368,7 +3352,7 @@ impl ExecutionEngine {
                                     "### Completed DAG Workflow ({} stages)\n\n{summary_md}",
                                     handoff_summaries.len()
                                 ),
-                                meta: Some(format!("{kind} · {} stages verified", handoff_summaries.len())),
+                                meta: Some(format!("{kind} | {} stages verified", handoff_summaries.len())),
                                 scope_node_title: None,
                                 attachments: Vec::new(),
                                 thinking_text: None,
@@ -2380,6 +3364,9 @@ impl ExecutionEngine {
                                 duration_ms: None,
                                 diff: None,
                                 flow_patch: None,
+                                verification_badge: Some(format!("Verified {} stages", handoff_summaries.len())),
+                                clarify_prompt: None,
+                                impact_report: None,
                             },
                         );
                     }
@@ -2485,7 +3472,7 @@ impl ExecutionEngine {
                                 role: "assistant".to_string(),
                                 text,
                                 meta: Some(format!(
-                                    "Repair {attempt}/{max_attempts} · {provider_id} / {model_name}"
+                                    "Repair {attempt}/{max_attempts} | {provider_id} / {model_name}"
                                 )),
                                 scope_node_title: None,
                                 attachments: Vec::new(),
@@ -2498,6 +3485,9 @@ impl ExecutionEngine {
                                 duration_ms: None,
                                 diff: None,
                                 flow_patch: None,
+                                verification_badge: None,
+                                clarify_prompt: None,
+                                impact_report: None,
                             },
                         );
                     }
@@ -2551,7 +3541,7 @@ impl ExecutionEngine {
                         &app,
                         nid,
                         NodeRunState::Running,
-                        Some(format!("Verify {attempt}/{max_attempts} · {verify_cmd}")),
+                        Some(format!("Verify {attempt}/{max_attempts} | {verify_cmd}")),
                     );
                 }
 
@@ -2651,7 +3641,7 @@ impl ExecutionEngine {
                         text: format!(
                             "### Verify-Until-Pass Passed (`{attempt}/{max_attempts}`)\n\nAll verification commands returned exit code `0`:\n\n{passed_list}"
                         ),
-                        meta: Some(format!("Verify Loop · Passed on attempt {attempt}/{max_attempts}")),
+                        meta: Some(format!("Verify Loop | Passed on attempt {attempt}/{max_attempts}")),
                         scope_node_title: None,
                         attachments: Vec::new(),
                         thinking_text: None,
@@ -2663,6 +3653,9 @@ impl ExecutionEngine {
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
+                        verification_badge: Some(format!("Verified on attempt {attempt}/{max_attempts}")),
+                        clarify_prompt: None,
+                        impact_report: None,
                     },
                 );
                 status = "OK".to_string();
@@ -2670,11 +3663,60 @@ impl ExecutionEngine {
             };
 
             let fp = fingerprint_failure(&outcome.command, outcome.exit_code, &outcome.output);
+            let err_count = death_spiral.record_output(&outcome.output);
             let snippet = tail_chars(&outcome.output, 4000);
             let exit_label = outcome
                 .exit_code
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "timeout/error".to_string());
+
+            if death_spiral.is_regressing() {
+                let rewind_note = if let Some(ref cp) = checkpoint {
+                    match restore_snapshot(&root, &cp.id) {
+                        Ok((_, note)) => format!(" Automatically rewound to clean pre-run checkpoint ({note})."),
+                        Err(_) => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
+                let hist: Vec<String> = death_spiral.history().iter().map(|n| n.to_string()).collect();
+                status = "Failed".to_string();
+                failed_node_id = fail_nid.or_else(|| ordered_nodes.last().map(|n| n.id.clone()));
+                error_message = Some(format!(
+                    "Regression guard halted retries: error count grew across consecutive attempts ({}).{rewind_note}",
+                    hist.join(" / ")
+                ));
+                append_and_emit_chat_message(
+                    &app,
+                    &root,
+                    ChatMessage {
+                        id: format!("msg-{}", Uuid::new_v4()),
+                        timestamp: Utc::now().to_rfc3339(),
+                        role: "assistant".to_string(),
+                        text: format!(
+                            "### Verify Loop Stopped (Regression Guard)\n\nErrors increased twice in a row ({}, latest {err_count} errors) for `{}`.{rewind_note}\n\n```text\n{snippet}\n```",
+                            hist.join(" / "),
+                            outcome.command
+                        ),
+                        meta: Some(format!("Verify Loop | Regression Guard ({attempt}/{max_attempts})")),
+                        scope_node_title: None,
+                        attachments: Vec::new(),
+                        thinking_text: None,
+                        activity_summary: Some("Stopped by regression guard".to_string()),
+                        activity_steps: Vec::new(),
+                        segments: Vec::new(),
+                        checkpoint_id: checkpoint.as_ref().map(|c| c.id.clone()),
+                        interrupted: None,
+                        duration_ms: None,
+                        diff: None,
+                        flow_patch: None,
+                        verification_badge: Some("Rewound on regression".to_string()),
+                        clarify_prompt: None,
+                        impact_report: None,
+                    },
+                );
+                break;
+            }
 
             if prev_failure_fingerprint.as_deref() == Some(fp.as_str()) {
                 status = "Failed".to_string();
@@ -2694,7 +3736,7 @@ impl ExecutionEngine {
                             "### Verify Loop Stopped Early (Stall Breaker)\n\nCommand `{}` repeated the identical failure (exit `{exit_label}`) on attempt `{attempt}/{max_attempts}`. Stopped to avoid wasting quota.\n\n```text\n{snippet}\n```",
                             outcome.command
                         ),
-                        meta: Some(format!("Verify Loop · Stall Breaker ({attempt}/{max_attempts})")),
+                        meta: Some(format!("Verify Loop | Stall Breaker ({attempt}/{max_attempts})")),
                         scope_node_title: None,
                         attachments: Vec::new(),
                         thinking_text: None,
@@ -2706,6 +3748,9 @@ impl ExecutionEngine {
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
+                        verification_badge: Some("Stalled".to_string()),
+                        clarify_prompt: None,
+                        impact_report: None,
                     },
                 );
                 break;
@@ -2728,10 +3773,10 @@ impl ExecutionEngine {
                         timestamp: Utc::now().to_rfc3339(),
                         role: "assistant".to_string(),
                         text: format!(
-                            "### Verify-Until-Pass Failed (`{max_attempts}/{max_attempts}`)\n\nCommand `{}` still failed with exit `{exit_label}`. Use Rollback in the Runs panel to restore the pre-run checkpoint.\n\n```text\n{snippet}\n```",
+                            "### Verify-Until-Pass Failed (`{max_attempts}/{max_attempts}`)\n\nCommand `{}` still failed with exit `{exit_label}`. Use Rollback in Review to restore the pre-run checkpoint.\n\n```text\n{snippet}\n```",
                             outcome.command
                         ),
-                        meta: Some(format!("Verify Loop · Exhausted ({max_attempts}/{max_attempts})")),
+                        meta: Some(format!("Verify Loop | Exhausted ({max_attempts}/{max_attempts})")),
                         scope_node_title: None,
                         attachments: Vec::new(),
                         thinking_text: None,
@@ -2743,6 +3788,9 @@ impl ExecutionEngine {
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
+                        verification_badge: Some("Check failed".to_string()),
+                        clarify_prompt: None,
+                        impact_report: None,
                     },
                 );
                 break;
@@ -2833,7 +3881,7 @@ impl ExecutionEngine {
                         role: "assistant".to_string(),
                         text: summary_body,
                         meta: Some(format!(
-                            "{kind} · {last_stage_provider} / {last_stage_model}"
+                            "{kind} | {last_stage_provider} / {last_stage_model}"
                         )),
                         scope_node_title: None,
                         attachments: Vec::new(),
@@ -2859,6 +3907,9 @@ impl ExecutionEngine {
                         duration_ms: None,
                         diff: None,
                         flow_patch: None,
+                        verification_badge: None,
+                        clarify_prompt: None,
+                        impact_report: None,
                     },
                 );
             }
@@ -3473,14 +4524,14 @@ pub(crate) fn capture_workspace_file_fingerprints(root: &Path) -> BTreeMap<Strin
 }
 
 fn collect_fingerprints_rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, (u64, u128)>) {
-    if out.len() >= 4000 {
+    if out.len() >= 100_000 {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= 4000 {
+        if out.len() >= 100_000 {
             break;
         }
         let Ok(ft) = entry.file_type() else {
@@ -3816,6 +4867,13 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
             gate_expect_regex: None,
             subflow_id: None,
             guardrails: None,
+            breakpoint: false,
+            race_targets: Vec::new(),
+            critic_provider: None,
+            critic_model: None,
+            foreach_glob: None,
+            batch_size: None,
+            bound_folder: None,
             run_state: NodeRunState::Idle,
         });
     }
@@ -3830,6 +4888,8 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
             source_port: edge.source_port.unwrap_or_else(|| "out".to_string()),
             target: dst,
             target_port: edge.target_port.unwrap_or_else(|| "in".to_string()),
+            max_loops: None,
+            condition: None,
         });
     }
 
@@ -3887,6 +4947,168 @@ fn strip_flow_patch_fences(response: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn extract_clarify_prompt(response: &str) -> Option<ClarifyPrompt> {
+    let blocks = collect_fenced_blocks(response, "axonweft-clarify");
+    let raw_json = blocks.first().map(|(_, _, body)| *body).or_else(|| {
+        let start_tag = "<axonweft-clarify>";
+        let end_tag = "</axonweft-clarify>";
+        let s = response.find(start_tag)?;
+        let rest = &response[s + start_tag.len()..];
+        let e = rest.find(end_tag)?;
+        Some(rest[..e].trim())
+    })?;
+    let val = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
+    let question = val.get("question").and_then(|v| v.as_str())?.trim().to_string();
+    if question.is_empty() {
+        return None;
+    }
+    let options: Vec<ClarifyOption> = val
+        .get("options")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    if let Some(s) = item.as_str() {
+                        Some(ClarifyOption {
+                            id: format!("opt-{}", i + 1),
+                            label: s.trim().to_string(),
+                            description: String::new(),
+                        })
+                    } else {
+                        let label = item.get("label").and_then(|v| v.as_str())?.trim().to_string();
+                        let desc = item
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let id = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .unwrap_or_else(|| format!("opt-{}", i + 1));
+                        Some(ClarifyOption { id, label, description: desc })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ClarifyPrompt {
+        question,
+        options,
+        answered: None,
+    })
+}
+
+fn strip_clarify_fences(response: &str) -> String {
+    let without_fence = strip_fenced_lang_blocks(response, "axonweft-clarify");
+    let start_tag = "<axonweft-clarify>";
+    let end_tag = "</axonweft-clarify>";
+    if let Some(s) = without_fence.find(start_tag) {
+        if let Some(e_rel) = without_fence[s..].find(end_tag) {
+            let mut out = String::new();
+            out.push_str(without_fence[..s].trim_end());
+            let tail = without_fence[s + e_rel + end_tag.len()..].trim_start();
+            if !tail.is_empty() {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str(tail);
+            }
+            return out;
+        }
+    }
+    without_fence
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_and_store_outgoing_packets(
+    app: &AppHandle,
+    root: &Path,
+    workflow_id: &str,
+    graph: &FlowGraph,
+    source_node: &FlowNode,
+    fired_ports: &[String],
+    summary: &str,
+    payload_val: serde_json::Value,
+    touched_files: &[String],
+    edge_packets: &mut HashMap<String, WirePacket>,
+) {
+    let outputs = source_node.resolved_outputs();
+    let payload_json = serde_json::to_string_pretty(&payload_val).unwrap_or_else(|_| "{}".to_string());
+    let now = Utc::now().to_rfc3339();
+
+    for edge in &graph.edges {
+        if edge.source != source_node.id {
+            continue;
+        }
+        let port_matched = fired_ports.iter().any(|fp| fp.eq_ignore_ascii_case(&edge.source_port))
+            || (fired_ports.iter().any(|fp| fp.eq_ignore_ascii_case("out")) && outputs.len() <= 1);
+        if !port_matched {
+            continue;
+        }
+        if edge_packets.get(&edge.id).is_some_and(|existing| existing.pinned) {
+            if let Some(pinned_pkt) = edge_packets.get(&edge.id) {
+                let _ = app.emit("flow://wire-packet", pinned_pkt);
+            }
+            continue;
+        }
+        let artifact_type = outputs
+            .iter()
+            .find(|p| p.id == edge.source_port)
+            .map(|p| p.artifact_type.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "json".to_string());
+
+        let pkt = WirePacket {
+            id: format!("pkt-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            workflow_id: workflow_id.to_string(),
+            edge_id: edge.id.clone(),
+            source_node_id: source_node.id.clone(),
+            source_port: edge.source_port.clone(),
+            target_node_id: edge.target.clone(),
+            target_port: edge.target_port.clone(),
+            artifact_type,
+            summary: summary.chars().take(240).collect(),
+            payload_json: payload_json.clone(),
+            touched_files: touched_files.to_vec(),
+            pinned: false,
+            timestamp: now.clone(),
+        };
+        let _ = save_wire_packet(root, &pkt);
+        let _ = app.emit("flow://wire-packet", &pkt);
+        edge_packets.insert(edge.id.clone(), pkt);
+    }
+}
+
+fn simple_glob_matches(pattern: &str, path: &str) -> bool {
+    let pat = pattern.trim().replace('\\', "/").to_ascii_lowercase();
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    if pat.is_empty() || pat == "*" || pat == "**" {
+        return true;
+    }
+    if let Some(ext) = pat.strip_prefix("**/*.") {
+        return p.ends_with(&format!(".{ext}"));
+    }
+    if let Some((prefix, rest)) = pat.split_once("/**/") {
+        if !p.starts_with(prefix) {
+            return false;
+        }
+        if let Some(ext) = rest.strip_prefix("*.") {
+            return p.ends_with(&format!(".{ext}"));
+        }
+        return p.contains(rest);
+    }
+    if let Some(prefix) = pat.strip_suffix("/*") {
+        return p.starts_with(&format!("{prefix}/"));
+    }
+    if let Some(ext) = pat.strip_prefix("*.") {
+        return p.ends_with(&format!(".{ext}"));
+    }
+    p.contains(&pat)
 }
 
 fn execute_harness_action_fences(

@@ -5,7 +5,7 @@ import {
   Loader2,
   Scale,
   ShieldAlert,
-  Sparkles,
+  Cpu as ArenaIcon,
   Swords,
   Trash2,
   Trophy,
@@ -234,7 +234,7 @@ export function ArenaModal() {
                   }
                   className="h-6 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--accent)] flex items-center gap-1"
                 >
-                  <Sparkles size={11} strokeWidth={1.75} />
+                  <ArenaIcon size={11} strokeWidth={1.75} />
                   <span>Benchmark on My Repo</span>
                 </button>
               )}
@@ -360,7 +360,7 @@ export function ArenaModal() {
                   </>
                 ) : (
                   <>
-                    <Sparkles size={13} strokeWidth={1.75} />
+                    <ArenaIcon size={13} strokeWidth={1.75} />
                     <span>
                       {mode === 'compare'
                         ? 'Launch Arena'
