@@ -39,26 +39,25 @@ describe('Axonweft v0.3.0 features', () => {
     expect(mermaidDoc).toContain('Coordinator');
   });
 
-  it('switches workspace modes cleanly across chat, build, swarm, canvas, and review', () => {
+  it('switches workspace modes cleanly across chat, build, swarm, and canvas', () => {
     const layout = useLayoutStore.getState();
 
     layout.setWorkspaceMode('swarm');
-    expect(useLayoutStore.getState().activeMode).toBe('canvas');
+    expect(useLayoutStore.getState().activeMode).toBe('swarm');
+    expect(useLayoutStore.getState().panels.swarm.open).toBe(true);
     expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
-
-    layout.setWorkspaceMode('review');
-    expect(useLayoutStore.getState().activeMode).toBe('review');
-    expect(useLayoutStore.getState().panels.review.open).toBe(true);
 
     layout.setWorkspaceMode('build');
     expect(useLayoutStore.getState().activeMode).toBe('build');
     expect(useLayoutStore.getState().panels.files.open).toBe(true);
     expect(useLayoutStore.getState().panels.editor.open).toBe(true);
     expect(useLayoutStore.getState().panels.terminal.open).toBe(true);
+    expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
 
     layout.setWorkspaceMode('chat');
     expect(useLayoutStore.getState().activeMode).toBe('chat');
     expect(useLayoutStore.getState().panels.chat.open).toBe(true);
+    expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
   });
 
   it('manages artifacts, inbox alerts, quick launcher, and projects in workspaceStore', async () => {

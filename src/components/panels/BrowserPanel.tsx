@@ -14,7 +14,6 @@ import {
   RotateCw,
   Smartphone,
   Tablet,
-  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -22,7 +21,6 @@ import {
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { DevToolsDrawer } from './DevToolsDrawer';
 
 type ViewportPreset = 'full' | 'desktop' | 'tablet' | 'mobile' | 'custom';
 
@@ -43,7 +41,6 @@ export function BrowserPanel() {
   const addInlineAttachment = useWorkspaceStore((s) => s.addInlineAttachment);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const openPanel = useLayoutStore((s) => s.openPanel);
-  const [devToolsView, setDevToolsView] = useState(false);
 
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const paletteOpen = useWorkspaceStore((s) => s.paletteOpen);
@@ -56,12 +53,13 @@ export function BrowserPanel() {
   const draggingPanel = useLayoutStore((s) => s.draggingPanel);
   const resizingSash = useLayoutStore((s) => s.resizingSash);
   const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
-  const leftWidth = useLayoutStore((s) => s.leftWidth);
-  const rightWidth = useLayoutStore((s) => s.rightWidth);
-  const bottomHeight = useLayoutStore((s) => s.bottomHeight);
+  const workspaceDrawerOpen = useLayoutStore((s) => s.workspaceDrawerOpen);
+  const colWeights = useLayoutStore((s) => s.colWeights);
+  const rowWeights = useLayoutStore((s) => s.rowWeights);
   const browserPanelState = useLayoutStore((s) => s.panels.browser);
   const zoneMode = useLayoutStore((s) => s.zoneMode);
-  const activeZoneTab = useLayoutStore((s) => s.activeTab);
+  const activeZoneTab = useLayoutStore((s) => s.activeZoneTab);
+  const browserZone = browserPanelState.zone;
 
   const activeTab =
     browserTabs.find((t) => t.id === activeBrowserTabId) ?? browserTabs[0];
@@ -79,8 +77,8 @@ export function BrowserPanel() {
     browserPanelState.open &&
     (maximizedPanel === 'browser' ||
       (maximizedPanel === null &&
-        (zoneMode[browserPanelState.zone] === 'split' ||
-          activeZoneTab[browserPanelState.zone] === 'browser')));
+        (zoneMode[browserZone] === 'split' ||
+          activeZoneTab[browserZone] === 'browser')));
 
   const overlayBlocked = Boolean(
     settingsOpen ||
@@ -89,10 +87,10 @@ export function BrowserPanel() {
       shortcutsOpen ||
       fullDiffPayload ||
       overlayBlockCount > 0 ||
+      workspaceDrawerOpen ||
       draggingPanel !== null ||
       resizingSash ||
-      draggingFrameWidth ||
-      devToolsView
+      draggingFrameWidth
   );
 
   const tabZoomPct = activeTab?.zoomPct ?? 100;
@@ -174,11 +172,10 @@ export function BrowserPanel() {
     syncNativeWebview,
     viewport,
     customWidthPx,
-    leftWidth,
-    rightWidth,
-    bottomHeight,
+    colWeights,
+    rowWeights,
     maximizedPanel,
-    browserPanelState.zone,
+    browserZone,
     browserPanelState.open,
     isZoneVisible,
   ]);
@@ -396,12 +393,9 @@ export function BrowserPanel() {
         <div className="h-7 p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setDevToolsView(false);
-              setBrowserTabMode(activeTab.id, 'preview');
-            }}
+            onClick={() => setBrowserTabMode(activeTab.id, 'preview')}
             className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-              !devToolsView && activeTab.mode === 'preview'
+              activeTab.mode === 'preview'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
@@ -411,31 +405,15 @@ export function BrowserPanel() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setDevToolsView(false);
-              setBrowserTabMode(activeTab.id, 'inspector');
-            }}
+            onClick={() => setBrowserTabMode(activeTab.id, 'inspector')}
             className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-              !devToolsView && activeTab.mode === 'inspector'
+              activeTab.mode === 'inspector'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             <FileSearch size={11} strokeWidth={1.75} />
             <span>Inspect</span>
-          </button>
-          <button
-            type="button"
-            title="Built-in API Client, SQLite, .env, Diagnostics & CI Gate"
-            onClick={() => setDevToolsView((v) => !v)}
-            className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-              devToolsView
-                ? 'glass-pill text-[var(--accent)] font-medium'
-                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <Wrench size={11} strokeWidth={1.75} />
-            <span>Tools</span>
           </button>
         </div>
 
@@ -523,9 +501,7 @@ export function BrowserPanel() {
         </div>
       )}
 
-      {devToolsView ? (
-        <DevToolsDrawer />
-      ) : activeTab.mode === 'preview' ? (
+      {activeTab.mode === 'preview' ? (
         <div
           ref={stageRef}
           className="flex-1 min-h-0 flex items-stretch justify-center bg-transparent overflow-hidden"

@@ -5,11 +5,9 @@ import { TitleBar } from './components/chrome/TitleBar';
 import { TrustBanner, TrustModal } from './components/chrome/TrustModal';
 import { UpdateBanner } from './components/chrome/UpdateBanner';
 import { DockWorkspace } from './components/dock/DockWorkspace';
-import { ArenaModal } from './components/modals/ArenaModal';
 import { CommandPaletteModal } from './components/modals/CommandPaletteModal';
 import { FullDiffModal } from './components/modals/FullDiffModal';
-import { LiveVoiceOverlay } from './components/modals/LiveVoiceOverlay';
-import { QuickLauncherModal } from './components/modals/QuickLauncherModal';
+import { QuotaLimitModal } from './components/modals/QuotaLimitModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { ShortcutsModal } from './components/modals/ShortcutsModal';
 import { BrowserPanel } from './components/panels/BrowserPanel';
@@ -19,14 +17,12 @@ import { EditorPanel } from './components/panels/EditorPanel';
 import { FilesPanel } from './components/panels/FilesPanel';
 import { InspectorPanel } from './components/panels/InspectorPanel';
 import { MemoryPanel } from './components/panels/MemoryPanel';
-import { ReviewPanel } from './components/panels/ReviewPanel';
-import { RunsPanel } from './components/panels/RunsPanel';
 import { SpecPanel } from './components/panels/SpecPanel';
 import { SwarmPanel } from './components/panels/SwarmPanel';
 import { TerminalPanel } from './components/panels/TerminalPanel';
 import { ToastViewport } from './components/ui/ToastViewport';
 import { tauriApi } from './lib/tauriApi';
-import { CORE_PANEL_ORDER, useLayoutStore } from './store/layoutStore';
+import { SIDEBAR_PANEL_ORDER, useLayoutStore } from './store/layoutStore';
 import { useWorkspaceStore } from './store/workspaceStore';
 import type { PanelId } from './types/domain';
 
@@ -56,7 +52,7 @@ export function App() {
   const handleSwarmUpdated = useWorkspaceStore((s) => s.handleSwarmUpdated);
   const handleWirePacketEvent = useWorkspaceStore((s) => s.handleWirePacketEvent);
   const handleFlowDebugStateEvent = useWorkspaceStore((s) => s.handleFlowDebugStateEvent);
-  const setQuickLauncherOpen = useWorkspaceStore((s) => s.setQuickLauncherOpen);
+  const setQuotaLimitPrompt = useWorkspaceStore((s) => s.setQuotaLimitPrompt);
   const pushInboxAlert = useWorkspaceStore((s) => s.pushInboxAlert);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
@@ -67,10 +63,10 @@ export function App() {
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
+  const refreshAllProviderQuotas = useWorkspaceStore((s) => s.refreshAllProviderQuotas);
 
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
-  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
 
   useEffect(() => {
     void initializeApp();
@@ -137,9 +133,9 @@ export function App() {
     bind(tauriApi.onRunManifest(addRunManifest));
     bind(tauriApi.onMissionUpdated(upsertMissionState));
     bind(tauriApi.onSwarmUpdated(handleSwarmUpdated));
+    bind(tauriApi.onQuotaLimitPrompt(setQuotaLimitPrompt));
     bind(tauriApi.onWirePacket(handleWirePacketEvent));
     bind(tauriApi.onFlowDebugState(handleFlowDebugStateEvent));
-    bind(tauriApi.onOpenQuickLauncher(() => setQuickLauncherOpen(true)));
     bind(
       tauriApi.onInboxAlert((ev) => {
         pushInboxAlert({
@@ -179,9 +175,9 @@ export function App() {
     addRunManifest,
     upsertMissionState,
     handleSwarmUpdated,
+    setQuotaLimitPrompt,
     handleWirePacketEvent,
     handleFlowDebugStateEvent,
-    setQuickLauncherOpen,
     pushInboxAlert,
     handleUpdateProgress,
   ]);
@@ -204,6 +200,29 @@ export function App() {
     }, 30 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [initialized, checkForUpdates]);
+
+  /* Automatically refresh AI provider usage quotas on focus and every 60 seconds. */
+  useEffect(() => {
+    if (!rootPath) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAllProviderQuotas();
+      }
+    };
+    const timer = window.setInterval(poll, 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAllProviderQuotas();
+      }
+    };
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [rootPath, refreshAllProviderQuotas]);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -241,11 +260,6 @@ export function App() {
       const tag = (document.activeElement?.tagName ?? '').toUpperCase();
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-      if (ev.altKey && ev.shiftKey && ev.code === 'Space') {
-        ev.preventDefault();
-        setQuickLauncherOpen(!useWorkspaceStore.getState().quickLauncherOpen);
-        return;
-      }
       if (
         mod &&
         (ev.key === '=' || ev.key === '+' || ev.code === 'Equal' || ev.code === 'NumpadAdd')
@@ -299,18 +313,13 @@ export function App() {
       } else if (mod && ev.key.toLowerCase() === 'o') {
         ev.preventDefault();
         void openFolderPicker();
-      } else if (mod && rootPath && ['1', '2', '3', '4'].includes(ev.key)) {
-        ev.preventDefault();
-        const modeOrder = ['canvas', 'chat', 'build', 'review'] as const;
-        const target = modeOrder[Number(ev.key) - 1];
-        if (target) setWorkspaceMode(target);
       } else if (
         mod &&
         rootPath &&
-        ['5', '6', '7', '8'].includes(ev.key)
+        ['1', '2', '3', '4', '5', '6', '7'].includes(ev.key)
       ) {
         ev.preventDefault();
-        const targetPanel = CORE_PANEL_ORDER[Number(ev.key) - 1];
+        const targetPanel = SIDEBAR_PANEL_ORDER[Number(ev.key) - 1];
         if (targetPanel) togglePanel(targetPanel);
       } else if (mod && !inField && ev.key.toLowerCase() === 'z') {
         ev.preventDefault();
@@ -333,7 +342,6 @@ export function App() {
     openSettings,
     togglePanel,
     openPanel,
-    setWorkspaceMode,
     undo,
     redo,
   ]);
@@ -346,8 +354,6 @@ export function App() {
         return <ChatPanel />;
       case 'swarm':
         return <SwarmPanel />;
-      case 'review':
-        return <ReviewPanel />;
       case 'files':
         return <FilesPanel />;
       case 'editor':
@@ -358,8 +364,6 @@ export function App() {
         return <InspectorPanel />;
       case 'spec':
         return <SpecPanel />;
-      case 'runs':
-        return <RunsPanel />;
       case 'terminal':
         return <TerminalPanel />;
       case 'browser':
@@ -372,14 +376,19 @@ export function App() {
       <TitleBar />
       <UpdateBanner />
       <TrustBanner />
-      {rootPath ? <DockWorkspace renderPanel={renderPanel} /> : <StartScreen />}
+      {rootPath ? (
+        <DockWorkspace
+          renderPanel={renderPanel}
+          onOpenSettings={() => openSettings('providers')}
+        />
+      ) : (
+        <StartScreen />
+      )}
       {rootPath && <StatusBar />}
 
       <TrustModal />
       <SettingsModal />
-      <ArenaModal />
-      <QuickLauncherModal />
-      <LiveVoiceOverlay />
+      <QuotaLimitModal />
       <CommandPaletteModal />
       <ShortcutsModal />
       <FullDiffModal />

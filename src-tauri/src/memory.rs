@@ -54,6 +54,37 @@ pub fn load_or_init_project_memory(root: &Path) -> AxonResult<ProjectMemory> {
     }
 }
 
+fn normalize_rel_paths(raw: Vec<String>, cap: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let clean = item.trim().replace('\\', "/");
+        if clean.is_empty() {
+            continue;
+        }
+        let key = clean.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(clean);
+            if out.len() >= cap {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn extract_json_string_vec(obj: &serde_json::Value, camel: &str, snake: &str) -> Vec<String> {
+    obj.get(camel)
+        .or_else(|| obj.get(snake))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
 /*
     Atomically persist project memory to both .axonweft/memory/project_memory.json
     and human-readable .axonweft/memory/MEMORY.md so every CLI, model, and session
@@ -76,6 +107,13 @@ pub fn save_project_memory(root: &Path, memory: &ProjectMemory) -> AxonResult<Pr
         .filter(|s| !s.is_empty())
         .take(150)
         .collect();
+    clean.tagged_files = normalize_rel_paths(clean.tagged_files, 120);
+    for task in &mut clean.tasks {
+        task.linked_files = normalize_rel_paths(std::mem::take(&mut task.linked_files), 24);
+    }
+    for dec in &mut clean.decisions {
+        dec.linked_files = normalize_rel_paths(std::mem::take(&mut dec.linked_files), 24);
+    }
     if clean.tasks.len() > MAX_TASKS {
         clean.tasks.truncate(MAX_TASKS);
     }
@@ -325,6 +363,10 @@ pub fn apply_mcp_memory_mutation(
                 .map(String::from)
                 .or_else(|| author_model.clone());
 
+            let linked = normalize_rel_paths(
+                extract_json_string_vec(item, "linkedFiles", "linked_files"),
+                24,
+            );
             let title_key = title_opt.map(normalize_task_key);
             if let Some(existing) = mem.tasks.iter_mut().find(|t| {
                 id_opt.is_some_and(|id| t.id.eq_ignore_ascii_case(id))
@@ -339,6 +381,11 @@ pub fn apply_mcp_memory_mutation(
                 if owner.is_some() {
                     existing.owner_model = owner;
                 }
+                if !linked.is_empty() {
+                    let mut merged = std::mem::take(&mut existing.linked_files);
+                    merged.extend(linked);
+                    existing.linked_files = normalize_rel_paths(merged, 24);
+                }
                 existing.updated_at = now.clone();
             } else if let Some(title) = title_opt {
                 mem.tasks.push(MemoryTaskItem {
@@ -348,10 +395,21 @@ pub fn apply_mcp_memory_mutation(
                     title: title.to_string(),
                     status,
                     owner_model: owner,
+                    linked_files: linked,
                     updated_at: now.clone(),
                 });
             }
         }
+    }
+
+    let extra_tagged = normalize_rel_paths(
+        extract_json_string_vec(args, "taggedFiles", "tagged_files"),
+        120,
+    );
+    if !extra_tagged.is_empty() {
+        let mut merged = std::mem::take(&mut mem.tagged_files);
+        merged.extend(extra_tagged);
+        mem.tagged_files = normalize_rel_paths(merged, 120);
     }
 
     if let Some(dec) = args.get("decision").and_then(|v| v.as_object()) {
@@ -367,11 +425,17 @@ pub fn apply_mcp_memory_mutation(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let dec_val = serde_json::Value::Object(dec.clone());
+            let linked = normalize_rel_paths(
+                extract_json_string_vec(&dec_val, "linkedFiles", "linked_files"),
+                24,
+            );
             mem.decisions.push(MemoryDecision {
                 id: format!("dec-{}", &Uuid::new_v4().simple().to_string()[..8]),
                 summary: summary.to_string(),
                 rationale,
                 author_model: author_model.clone(),
+                linked_files: linked,
                 timestamp: now.clone(),
             });
         }
@@ -388,6 +452,7 @@ pub fn apply_mcp_memory_mutation(
             summary: note.to_string(),
             rationale: String::new(),
             author_model,
+            linked_files: Vec::new(),
             timestamp: now,
         });
     }
@@ -436,6 +501,7 @@ pub fn sync_plan_entries_to_memory(
                 title: title.to_string(),
                 status: next_status,
                 owner_model: owner.clone(),
+                linked_files: Vec::new(),
                 updated_at: now.clone(),
             });
             changed = true;
@@ -685,7 +751,8 @@ pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
         || !memory.conventions.is_empty()
         || !memory.tasks.is_empty()
         || !memory.decisions.is_empty()
-        || !memory.recent_turns.is_empty();
+        || !memory.recent_turns.is_empty()
+        || !memory.tagged_files.is_empty();
 
     if !has_content {
         return String::new();
@@ -722,7 +789,12 @@ pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
                 .as_deref()
                 .map(|m| format!(" ({m})"))
                 .unwrap_or_default();
-            out.push_str(&format!("- {mark} [id={}] {}{owner}\n", task.id, task.title));
+            let files = if task.linked_files.is_empty() {
+                String::new()
+            } else {
+                format!(" [files: {}]", task.linked_files.join(", "))
+            };
+            out.push_str(&format!("- {mark} [id={}] {}{owner}{files}\n", task.id, task.title));
         }
         if has_open {
             out.push_str("Note: Call `axonweft_memory_update` to mark tasks `in_progress` when starting and `done` immediately upon completion.\n");
@@ -738,11 +810,23 @@ pub fn build_project_memory_prompt_block(memory: &ProjectMemory) -> String {
                 .as_deref()
                 .map(|m| format!(" [{m}]"))
                 .unwrap_or_default();
-            if dec.rationale.trim().is_empty() {
-                out.push_str(&format!("- {}{by}\n", dec.summary));
+            let files = if dec.linked_files.is_empty() {
+                String::new()
             } else {
-                out.push_str(&format!("- {}{by}: {}\n", dec.summary, dec.rationale));
+                format!(" [files: {}]", dec.linked_files.join(", "))
+            };
+            if dec.rationale.trim().is_empty() {
+                out.push_str(&format!("- {}{by}{files}\n", dec.summary));
+            } else {
+                out.push_str(&format!("- {}{by}{files}: {}\n", dec.summary, dec.rationale));
             }
+        }
+    }
+
+    if !memory.tagged_files.is_empty() {
+        out.push_str("\n### Tagged Workspace Files & Assets\n");
+        for path in memory.tagged_files.iter().take(24) {
+            out.push_str(&format!("- {path}\n"));
         }
     }
 
@@ -805,7 +889,12 @@ pub fn render_memory_markdown(memory: &ProjectMemory) -> String {
                 .as_deref()
                 .map(|m| format!(" ({m})"))
                 .unwrap_or_default();
-            md.push_str(&format!("- {mark} {}{owner}\n", t.title));
+            let files = if t.linked_files.is_empty() {
+                String::new()
+            } else {
+                format!(" (`{}`)", t.linked_files.join("`, `"))
+            };
+            md.push_str(&format!("- {mark} {}{owner}{files}\n", t.title));
         }
         md.push('\n');
     }
@@ -815,11 +904,24 @@ pub fn render_memory_markdown(memory: &ProjectMemory) -> String {
         md.push_str("_No decisions recorded._\n\n");
     } else {
         for d in &memory.decisions {
-            if d.rationale.trim().is_empty() {
-                md.push_str(&format!("- **{}**\n", d.summary));
+            let files = if d.linked_files.is_empty() {
+                String::new()
             } else {
-                md.push_str(&format!("- **{}**: {}\n", d.summary, d.rationale));
+                format!(" (`{}`)", d.linked_files.join("`, `"))
+            };
+            if d.rationale.trim().is_empty() {
+                md.push_str(&format!("- **{}**{files}\n", d.summary));
+            } else {
+                md.push_str(&format!("- **{}**{files}: {}\n", d.summary, d.rationale));
             }
+        }
+        md.push('\n');
+    }
+
+    if !memory.tagged_files.is_empty() {
+        md.push_str("## Tagged Files & Assets\n");
+        for path in &memory.tagged_files {
+            md.push_str(&format!("- `{path}`\n"));
         }
         md.push('\n');
     }

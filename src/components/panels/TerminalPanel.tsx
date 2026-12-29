@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { getThemePreset, resolveMonoFontStack } from '../../lib/appearance';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
@@ -449,6 +450,11 @@ export function TerminalPanel() {
     setRestartMap((m) => ({ ...m, [activeId]: (m[activeId] ?? 0) + 1 }));
   };
 
+  useEffect(() => {
+    const activeEl = document.querySelector<HTMLElement>(`[data-term-tab="${activeId}"]`);
+    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [activeId, tabs.length]);
+
   if (!trusted || !rootPath) {
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 bg-transparent">
@@ -475,13 +481,17 @@ export function TerminalPanel() {
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
       <div className="h-10 px-3 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
+        <div
+          onWheel={handleHorizontalWheel}
+          className="flex-1 flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap no-scrollbar py-1.5"
+        >
           {tabs.map((tab) => {
             const isAct = tab.id === activeId;
             const isRenaming = renamingTabId === tab.id;
             return (
               <div
                 key={tab.id}
+                data-term-tab={tab.id}
                 onClick={() => setActiveId(tab.id)}
                 onDoubleClick={() => startRenameTab(tab.id, tab.label)}
                 onContextMenu={(ev) => {
@@ -569,7 +579,10 @@ export function TerminalPanel() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="hidden md:flex items-center gap-1.5">
+          <div
+            onWheel={handleHorizontalWheel}
+            className="hidden md:flex items-center gap-1.5 max-w-[260px] overflow-x-auto whitespace-nowrap no-scrollbar"
+          >
             {quickCommands.map((cmd) => (
               <button
                 key={cmd}

@@ -491,6 +491,10 @@ fn default_chat_session(
         weekly_resets_at: None,
         last_provider: None,
         last_model: None,
+        active_agent_id: None,
+        active_team_id: None,
+        selected_agent_ids: Vec::new(),
+        selected_team_ids: Vec::new(),
     }
 }
 

@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { FileEntry, GitBranchInfo, GitFileChange } from '../../types/domain';
@@ -675,6 +676,15 @@ export function FilesPanel() {
       return (
         <div
           key={node.path}
+          draggable={!isRenaming}
+          onDragStart={(ev) => {
+            if (isRenaming) return;
+            ev.dataTransfer.setData(
+              'application/x-axonweft-item',
+              JSON.stringify({ kind: 'file', path: node.path, name: node.name })
+            );
+            ev.dataTransfer.effectAllowed = 'copy';
+          }}
           onContextMenu={(ev) => openMenuAt(ev, node)}
           style={{ paddingLeft: `${20 + depth * 12}px` }}
           className={`group w-full pr-1 py-0.5 rounded-md text-xs flex items-center gap-1 transition-colors ${
@@ -796,12 +806,15 @@ export function FilesPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
-      <div className="h-9 px-2.5 border-b border-[var(--border)] bg-white/[0.02] flex items-center justify-between gap-1.5 shrink-0">
-        <div className="flex items-center gap-1">
+      <div className="h-9 px-3 bg-white/[0.018] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-1.5 shrink-0 select-none">
+        <div
+          onWheel={handleHorizontalWheel}
+          className="flex-1 flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap no-scrollbar"
+        >
           <button
             type="button"
             onClick={() => setTab('explorer')}
-            className={`h-6 px-2.5 rounded-lg text-xs transition-all ${
+            className={`h-6 px-2.5 rounded-[var(--radius-sm)] text-xs transition-all whitespace-nowrap shrink-0 ${
               tab === 'explorer'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
@@ -812,13 +825,17 @@ export function FilesPanel() {
           <button
             type="button"
             onClick={() => setTab('search')}
-            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
+            className={`h-6 px-2.5 rounded-[var(--radius-sm)] text-xs inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
               tab === 'search'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
             }`}
           >
-            <Search size={11} strokeWidth={1.75} />
+            <Search
+              size={11}
+              strokeWidth={1.75}
+              className={tab === 'search' ? 'text-[var(--accent)] shrink-0' : 'opacity-75 shrink-0'}
+            />
             <span>Search</span>
           </button>
           <button
@@ -828,13 +845,17 @@ export function FilesPanel() {
               void refreshGitStatus();
               void loadBranches();
             }}
-            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
+            className={`h-6 px-2.5 rounded-[var(--radius-sm)] text-xs inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
               tab === 'changes'
                 ? 'glass-pill text-[var(--foreground)] font-medium'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
             }`}
           >
-            <GitBranch size={11} strokeWidth={1.75} />
+            <GitBranch
+              size={11}
+              strokeWidth={1.75}
+              className={tab === 'changes' ? 'text-[var(--accent)] shrink-0' : 'opacity-75 shrink-0'}
+            />
             <span>Changes</span>
             {changesCount > 0 && (
               <span className="px-1 rounded bg-warning/20 text-[var(--warning)] font-mono text-[10px] tabular-nums">
@@ -1268,7 +1289,7 @@ export function FilesPanel() {
               type="text"
               value={fileFilter}
               onChange={(ev) => void setFileFilter(ev.target.value)}
-              placeholder="Filter files (.gitignore active)..."
+              placeholder="Filter files..."
               className="w-full bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
             />
             <button

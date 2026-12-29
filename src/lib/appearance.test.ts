@@ -69,8 +69,8 @@ describe('appearance configuration', () => {
     });
 
     const modern = computeRadiusTokens(CORNER_RADIUS_DEFAULT);
-    expect(modern.xl).toBe('14px');
-    expect(modern.xxl).toBe('18px');
+    expect(modern.xl).toBe('5px');
+    expect(modern.xxl).toBe('6px');
 
     const max = computeRadiusTokens(CORNER_RADIUS_MAX);
     expect(max.xl).toBe('24px');
@@ -87,19 +87,23 @@ describe('appearance configuration', () => {
     expect(champagne.isLight).toBe(false);
     expect(champagne.vars['--primary']).toBe('#ddb975');
 
-    const migrated = normalizeAppearance({ theme: 'obsidian', accentColor: 'default', uiFont: 'inter' });
+    const migrated = normalizeAppearance({ theme: 'obsidian', accentColor: 'default', uiFont: 'inter', monoFont: 'jetbrains' });
     expect(migrated.theme).toBe('axon');
     expect(migrated.uiFont).toBe('space-grotesk');
+    expect(migrated.monoFont).toBe('space-grotesk');
     expect(resolveUiFontStack(migrated.uiFont)).toContain('Space Grotesk');
+    expect(resolveMonoFontStack(migrated.monoFont)).toContain('Space Grotesk');
 
     const explicitObsidian = normalizeAppearance({
       theme: 'obsidian',
       accentColor: 'default',
       uiFont: 'inter',
-      themeVersion: 3,
+      monoFont: 'jetbrains',
+      themeVersion: 5,
     });
     expect(explicitObsidian.theme).toBe('obsidian');
     expect(explicitObsidian.uiFont).toBe('inter');
+    expect(explicitObsidian.monoFont).toBe('jetbrains');
 
     const dark = getThemePreset('obsidian');
     expect(dark.isLight).toBe(false);
@@ -119,6 +123,6 @@ describe('appearance configuration', () => {
     for (const preset of RADIUS_PRESETS) {
       expect(preset.xxl).toMatch(/^\d+px$/);
     }
-    expect(RADIUS_PRESETS.find((r) => r.id === 'sharp')?.xxl).toBe('6px');
+    expect(RADIUS_PRESETS.find((r) => r.id === 'sharp')?.xxl).toBe('3px');
   });
 });

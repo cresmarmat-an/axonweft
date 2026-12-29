@@ -17,29 +17,31 @@
 ---
 
 <p align="center">
-  <img src="assets/screenshots/axonweft-canvas.png" alt="Axonweft Architecture and Multi-AI Flow Canvas" width="100%" />
+  <img src="assets/screenshots/axonweft-workspace.png" alt="Axonweft 4-Zone Studio Workspace" width="100%" />
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/axonweft-workspace.png" alt="Axonweft Chat and Live Preview" width="100%" />
+  <img src="assets/screenshots/axonweft-canvas.png" alt="Axonweft Multi-AI Architecture Canvas" width="100%" />
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/axonweft-review.png" alt="Axonweft Risk-First Review and Breaking Change Guard" width="100%" />
+  <img src="assets/screenshots/axonweft-memory.png" alt="Axonweft Visual Project Memory Graph" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/axonweft-team.png" alt="Axonweft Custom AI Teams and Agents" width="100%" />
 </p>
 
 ## What Axonweft Can Do
 
-Axonweft brings all your AI tools into one fast Windows app. Draw your software plan on a visual board, run different AI models together on the same project memory, and check every edit safely before you commit.
+Axonweft puts all your AI coding tools into one fast Windows app. Map your software plan on a visual board, run custom AI teams on isolated Git branches, and keep every model on the same project memory.
 
-- **Use any AI you already have:** Connect Claude, Antigravity, Codex, your own API keys, custom CLI tools, or offline local models (Ollama and LM Studio). If one AI hits its limit, Axonweft switches to a backup AI automatically.
-- **4 clean views at the top:** Switch in one click between **Canvas** (visual architecture flows and parallel AI teams), **Chat** (talk, tag files, and view live previews), **Code** (fast file tree, editor, and split terminals), and **Review** (risk-first diffs, breaking-change checks, branches, and rollback checkpoints).
-- **Live Architecture and Multi-AI Canvas:** Wire nodes for planning, coding, review, race comparisons, builder/critic loops, and zero-token shell test gates. Parallel nodes run in isolated Git worktrees, only changed nodes re-run when cached, and you can set breakpoints, step node by node, or click any wire to inspect and pin its data packet.
-- **Shared project memory built for large repositories:** Pin important rules and facts to your project so every AI model remembers them, with automatic warnings when linked files change. Built for massive repos with virtualized file trees, monorepo folder scoping, pre-edit caller and test impact checks, and SQL/schema breaking-change warnings.
-- **Chat with Live Preview and point-and-click Inspect:** Preview web pages, SVGs, and Mermaid diagrams right beside chat, click any element on screen to ask for targeted UI fixes, or click **Draft on Canvas** to turn a chat idea into a runnable visual flow.
-- **Works with or without code folders:** Open any Git repository, or create simple **Projects** for notes, PDFs, images, and everyday chats.
-- **Voice, screen capture, and Quick Ask:** Press `Alt+Shift+Space` from anywhere on Windows to open **Quick Ask**, dictate hands-free with offline Whisper speech-to-text, or annotate screenshots for AI.
-- **Private and safe by default:** Hide secrets and API keys before prompts leave your PC, turn on **Local Only** mode to block all cloud AI, undo any AI turn cleanly, and run automated flows headless with `axonweft-cli`.
+- **Use any AI you already have:** Connect Claude, Antigravity, Codex, API keys, custom CLI tools, or offline local models (Ollama and LM Studio). Live usage limits update automatically in the status bar, and when an AI hits its limit, Axonweft prompts you to switch models and continue where it stopped.
+- **Permanent visual Canvas and 4-zone workspace:** Your **Canvas** stays at the center while you arrange **Files**, **Code**, **Terminal**, **Chat**, **Teams**, **Browser**, and **Memory** around an adjustable 4-zone dock. Drawers float smoothly over your workspace without squeezing open panels.
+- **Build custom AI Teams and Agents:** Create reusable agents with their own instructions and preferred AI models, group them into custom teams, and assign them to Canvas stages or Chat. Parallel agents run safely in isolated Git worktrees.
+- **Interconnected visual Project Memory:** Tag actual code files, diagrams, and images in **Memory** to see an interactive graph connecting decisions, rules, shared tasks, files, images, custom agents, and the exact AI models that edited each file.
+- **Live Canvas orchestration and Chat tracking:** Wire stages for planning, coding, builder/critic review, model races, and zero-token shell test gates. In Chat, see which AI model ran every thought, tool step, and reply, preview web pages and diagrams live beside Chat, and inspect Git changes directly inside Files.
+- **Voice input and safe local controls:** Dictate with your microphone using offline speech-to-text, hide secrets before prompts leave your PC, turn on **Local Only** mode to block cloud AI, undo any AI turn cleanly, and run automated flows headless with `axonweft-cli`.
 
 ## Installation (Windows x64)
 
@@ -60,7 +62,7 @@ irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/instal
 Install a specific version or show the setup window:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.4.0 -Interactive
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cresmarmat-an/axonweft/main/scripts/install.ps1))) -Version v0.4.1 -Interactive
 ```
 
 Uninstall via PowerShell:

@@ -11,7 +11,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use crate::backends::{execute_backend_request, ApprovalBroker};
 use crate::code_index::build_semantic_context_block;
-use crate::engine::{diff_workspace_fingerprints, strip_leaked_internal_prompt, ExecutionEngine};
+use crate::engine::{
+    build_quota_handoff_brief, diff_workspace_fingerprints, is_quota_or_rate_limit_error,
+    strip_leaked_internal_prompt, ExecutionEngine,
+};
 use crate::error::{AxonError, AxonResult};
 use crate::memory::{
     build_personal_memory_prompt_block, build_project_memory_prompt_block,
@@ -29,8 +32,9 @@ use crate::storage::{
 };
 use crate::timeline::{estimate_turn_cost_usd, record_telemetry, send_webhook_notification};
 use crate::types::{
-    AgentEvent, AgentPersona, FlowEdge, FlowGraph, FlowNode, NodePort, NodeRunState, NodeType,
-    SwarmMergeReport, SwarmMessage, SwarmRun, SwarmTask, TelemetryRecord,
+    AgentEvent, AgentPersona, CustomTeam, FlowEdge, FlowGraph, FlowNode, NodePort, NodeRunState,
+    NodeType, QuotaLimitPromptPayload, SwarmMergeReport, SwarmMessage, SwarmRun, SwarmTask,
+    TelemetryRecord,
 };
 use crate::worktree::{
     create_worktree, get_worktree_diff, merge_worktree_into_workspace,
@@ -85,6 +89,7 @@ fn collect_fp_rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, (u64, u128
 }
 
 const AGENTS_DIR: &str = "agents";
+const TEAMS_DIR: &str = "teams";
 const SWARMS_DIR: &str = "swarms";
 
 #[derive(Default)]
@@ -210,6 +215,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: true,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
         AgentPersona {
@@ -225,6 +232,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: false,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
         AgentPersona {
@@ -240,6 +249,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: false,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
         AgentPersona {
@@ -255,6 +266,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: true,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
         AgentPersona {
@@ -270,6 +283,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: false,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
         AgentPersona {
@@ -285,6 +300,8 @@ pub fn built_in_personas() -> Vec<AgentPersona> {
             read_only: true,
             allowed_paths: Vec::new(),
             pinned_skills: Vec::new(),
+            verify_command: None,
+            scope: Some("global".to_string()),
             built_in: true,
         },
     ]
@@ -344,6 +361,7 @@ pub fn save_agent_persona(
         persona.id = format!("agent-{}", &Uuid::new_v4().to_string()[..8]);
     }
     persona.built_in = false;
+    persona.scope = Some(if scope == "project" { "project" } else { "global" }.to_string());
     let safe_id: String = persona
         .id
         .chars()
@@ -383,6 +401,169 @@ pub fn delete_agent_persona(root: Option<&Path>, persona_id: &str) -> AxonResult
         }
     }
     list_agent_personas(root)
+}
+
+pub fn built_in_custom_teams() -> Vec<CustomTeam> {
+    vec![
+        CustomTeam {
+            id: "feature-team".to_string(),
+            name: "Feature Team".to_string(),
+            description: "Architect plans the scope, UI Builder implements, and QA Tester verifies.".to_string(),
+            color: "#4ad8ff".to_string(),
+            agent_ids: vec!["architect".to_string(), "frontend".to_string(), "qa".to_string()],
+            shared_instructions: "Keep edits minimal, stay strictly inside the requested files, and verify the build before handing off.".to_string(),
+            default_provider: None,
+            default_model: None,
+            use_worktrees: true,
+            verify_command: None,
+            scope: "global".to_string(),
+            built_in: true,
+        },
+        CustomTeam {
+            id: "fullstack-sprint".to_string(),
+            name: "Fullstack Sprint".to_string(),
+            description: "UI Builder, Backend Builder, and QA Tester working in parallel worktrees.".to_string(),
+            color: "#34d399".to_string(),
+            agent_ids: vec!["frontend".to_string(), "backend".to_string(), "qa".to_string()],
+            shared_instructions: "Synchronize API types across frontend and backend, preserve existing contracts, and add unit coverage for changed paths.".to_string(),
+            default_provider: None,
+            default_model: None,
+            use_worktrees: true,
+            verify_command: None,
+            scope: "global".to_string(),
+            built_in: true,
+        },
+        CustomTeam {
+            id: "security-audit".to_string(),
+            name: "Security Audit".to_string(),
+            description: "Researcher maps surfaces, Security Breaker hunts flaws, Architect proposes fixes.".to_string(),
+            color: "#f87171".to_string(),
+            agent_ids: vec!["researcher".to_string(), "security".to_string(), "architect".to_string()],
+            shared_instructions: "Perform read-only auditing first. Report concrete file paths, line numbers, exploit conditions, and exact minimal patches.".to_string(),
+            default_provider: None,
+            default_model: None,
+            use_worktrees: false,
+            verify_command: None,
+            scope: "global".to_string(),
+            built_in: true,
+        },
+        CustomTeam {
+            id: "research-build".to_string(),
+            name: "Research & Build".to_string(),
+            description: "Researcher gathers codebase context, Architect designs, Backend Builder ships.".to_string(),
+            color: "#a78bfa".to_string(),
+            agent_ids: vec!["researcher".to_string(), "architect".to_string(), "backend".to_string()],
+            shared_instructions: "Ground every assumption in real workspace files before writing code.".to_string(),
+            default_provider: None,
+            default_model: None,
+            use_worktrees: true,
+            verify_command: None,
+            scope: "global".to_string(),
+            built_in: true,
+        },
+    ]
+}
+
+fn load_teams_from_dir(dir: &Path, scope_label: &str) -> Vec<CustomTeam> {
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return out;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(mut team) = serde_json::from_str::<CustomTeam>(&raw) {
+                        if team.scope.trim().is_empty() {
+                            team.scope = scope_label.to_string();
+                        }
+                        out.push(team);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn list_custom_teams(root: Option<&Path>) -> AxonResult<Vec<CustomTeam>> {
+    let mut by_id: HashMap<String, CustomTeam> = HashMap::new();
+    for team in built_in_custom_teams() {
+        by_id.insert(team.id.clone(), team);
+    }
+    if let Ok(global_dir) = app_config_dir() {
+        for team in load_teams_from_dir(&global_dir.join(TEAMS_DIR), "global") {
+            by_id.insert(team.id.clone(), team);
+        }
+    }
+    if let Some(r) = root {
+        if let Ok(canon) = canonicalize_root(r) {
+            for team in load_teams_from_dir(&axonweft_dir(&canon).join(TEAMS_DIR), "project") {
+                by_id.insert(team.id.clone(), team);
+            }
+        }
+    }
+    let mut list: Vec<CustomTeam> = by_id.into_values().collect();
+    list.sort_by(|a, b| a.built_in.cmp(&b.built_in).then_with(|| a.name.cmp(&b.name)));
+    Ok(list)
+}
+
+pub fn save_custom_team(
+    root: Option<&Path>,
+    scope: &str,
+    mut team: CustomTeam,
+) -> AxonResult<CustomTeam> {
+    if team.name.trim().is_empty() {
+        return Err(AxonError::InvalidInput("Team name cannot be empty.".to_string()));
+    }
+    if team.agent_ids.is_empty() {
+        return Err(AxonError::InvalidInput("Select at least one agent for this team.".to_string()));
+    }
+    if team.id.trim().is_empty() {
+        team.id = format!("team-{}", &Uuid::new_v4().to_string()[..8]);
+    }
+    team.built_in = false;
+    team.scope = if scope == "project" { "project" } else { "global" }.to_string();
+    let safe_id: String = team
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let target_dir = if team.scope == "project" {
+        let r = root.ok_or_else(|| AxonError::InvalidInput("No workspace open for project team.".to_string()))?;
+        let canon = canonicalize_root(r)?;
+        let _ = ensure_axonweft_dir(&canon)?;
+        axonweft_dir(&canon).join(TEAMS_DIR)
+    } else {
+        app_config_dir()?.join(TEAMS_DIR)
+    };
+    fs::create_dir_all(&target_dir)?;
+    let bytes = serde_json::to_vec_pretty(&team)?;
+    atomic_write_bytes(&target_dir.join(format!("{safe_id}.json")), &bytes)?;
+    Ok(team)
+}
+
+pub fn delete_custom_team(root: Option<&Path>, team_id: &str) -> AxonResult<Vec<CustomTeam>> {
+    let safe_id: String = team_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if let Ok(global_dir) = app_config_dir() {
+        let p = global_dir.join(TEAMS_DIR).join(format!("{safe_id}.json"));
+        if p.is_file() {
+            let _ = fs::remove_file(p);
+        }
+    }
+    if let Some(r) = root {
+        if let Ok(canon) = canonicalize_root(r) {
+            let p = axonweft_dir(&canon).join(TEAMS_DIR).join(format!("{safe_id}.json"));
+            if p.is_file() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    list_custom_teams(root)
 }
 
 fn swarm_file_path(root: &Path, swarm_id: &str) -> PathBuf {
@@ -564,6 +745,28 @@ pub async fn launch_swarm_run(
     let global = load_global_config().unwrap_or_default();
     let config = load_project_config(&root)?;
     let personas = list_agent_personas(Some(&root))?;
+    let custom_teams = list_custom_teams(Some(&root)).unwrap_or_default();
+    let active_team = preset_id
+        .as_deref()
+        .and_then(|pid| custom_teams.iter().find(|t| t.id == pid))
+        .cloned();
+    let effective_persona_ids = if !persona_ids.is_empty() {
+        persona_ids
+    } else if let Some(ref team) = active_team {
+        team.agent_ids.clone()
+    } else {
+        Vec::new()
+    };
+    let team_default_provider = active_team
+        .as_ref()
+        .and_then(|t| t.default_provider.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.default_provider);
+    let team_default_model = active_team
+        .as_ref()
+        .and_then(|t| t.default_model.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.default_model);
     let (coord_provider, coord_model) =
         resolve_effective_provider_and_model(&global, &config, None, None, Some("architect"));
     ensure_provider_allowed_by_privacy(&global, &coord_provider)?;
@@ -571,10 +774,10 @@ pub async fn launch_swarm_run(
     let tasks = build_initial_swarm_tasks(
         goal_trimmed,
         preset_id.as_deref(),
-        &persona_ids,
+        &effective_persona_ids,
         &personas,
-        &config.default_provider,
-        &config.default_model,
+        team_default_provider,
+        team_default_model,
         &global,
         &config,
     );
@@ -616,6 +819,7 @@ pub async fn launch_swarm_run(
     let shared_bg = shared_run.clone();
     let mgr_bg = swarm_manager.clone();
     let swarm_id_bg = swarm_id.clone();
+    let active_team_bg = active_team.clone();
 
     tokio::spawn(async move {
         let project_mem = load_or_init_project_memory(&root_bg)
@@ -651,6 +855,7 @@ pub async fn launch_swarm_run(
             let personal_mem_w = personal_mem.clone();
             let semantic_ctx_w = semantic_ctx.clone();
             let goal_w = goal.clone();
+            let team_w = active_team_bg.clone();
 
             async move {
                 let persona = personas_w.iter().find(|p| p.id == task.persona_id).cloned();
@@ -679,7 +884,7 @@ pub async fn launch_swarm_run(
                 }
 
                 /* Pick up any live model hot-swap or steering notes queued before start. */
-                let (cur_provider, cur_model) = shared_w
+                let (mut cur_provider, mut cur_model) = shared_w
                     .lock()
                     .ok()
                     .and_then(|r| {
@@ -724,6 +929,30 @@ pub async fn launch_swarm_run(
                     .as_ref()
                     .map(|p| p.system_prompt.clone())
                     .unwrap_or_default();
+                let team_instructions_block = team_w
+                    .as_ref()
+                    .map(|t| t.shared_instructions.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|inst| format!("\n\n## Shared Team Instructions\n{inst}\n"))
+                    .unwrap_or_default();
+                let allowed_paths_block = persona
+                    .as_ref()
+                    .filter(|p| !p.allowed_paths.is_empty())
+                    .map(|p| {
+                        format!(
+                            "\n\n## Enforced File Scope\nOnly modify files matching: {}\n",
+                            p.allowed_paths.join(", ")
+                        )
+                    })
+                    .unwrap_or_default();
+                let verify_cmd_block = persona
+                    .as_ref()
+                    .and_then(|p| p.verify_command.as_deref())
+                    .or_else(|| team_w.as_ref().and_then(|t| t.verify_command.as_deref()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|cmd| format!("\n\n## Verification Command\nRun `{cmd}` before finishing.\n"))
+                    .unwrap_or_default();
                 let steer_block = if steer_notes.is_empty() {
                     String::new()
                 } else {
@@ -737,13 +966,16 @@ pub async fn launch_swarm_run(
                     )
                 };
 
-                let raw_prompt = format!(
-                    "You are `{}` ({}) in an Axonweft Agent Swarm.\n{}\n\nOverall Goal: {}\nYour Task: {}\n{}{}{}{}\nKeep your work focused on your role and finish with a clear 3-6 bullet summary of what you found or changed.",
+                let mut raw_prompt = format!(
+                    "You are `{}` ({}) in an Axonweft Agent Team.\n{}\n\nOverall Goal: {}\nYour Task: {}{}{}{}{}{}{}{}\nKeep your work focused on your role and finish with a clear 3-6 bullet summary of what you found or changed.",
                     task.worker_name,
                     task.title,
                     persona_prompt,
                     goal_w,
                     task.description,
+                    team_instructions_block,
+                    allowed_paths_block,
+                    verify_cmd_block,
                     steer_block,
                     if project_mem_w.is_empty() { String::new() } else { format!("\n\n{project_mem_w}") },
                     if personal_mem_w.is_empty() { String::new() } else { format!("\n\n{personal_mem_w}") },
@@ -751,39 +983,164 @@ pub async fn launch_swarm_run(
                 );
 
                 let mut scrubber = ScrubContext::default();
-                let scrubbed_prompt = scrubber.scrub(&raw_prompt, &global_w.privacy);
+                let mut res: AxonResult<String>;
+                let mut streamed: String;
+                loop {
+                    let scrubbed_prompt = scrubber.scrub(&raw_prompt, &global_w.privacy);
+                    let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+                    let drain = tokio::spawn(async move {
+                        let mut text = String::new();
+                        while let Some(ev) = rx.recv().await {
+                            if let AgentEvent::TextDelta { text: delta, .. } = ev {
+                                text.push_str(&delta);
+                            }
+                        }
+                        text
+                    });
 
-                let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
-                let drain = tokio::spawn(async move {
-                    let mut text = String::new();
-                    while let Some(ev) = rx.recv().await {
-                        if let AgentEvent::TextDelta { text: delta, .. } = ev {
-                            text.push_str(&delta);
+                    let req = build_orchestrator_backend_request(
+                        exec_dir.clone(),
+                        &cur_provider,
+                        &cur_model,
+                        scrubbed_prompt,
+                        read_only,
+                        &config_w,
+                        &global_w,
+                    );
+
+                    res = execute_backend_request(
+                        req,
+                        tx,
+                        ApprovalBroker::default(),
+                        JobProcessHandle::new_kill_on_close(),
+                        cancel_w.clone(),
+                    )
+                    .await;
+                    streamed = drain.await.unwrap_or_default();
+
+                    let quota_err_detail: Option<String> = match &res {
+                        Ok(out) => {
+                            let check = if out.trim().is_empty() { &streamed } else { out };
+                            if check.trim().len() < 400 && is_quota_or_rate_limit_error(check) {
+                                Some(check.trim().to_string())
+                            } else {
+                                None
+                            }
+                        }
+                        Err(err) => {
+                            let s = err.to_string();
+                            if is_quota_or_rate_limit_error(&s) || is_quota_or_rate_limit_error(&streamed) {
+                                Some(s)
+                            } else {
+                                None
+                            }
+                        }
+                    };
+
+                    let Some(detail_text) = quota_err_detail else {
+                        break;
+                    };
+                    if cancel_w.is_cancelled() {
+                        break;
+                    }
+
+                    let interim_fp = snapshot_dir_fingerprints(&exec_dir);
+                    let interim_touched = diff_workspace_fingerprints(&before_fp, &interim_fp);
+                    let handoff = build_quota_handoff_brief(
+                        "team",
+                        &format!("{}: {}", task.worker_name, task.description),
+                        &cur_provider,
+                        &cur_model,
+                        &detail_text,
+                        &streamed,
+                        &interim_touched,
+                    );
+                    let req_id = format!("quota-{}", &Uuid::new_v4().to_string()[..8]);
+                    let rx_choice = engine_w.register_quota_prompt(&req_id);
+                    let payload = QuotaLimitPromptPayload {
+                        request_id: req_id.clone(),
+                        source: "team".to_string(),
+                        agent_name: Some(task.worker_name.clone()),
+                        node_id: None,
+                        node_title: Some(task.title.clone()),
+                        swarm_id: Some(swarm_id_w.clone()),
+                        task_id: Some(task.id.clone()),
+                        provider: cur_provider.clone(),
+                        model: cur_model.clone(),
+                        detail: detail_text,
+                        resets_at: None,
+                        handoff_summary: handoff.clone(),
+                        touched_files: interim_touched,
+                    };
+                    if let Ok(mut guard) = shared_w.lock() {
+                        if let Some(t) = guard.tasks.iter_mut().find(|t| t.id == task.id) {
+                            t.paused = true;
+                            t.updated_at = Utc::now().to_rfc3339();
+                        }
+                        push_message(
+                            &mut guard,
+                            &task.worker_name,
+                            Some("You"),
+                            "status",
+                            format!("Usage limit reached on {cur_provider}/{cur_model}. Waiting for model selection to continue."),
+                        );
+                        let _ = save_swarm_run(&root_w, &guard);
+                        let _ = app_w.emit("axonweft:swarm-updated", &*guard);
+                    }
+                    let _ = app_w.emit("axonweft:quota-limit-prompt", &payload);
+
+                    let choice = tokio::select! {
+                        _ = cancel_w.cancelled() => None,
+                        ans = rx_choice => ans.ok(),
+                    };
+                    if let Ok(mut guard) = shared_w.lock() {
+                        if let Some(t) = guard.tasks.iter_mut().find(|t| t.id == task.id) {
+                            t.paused = false;
+                            t.updated_at = Utc::now().to_rfc3339();
                         }
                     }
-                    text
-                });
 
-                let _ = &engine_w;
-                let req = build_orchestrator_backend_request(
-                    exec_dir.clone(),
-                    &cur_provider,
-                    &cur_model,
-                    scrubbed_prompt,
-                    read_only,
-                    &config_w,
-                    &global_w,
-                );
-
-                let res = execute_backend_request(
-                    req,
-                    tx,
-                    ApprovalBroker::default(),
-                    JobProcessHandle::new_kill_on_close(),
-                    cancel_w.clone(),
-                )
-                .await;
-                let streamed = drain.await.unwrap_or_default();
+                    match choice {
+                        Some(resolution) if resolution.action == "continue" => {
+                            let next_provider = resolution
+                                .provider
+                                .unwrap_or_else(|| cur_provider.clone());
+                            let next_model = resolution
+                                .model
+                                .unwrap_or_else(|| cur_model.clone());
+                            cur_provider = next_provider;
+                            cur_model = next_model;
+                            let extra_steer = resolution
+                                .steering_note
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|n| format!("\n\nUser Handoff Note: {n}"))
+                                .unwrap_or_default();
+                            raw_prompt = format!(
+                                "{raw_prompt}\n\n## Continuation Handoff (Quota Limit Reached)\n{handoff}{extra_steer}\nDo not redo completed file changes. Continue cleanly from where the prior model stopped."
+                            );
+                            if let Ok(mut guard) = shared_w.lock() {
+                                if let Some(t) = guard.tasks.iter_mut().find(|t| t.id == task.id) {
+                                    t.provider = cur_provider.clone();
+                                    t.model = cur_model.clone();
+                                    t.updated_at = Utc::now().to_rfc3339();
+                                }
+                                push_message(
+                                    &mut guard,
+                                    &task.worker_name,
+                                    Some("Coordinator"),
+                                    "status",
+                                    format!("Continuing on {cur_provider}/{cur_model} with structured handoff."),
+                                );
+                                let _ = save_swarm_run(&root_w, &guard);
+                                let _ = app_w.emit("axonweft:swarm-updated", &*guard);
+                            }
+                            continue;
+                        }
+                        _ => break,
+                    }
+                }
                 let duration_ms = started.elapsed().as_millis() as u64;
                 let after_fp = snapshot_dir_fingerprints(&exec_dir);
                 let touched = diff_workspace_fingerprints(&before_fp, &after_fp);
@@ -1124,6 +1481,8 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
         provider: Some(run.coordinator_provider.clone()),
         model: Some(run.coordinator_model.clone()),
         model_slot: Some("architect".to_string()),
+        agent_id: None,
+        team_id: run.preset_id.clone(),
         execution_kind: "ai".to_string(),
         gate_command: None,
         gate_expect_regex: None,
@@ -1168,6 +1527,8 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
             provider: Some(task.provider.clone()),
             model: Some(task.model.clone()),
             model_slot: None,
+            agent_id: Some(task.persona_id.clone()),
+            team_id: run.preset_id.clone(),
             execution_kind: "ai".to_string(),
             gate_command: None,
             gate_expect_regex: None,
@@ -1228,6 +1589,8 @@ pub fn export_swarm_to_flow_graph(run: &SwarmRun) -> FlowGraph {
         provider: None,
         model: None,
         model_slot: Some("reviewer".to_string()),
+        agent_id: None,
+        team_id: run.preset_id.clone(),
         execution_kind: "review".to_string(),
         gate_command: None,
         gate_expect_regex: None,
@@ -1292,5 +1655,35 @@ mod tests {
         let graph = export_swarm_to_flow_graph(&run);
         assert_eq!(graph.nodes.len(), 5);
         assert_eq!(graph.edges.len(), 6);
+    }
+
+    #[test]
+    fn roundtrips_custom_teams_in_project_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = save_custom_team(
+            Some(dir.path()),
+            "project",
+            CustomTeam {
+                id: String::new(),
+                name: "Rust Systems Squad".to_string(),
+                description: "Builds and audits Rust modules.".to_string(),
+                color: "#38bdf8".to_string(),
+                agent_ids: vec!["architect".to_string(), "backend".to_string(), "qa".to_string()],
+                shared_instructions: "Zero unwrap in production code.".to_string(),
+                default_provider: Some("claude".to_string()),
+                default_model: Some("claude-sonnet-4-6".to_string()),
+                use_worktrees: true,
+                verify_command: Some("cargo test".to_string()),
+                scope: "project".to_string(),
+                built_in: false,
+            },
+        )
+        .expect("save custom team");
+        assert!(!saved.id.is_empty());
+        assert_eq!(saved.scope, "project");
+        let listed = list_custom_teams(Some(dir.path())).expect("list custom teams");
+        assert!(listed.iter().any(|t| t.id == saved.id && t.name == "Rust Systems Squad"));
+        let after_del = delete_custom_team(Some(dir.path()), &saved.id).expect("delete custom team");
+        assert!(!after_del.iter().any(|t| t.id == saved.id));
     }
 }

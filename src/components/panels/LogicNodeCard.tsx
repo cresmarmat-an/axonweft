@@ -19,6 +19,7 @@ import {
   Minimize2,
   Music,
   Paperclip,
+  Play,
   Plus,
   Send,
   ShieldAlert,
@@ -53,18 +54,18 @@ export type LogicFlowNode = Node<LogicNodeData, 'logic'>;
 
 const RUN_BADGE: Record<NodeRunState, { label: string; cls: string } | null> = {
   idle: null,
-  queued: { label: 'QUEUE', cls: 'glass-well text-[var(--muted-foreground)]' },
-  running: { label: 'RUN', cls: 'glass-gem font-medium' },
+  queued: { label: 'Queued', cls: 'glass-well text-[var(--muted-foreground)]' },
+  running: { label: 'Running', cls: 'glass-gem font-medium' },
   waiting_approval: {
-    label: 'WAIT',
+    label: 'Awaiting approval',
     cls: 'bg-warning/20 text-[var(--warning)] font-medium',
   },
-  verified: { label: 'OK', cls: 'bg-success/15 text-[var(--success)]' },
+  verified: { label: 'Verified', cls: 'bg-success/15 text-[var(--success)]' },
   failed: {
-    label: 'FAIL',
+    label: 'Failed',
     cls: 'bg-error/20 text-[var(--error)] font-medium',
   },
-  canceled: { label: 'STOP', cls: 'bg-warning/15 text-[var(--warning)]' },
+  canceled: { label: 'Paused', cls: 'bg-warning/15 text-[var(--warning)]' },
 };
 
 export const LogicNodeCard = memo(function LogicNodeCard({
@@ -74,7 +75,12 @@ export const LogicNodeCard = memo(function LogicNodeCard({
   const { node } = data;
   const updateNodeInternals = useUpdateNodeInternals();
   const providers = useWorkspaceStore((s) => s.providers);
+  const agentPersonas = useWorkspaceStore((s) => s.agentPersonas);
+  const customTeams = useWorkspaceStore((s) => s.customTeams);
   const config = useWorkspaceStore((s) => s.config);
+  const graph = useWorkspaceStore((s) => s.graph);
+  const isRunning = useWorkspaceStore((s) => s.isRunning);
+  const runFlow = useWorkspaceStore((s) => s.runFlow);
   const selectedCount = useWorkspaceStore((s) => s.selectedNodeIds.length);
   const nodeDriftBadges = useWorkspaceStore((s) => s.nodeDriftBadges);
   const heatmapEnabled = useWorkspaceStore((s) => s.heatmapEnabled);
@@ -151,7 +157,30 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     updateNodeInternals,
   ]);
 
-  const badge = RUN_BADGE[node.runState];
+  const badgeBase = RUN_BADGE[node.runState];
+  const queueOrder = useMemo(() => {
+    if (node.runState !== 'queued' || !graph) return null;
+    const queuedList = graph.nodes.filter((n) => n.runState === 'queued');
+    const idx = queuedList.findIndex((n) => n.id === node.id);
+    return idx >= 0 ? idx + 1 : null;
+  }, [node.runState, node.id, graph]);
+
+  const badge = useMemo(() => {
+    if (!badgeBase) return null;
+    if (node.runState === 'verified' && lastManifestNode && lastManifestNode.durationMs > 0) {
+      return {
+        ...badgeBase,
+        label: `Verified ${(lastManifestNode.durationMs / 1000).toFixed(1)}s`,
+      };
+    }
+    if (node.runState === 'queued' && queueOrder !== null) {
+      return { ...badgeBase, label: `Queued #${queueOrder}` };
+    }
+    if (node.runState === 'failed' && lastManifestNode?.verifyExitCode != null) {
+      return { ...badgeBase, label: `Failed (exit ${lastManifestNode.verifyExitCode})` };
+    }
+    return badgeBase;
+  }, [badgeBase, node.runState, lastManifestNode, queueOrder]);
   const headerTint =
     node.accentColor ||
     (node.type === 'decision'
@@ -228,8 +257,23 @@ export const LogicNodeCard = memo(function LogicNodeCard({
     }));
   };
 
+  const setNodeAssignment = (agentId: string | null, teamId: string | null) => {
+    updateGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.id === node.id ? { ...n, agentId, teamId } : n
+      ),
+    }));
+  };
+
   const connectedProviders = getConnectedProviders(providers);
   const resolvedDefault = resolveActiveModelSelection(providers, config);
+  const assignedAgent = node.agentId
+    ? agentPersonas.find((a) => a.id === node.agentId) ?? null
+    : null;
+  const assignedTeam = node.teamId
+    ? customTeams.find((t) => t.id === node.teamId) ?? null
+    : null;
   const driftFiles = nodeDriftBadges[node.id] ?? [];
   const heatEntry = heatmapEnabled
     ? runManifests[0]?.nodes.find((m) => m.nodeId === node.id) ?? null
@@ -242,20 +286,40 @@ export const LogicNodeCard = memo(function LogicNodeCard({
         {
           id: 'inherit',
           label: `Inherit Default (${resolvedDefault.model || 'Connect CLI'})`,
-          active: !node.provider && !node.model && !node.modelSlot,
-          onSelect: () => setNodeRoute(null, null, null),
+          active: !node.provider && !node.model && !node.modelSlot && !node.agentId && !node.teamId,
+          onSelect: () => {
+            setNodeRoute(null, null, null);
+            setNodeAssignment(null, null);
+          },
         },
       ],
     },
-    {
-      title: 'Role Slots (Model-Agnostic)',
-      items: ['architect', 'coder', 'fast', 'reviewer', 'local'].map((slot) => ({
-        id: `slot:${slot}`,
-        label: `@slot:${slot}`,
-        active: node.modelSlot === `@slot:${slot}` || node.modelSlot === slot,
-        onSelect: () => setNodeRoute(null, null, `@slot:${slot}`),
-      })),
-    },
+    ...(agentPersonas.length > 0
+      ? [
+          {
+            title: 'Custom Agents',
+            items: agentPersonas.map((a) => ({
+              id: `agent:${a.id}`,
+              label: `${a.name} (${a.role})`,
+              active: node.agentId === a.id,
+              onSelect: () => setNodeAssignment(node.agentId === a.id ? null : a.id, node.teamId ?? null),
+            })),
+          },
+        ]
+      : []),
+    ...(customTeams.length > 0
+      ? [
+          {
+            title: 'Custom Teams',
+            items: customTeams.map((t) => ({
+              id: `team:${t.id}`,
+              label: `${t.name} (${t.agentIds.length})`,
+              active: node.teamId === t.id,
+              onSelect: () => setNodeAssignment(node.agentId ?? null, node.teamId === t.id ? null : t.id),
+            })),
+          },
+        ]
+      : []),
     ...connectedProviders.map((p) => ({
       title: `${p.name} (${p.models.length})`,
       items: p.models.map((m) => ({
@@ -310,6 +374,17 @@ export const LogicNodeCard = memo(function LogicNodeCard({
           onMouseDown={(ev) => ev.stopPropagation()}
           className="absolute -top-9 left-0 z-30 h-7 px-1 rounded-xl glass-popover flex items-center gap-0.5"
         >
+          <button
+            type="button"
+            disabled={isRunning}
+            title="Run from this stage onward"
+            onClick={() => void runFlow(false, node.id, false, false)}
+            className="h-5 px-1.5 rounded-md flex items-center gap-1 text-[10.5px] font-medium text-[var(--accent)] hover:bg-white/[0.08] disabled:opacity-35 transition-colors"
+          >
+            <Play size={10} strokeWidth={2.2} />
+            <span>Run</span>
+          </button>
+          <div className="h-3.5 w-px bg-white/[0.08] mx-0.5" />
           <button
             type="button"
             title={isExpanded ? 'Collapse Workbench' : 'Expand Inline Workbench'}
@@ -467,14 +542,14 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             )}
             {driftFiles.length > 0 && (
               <span
-                title={`Attached files changed since last run: ${driftFiles.join(', ')}`}
+                title={`Upstream or attached files changed since last run: ${driftFiles.join(', ')}`}
                 className="px-1.5 py-0.5 rounded-md bg-warning/20 text-[var(--warning)] font-mono text-[10px] leading-none"
               >
-                DRIFT
+                Upstream changed
               </span>
             )}
             {badge && (
-              <span className={`px-1.5 py-0.5 rounded-md font-mono text-xs leading-none ${badge.cls}`}>
+              <span className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] leading-none whitespace-nowrap ${badge.cls}`}>
                 {badge.label}
               </span>
             )}
@@ -549,6 +624,35 @@ export const LogicNodeCard = memo(function LogicNodeCard({
               }`}
             >
               {node.contract.trim() || 'Double-click to describe what this node does...'}
+            </div>
+          )}
+
+          {(assignedAgent || assignedTeam) && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {assignedAgent && (
+                <span
+                  title={`Assigned Agent: ${assignedAgent.name} (${assignedAgent.role})`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] glass-well text-[10.5px] font-medium text-[var(--foreground)]"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: assignedAgent.color || '#4ad8ff' }}
+                  />
+                  <span className="truncate max-w-[140px]">{assignedAgent.name}</span>
+                </span>
+              )}
+              {assignedTeam && (
+                <span
+                  title={`Assigned Team: ${assignedTeam.name}`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] glass-well text-[10.5px] font-medium text-[var(--accent)]"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: assignedTeam.color || '#34d399' }}
+                  />
+                  <span className="truncate max-w-[140px]">{assignedTeam.name}</span>
+                </span>
+              )}
             </div>
           )}
 
@@ -913,6 +1017,94 @@ export const LogicNodeCard = memo(function LogicNodeCard({
             </div>
           </div>
         )}
+
+        {lastManifestNode && !isCompactZoom && (() => {
+          const configuredModel = node.model || assignedAgent?.model || resolvedDefault.model || '';
+          const ranModel = lastManifestNode.model || lastManifestNode.provider;
+          const modelDiffers =
+            Boolean(configuredModel) &&
+            Boolean(ranModel) &&
+            ranModel.toLowerCase() !== configuredModel.toLowerCase();
+          const failedHere =
+            node.runState === 'failed' || lastManifestNode.status === 'failed';
+          return (
+            <div
+              onMouseDown={(ev) => ev.stopPropagation()}
+              className="px-3.5 py-1.5 bg-black/20 space-y-1.5 text-[10.5px]"
+            >
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <span
+                  title={`Last executed by ${lastManifestNode.provider} / ${ranModel}`}
+                  className={`inline-flex items-center gap-1 font-mono min-w-0 ${
+                    modelDiffers ? 'text-[var(--warning)]' : 'text-[var(--muted-foreground)]'
+                  }`}
+                >
+                  <span className="shrink-0 opacity-75">Ran:</span>
+                  <ProviderIcon providerId={lastManifestNode.provider} size={10} />
+                  <span className="truncate">{ranModel}</span>
+                </span>
+                {lastManifestNode.touchedFiles.length > 0 && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {lastManifestNode.touchedFiles.slice(0, 1).map((fp) => (
+                      <button
+                        key={fp}
+                        type="button"
+                        title={`Open modified file ${fp}`}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          openPanel('editor');
+                          void openMediaOrFile(fp, false);
+                        }}
+                        className="px-1.5 py-0.5 rounded glass-well font-mono text-[10px] text-[var(--accent)] hover:text-[var(--foreground)] max-w-[96px] truncate"
+                      >
+                        {fileBasename(fp)}
+                      </button>
+                    ))}
+                    {lastManifestNode.touchedFiles.length > 1 && (
+                      <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                        +{lastManifestNode.touchedFiles.length - 1}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {failedHere && (
+                <div className="space-y-1.5">
+                  {lastManifestNode.outputExcerpt && (
+                    <div className="px-2 py-1 rounded-md bg-error/10 font-mono text-[10px] text-[var(--error)] line-clamp-2 whitespace-pre-wrap">
+                      {lastManifestNode.outputExcerpt}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        void runFlow(false, node.id, false, false);
+                      }}
+                      className="h-5 px-2 rounded-md glass-pill text-[10px] font-medium text-[var(--foreground)] inline-flex items-center gap-1 disabled:opacity-40"
+                    >
+                      <Play size={9} strokeWidth={2} />
+                      <span>Retry From Here</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setModelPopOpen(true);
+                      }}
+                      className="h-5 px-2 rounded-md glass-well text-[10px] text-[var(--accent)] hover:text-[var(--foreground)]"
+                    >
+                      Switch Model
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <button
           ref={modelBtnRef}

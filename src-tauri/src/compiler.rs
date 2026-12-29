@@ -959,6 +959,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
             FlowNode {
@@ -999,6 +1001,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
             FlowNode {
@@ -1045,6 +1049,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
             FlowNode {
@@ -1098,6 +1104,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
             FlowNode {
@@ -1134,6 +1142,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
             FlowNode {
@@ -1170,6 +1180,8 @@ pub fn generate_flow_from_prompt(goal: &str, verify_cmd: Option<&str>) -> FlowGr
                 foreach_glob: None,
                 batch_size: None,
                 bound_folder: None,
+                agent_id: None,
+                team_id: None,
                 run_state: NodeRunState::Idle,
             },
         ],
@@ -1349,6 +1361,8 @@ mod tests {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -1389,6 +1403,8 @@ mod tests {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
             ],

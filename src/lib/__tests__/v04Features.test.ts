@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { buildArtifactSrcDoc } from '../artifacts';
 import { CURRENT_LAYOUT_VERSION, useLayoutStore } from '../../store/layoutStore';
 import { computeVirtualWindow } from '../../components/panels/FilesPanel';
-import { classifyChangeRisk, sortChangesRiskFirst } from '../../components/panels/ReviewPanel';
+import { classifyChangeRisk, sortChangesRiskFirst } from '../gitRisk';
 
 describe('Axonweft v0.4.0 engineering upgrades', () => {
-  it('uses layout version 7 with 4 clean primary workspace views', () => {
-    expect(CURRENT_LAYOUT_VERSION).toBe(7);
+  it('uses layout version 12 with permanent Canvas across all workspace views', () => {
+    expect(CURRENT_LAYOUT_VERSION).toBe(12);
     const store = useLayoutStore.getState();
 
     store.setWorkspaceMode('canvas');
@@ -16,20 +16,18 @@ describe('Axonweft v0.4.0 engineering upgrades', () => {
     store.setWorkspaceMode('chat');
     expect(useLayoutStore.getState().activeMode).toBe('chat');
     expect(useLayoutStore.getState().panels.chat.open).toBe(true);
+    expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
 
     store.setWorkspaceMode('build');
     expect(useLayoutStore.getState().activeMode).toBe('build');
     expect(useLayoutStore.getState().panels.files.open).toBe(true);
     expect(useLayoutStore.getState().panels.editor.open).toBe(true);
     expect(useLayoutStore.getState().panels.terminal.open).toBe(true);
+    expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
 
-    store.setWorkspaceMode('review');
-    expect(useLayoutStore.getState().activeMode).toBe('review');
-    expect(useLayoutStore.getState().panels.review.open).toBe(true);
-
-    /* Legacy 'swarm' mode routes seamlessly into the unified Canvas view. */
     store.setWorkspaceMode('swarm');
-    expect(useLayoutStore.getState().activeMode).toBe('canvas');
+    expect(useLayoutStore.getState().activeMode).toBe('swarm');
+    expect(useLayoutStore.getState().panels.swarm.open).toBe(true);
     expect(useLayoutStore.getState().panels.canvas.open).toBe(true);
   });
 

@@ -1,6 +1,6 @@
 [package]
 name = "axonweft"
-version = "0.4.0"
+version = "0.4.1"
 default-run = "axonweft"
 description = "Graphical-prompting and coding harness for deterministic local CLI workflows"
 authors = ["Cresmar Mat-an"]

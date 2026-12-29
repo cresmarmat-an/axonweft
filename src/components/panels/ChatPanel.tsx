@@ -20,7 +20,6 @@ import {
   Clock,
   Code2,
   Copy,
-  Cpu,
   Eye,
   FileCode2,
   FilePenLine,
@@ -43,23 +42,20 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
-  Scale,
   Search,
   Settings,
   SlidersHorizontal,
   Square,
-  Swords,
   Terminal,
   Trash2,
-  Trophy,
   Upload,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 import { extractArtifactsFromMessage } from '../../lib/artifacts';
+import { getNodeInputs, getNodeOutputs } from '../../lib/nodePorts';
 import {
   getConnectedProviders,
   resolveActiveModelSelection,
@@ -80,7 +76,7 @@ import type {
   ApprovalMode,
   ChatAttachment,
   DiffPayload,
-  QuotaWindow,
+  FlowRunCardSummary,
   ReasoningEffort,
   SubagentRunSummary,
   TurnInterruption,
@@ -113,14 +109,11 @@ interface SlashCommandItem {
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
-  { cmd: '/compare', label: 'Open Multi-Model Compare Arena (Parallel Worktrees)', hint: 'Arena' },
-  { cmd: '/jury', label: 'Convene Consensus Jury (Multi-Model Review)', hint: 'Jury' },
-  { cmd: '/adversarial', label: 'Start Builder vs Breaker Adversarial Loop', hint: 'Swords' },
   { cmd: '/worktree', label: 'Start Isolated Git Worktree for this Chat', hint: 'Sandbox' },
   { cmd: '/snip', label: 'Capture & Annotate Screen Screenshot to Chat', hint: 'Vision' },
   { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
   { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+7' },
-  { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+6' },
+  { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+1' },
   { cmd: '/continue', label: 'Continue Paused or Quota-Limited Turn', hint: 'Resume' },
   { cmd: '/undo', label: 'Undo Last Turn (Files + Prompt)', hint: 'Revert' },
   { cmd: '/plan', label: 'Audit & Plan Workflow Canvas', hint: 'Read-only' },
@@ -128,63 +121,10 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/compact', label: 'Compact Chat Context & Reset Provider Session', hint: 'Context' },
   { cmd: '/clear', label: 'Clear Active Chat Session Tab', hint: 'Reset' },
   { cmd: '/new', label: 'Open Fresh Chat Session Tab', hint: 'New Tab' },
-  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+5' },
+  { cmd: '/browser', label: 'Open Built-in Browser Panel', hint: 'Ctrl+Shift+B' },
   { cmd: '/terminal', label: 'Toggle Integrated Terminal Drawer', hint: 'Ctrl+`' },
   { cmd: '/check-updates', label: 'Check for Axonweft Updates', hint: 'Updater' },
   { cmd: '/export', label: 'Export Chat Transcript (.md)', hint: 'Markdown' },
-];
-
-const HERO_CAPABILITY_CARDS: {
-  id: string;
-  title: string;
-  subtitle: string;
-  gradient: string;
-  accentText: string;
-  icon: 'code' | 'swarm' | 'local' | 'audit';
-  prompt?: string;
-}[] = [
-  {
-    id: 'code',
-    title: 'Code & Architect',
-    subtitle: 'Plan, build, and verify features end-to-end',
-    gradient:
-      'linear-gradient(135deg, rgba(46, 196, 246, 0.22) 0%, rgba(16, 48, 92, 0.28) 55%, rgba(12, 16, 26, 0.1) 100%)',
-    accentText: 'text-[#5cd6ff]',
-    icon: 'code',
-    prompt:
-      'Explore this repository architecture, map the key entry points, and help me design and build a new feature cleanly with passing tests.',
-  },
-  {
-    id: 'swarm',
-    title: 'Multi-Agent Swarm',
-    subtitle: 'Delegate across Claude, Antigravity & Codex',
-    gradient:
-      'linear-gradient(135deg, rgba(52, 211, 153, 0.2) 0%, rgba(12, 64, 52, 0.26) 55%, rgba(12, 16, 26, 0.1) 100%)',
-    accentText: 'text-[#52e2ac]',
-    icon: 'swarm',
-    prompt:
-      'Analyze this project using cross-CLI collaboration, split the work cleanly, and record architectural decisions in shared Project Memory.',
-  },
-  {
-    id: 'local',
-    title: 'Local AI Studio',
-    subtitle: 'Connect LM Studio, Ollama & offline models',
-    gradient:
-      'linear-gradient(135deg, rgba(167, 139, 250, 0.22) 0%, rgba(44, 24, 92, 0.28) 55%, rgba(12, 16, 26, 0.1) 100%)',
-    accentText: 'text-[#b79eff]',
-    icon: 'local',
-  },
-  {
-    id: 'audit',
-    title: 'Audit & Fix Bugs',
-    subtitle: 'Review diffs, run tests, trace root causes',
-    gradient:
-      'linear-gradient(135deg, rgba(240, 184, 87, 0.22) 0%, rgba(84, 52, 14, 0.26) 55%, rgba(12, 16, 26, 0.1) 100%)',
-    accentText: 'text-[#f4c56a]',
-    icon: 'audit',
-    prompt:
-      'Inspect my current workspace and git changes, run the build and test suite, and fix any bugs, edge cases, or type errors cleanly.',
-  },
 ];
 
 function extractTouchedFilesFromSteps(steps?: ActivityStep[] | null): string[] {
@@ -266,7 +206,142 @@ function ToolStepIcon({ label }: { label: string }) {
   return <Wrench size={11} strokeWidth={1.75} className={cls} />;
 }
 
-function ToolStepRow({ step }: { step: ActivityStep }) {
+function parseMetaProviderModel(
+  meta?: string | null
+): { provider: string; model: string } | null {
+  if (!meta) return null;
+  const slashIdx = meta.indexOf('/');
+  if (slashIdx <= 0) return null;
+  const provider = meta.slice(0, slashIdx).trim();
+  const model = meta.slice(slashIdx + 1).trim();
+  if (!provider || !model) return null;
+  return { provider, model };
+}
+
+function formatFlowStageStatus(status: string): {
+  label: string;
+  toneClass: string;
+} {
+  const s = (status || '').toLowerCase();
+  if (s === 'verified' || s === 'done' || s === 'completed' || s === 'ok') {
+    return { label: 'Verified', toneClass: 'bg-success/15 text-[var(--success)]' };
+  }
+  if (s === 'running') {
+    return { label: 'Running', toneClass: 'bg-accent/15 text-[var(--accent)]' };
+  }
+  if (s === 'failed' || s === 'error') {
+    return { label: 'Failed', toneClass: 'bg-error/15 text-[var(--error)]' };
+  }
+  if (s === 'waiting_approval') {
+    return { label: 'Awaiting approval', toneClass: 'bg-warning/15 text-[var(--warning)]' };
+  }
+  if (s === 'canceled' || s === 'paused') {
+    return { label: 'Paused', toneClass: 'glass-well text-[var(--muted-foreground)]' };
+  }
+  return { label: 'Queued', toneClass: 'glass-well text-[var(--muted-foreground)]' };
+}
+
+function FlowRunCardView({
+  card,
+  isRunning,
+  onFocusStage,
+  onRetryStage,
+}: {
+  card: FlowRunCardSummary;
+  isRunning: boolean;
+  onFocusStage: (workflowId: string, nodeId: string) => void;
+  onRetryStage: (workflowId: string, nodeId: string) => void;
+}) {
+  const overall = formatFlowStageStatus(card.status);
+  const totalDur = formatDurationMs(card.totalDurationMs);
+
+  return (
+    <div className="rounded-[var(--radius-md)] glass-card p-3 space-y-2 text-xs">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Network size={13} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+          <span className="font-semibold text-[var(--foreground)] truncate">
+            {card.workflowName}
+          </span>
+          <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] shrink-0 ${overall.toneClass}`}>
+            {overall.label}
+          </span>
+        </div>
+        {totalDur && (
+          <span className="font-mono text-[10.5px] text-[var(--muted-foreground)] tabular-nums shrink-0">
+            {totalDur}
+          </span>
+        )}
+      </div>
+
+      {card.stages.length > 0 && (
+        <div className="space-y-1">
+          {card.stages.map((stage) => {
+            const st = formatFlowStageStatus(stage.status);
+            const dur = formatDurationMs(stage.durationMs);
+            const isFailed = stage.status === 'failed' || stage.nodeId === card.failedNodeId;
+            return (
+              <div
+                key={stage.nodeId}
+                className="px-2 py-1.5 rounded-[var(--radius-sm)] glass-well flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+              >
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <span className="font-mono text-[10px] uppercase text-[var(--muted-foreground)] shrink-0">
+                    [{stage.tag}]
+                  </span>
+                  <span className="font-medium text-[var(--foreground)] truncate min-w-0">
+                    {stage.title}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-card font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-[140px] shrink">
+                    <ProviderIcon providerId={stage.provider} size={10} />
+                    <span className="truncate">{stage.model || stage.provider}</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {dur && (
+                    <span className="font-mono text-[10px] text-[var(--muted-foreground)] tabular-nums">
+                      {dur}
+                    </span>
+                  )}
+                  <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${st.toneClass}`}>
+                    {st.label}
+                  </span>
+                  <button
+                    type="button"
+                    title="Inspect stage on Canvas"
+                    onClick={() => onFocusStage(card.workflowId, stage.nodeId)}
+                    className="h-5 px-1.5 rounded glass-pill text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    Focus
+                  </button>
+                  {!isRunning && (isFailed || card.failedNodeId === stage.nodeId) && (
+                    <button
+                      type="button"
+                      title="Retry workflow from this stage"
+                      onClick={() => onRetryStage(card.workflowId, stage.nodeId)}
+                      className="h-5 px-1.5 rounded glass-gem text-[10px] font-medium inline-flex items-center gap-1"
+                    >
+                      <RotateCcw size={9} strokeWidth={2} />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolStepRow({
+  step,
+  parentModel,
+}: {
+  step: ActivityStep;
+  parentModel?: string | null;
+}) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -291,6 +366,15 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
   const lineCount =
     step.lineCount ??
     (step.text && step.text.trim() ? Math.max(1, step.text.split('\n').length) : null);
+  const showStepModel = Boolean(step.model && step.model !== parentModel);
+  const statusTooltip =
+    step.status === 'error'
+      ? 'Failed'
+      : step.status === 'pending'
+        ? 'Queued'
+        : step.status === 'running'
+          ? 'Running'
+          : 'Completed';
 
   return (
     <div className="space-y-1">
@@ -299,6 +383,7 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
           <Loader2 size={11} strokeWidth={2} className="animate-spin text-[var(--warning)] shrink-0" />
         ) : (
           <span
+            title={statusTooltip}
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               step.status === 'error'
                 ? 'bg-[var(--error)]'
@@ -346,6 +431,20 @@ function ToolStepRow({ step }: { step: ActivityStep }) {
               </span>
             )}
           </>
+        )}
+        {step.status === 'pending' && (
+          <span className="px-1.5 py-0.5 rounded glass-well font-mono text-[9.5px] text-[var(--warning)] shrink-0">
+            Queued
+          </span>
+        )}
+        {showStepModel && (
+          <span
+            title={`Executed by ${step.provider ? `${step.provider} / ` : ''}${step.model}`}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-pill font-mono text-[10px] text-[var(--muted-foreground)] shrink-0 max-w-[150px]"
+          >
+            {step.provider && <ProviderIcon providerId={step.provider} size={10} />}
+            <span className="truncate">{step.model}</span>
+          </span>
         )}
       </div>
 
@@ -439,11 +538,15 @@ function ThoughtSegmentBlock({
   isActive,
   isLive,
   elapsedLabel,
+  provider,
+  model,
 }: {
   text: string;
   isActive: boolean;
   isLive: boolean;
   elapsedLabel?: string | null;
+  provider?: string | null;
+  model?: string | null;
 }) {
   const activeLive = Boolean(isActive && isLive);
   const userToggledRef = useRef(false);
@@ -475,6 +578,12 @@ function ThoughtSegmentBlock({
         <span className="font-medium text-foreground/85 shrink-0">
           {activeLive ? 'Thinking...' : 'Thought'}
         </span>
+        {model && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-well font-mono text-[10px] text-[var(--muted-foreground)] shrink-0 max-w-[155px]">
+            {provider && <ProviderIcon providerId={provider} size={10} />}
+            <span className="truncate">{model}</span>
+          </span>
+        )}
         {!open && preview && (
           <span className="text-[11px] text-muted-foreground/80 truncate min-w-0">
             / {preview}
@@ -506,11 +615,15 @@ function ToolsSegmentBlock({
   isActive,
   isLive,
   elapsedLabel,
+  provider,
+  model,
 }: {
   steps: ActivityStep[];
   isActive: boolean;
   isLive: boolean;
   elapsedLabel?: string | null;
+  provider?: string | null;
+  model?: string | null;
 }) {
   const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? null;
   const shouldAutoOpen = Boolean(isLive && (isActive || runningStep));
@@ -541,6 +654,12 @@ function ToolsSegmentBlock({
           <Activity size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
         )}
         <span className="font-medium text-foreground/85 shrink-0">{summary}</span>
+        {model && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-well font-mono text-[10px] text-[var(--muted-foreground)] shrink-0 max-w-[155px]">
+            {provider && <ProviderIcon providerId={provider} size={10} />}
+            <span className="truncate">{model}</span>
+          </span>
+        )}
         {isLive && runningStep && (
           <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate min-w-0">
             / {runningStep.label}
@@ -561,7 +680,11 @@ function ToolsSegmentBlock({
       {open && (
         <div className="ml-1.5 pl-3.5 border-l border-[var(--card-border)] space-y-2 py-0.5">
           {steps.map((step, idx) => (
-            <ToolStepRow key={step.callId ?? `${step.label}-${idx}`} step={step} />
+            <ToolStepRow
+              key={step.callId ?? `${step.label}-${idx}`}
+              step={step}
+              parentModel={model}
+            />
           ))}
         </div>
       )}
@@ -614,7 +737,7 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
                   : 'text-[var(--success)]'
             }
           >
-            {agent.status}
+            {formatFlowStageStatus(agent.status).label}
           </span>
           {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </div>
@@ -657,6 +780,7 @@ function SegmentedTurnView({
   startedAtMs,
   statusLabel,
   provider,
+  model,
   completedTaskKeys,
   onToggleTask,
 }: {
@@ -665,6 +789,7 @@ function SegmentedTurnView({
   startedAtMs?: number;
   statusLabel?: string;
   provider?: string;
+  model?: string | null;
   completedTaskKeys?: ReadonlySet<string>;
   onToggleTask?: (
     segmentId: string,
@@ -723,6 +848,8 @@ function SegmentedTurnView({
               isActive={isLast}
               isLive={isLive}
               elapsedLabel={isLast && isLive ? displayDuration : null}
+              provider={seg.provider ?? provider}
+              model={seg.model ?? model}
             />
           );
         }
@@ -734,6 +861,8 @@ function SegmentedTurnView({
               isActive={isLast}
               isLive={isLive}
               elapsedLabel={isLast && isLive ? displayDuration : null}
+              provider={seg.provider ?? provider}
+              model={seg.model ?? model}
             />
           );
         }
@@ -909,6 +1038,8 @@ function ActivityTimeline({
   startedAtMs,
   isLive = false,
   hasResponseText = false,
+  provider,
+  model,
 }: {
   summary: string;
   thinkingText?: string | null;
@@ -917,6 +1048,8 @@ function ActivityTimeline({
   startedAtMs?: number;
   isLive?: boolean;
   hasResponseText?: boolean;
+  provider?: string | null;
+  model?: string | null;
 }) {
   const [toolsOpen, setToolsOpen] = useState(isLive);
   const [thoughtOpen, setThoughtOpen] = useState(Boolean(isLive && thinkingText && !hasResponseText));
@@ -957,6 +1090,12 @@ function ActivityTimeline({
               <Activity size={12} strokeWidth={1.75} className="shrink-0 opacity-80" />
             )}
             <span className="font-medium text-foreground/85">{categorizedSummary}</span>
+            {model && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-well font-mono text-[10px] text-[var(--muted-foreground)] max-w-[155px]">
+                {provider && <ProviderIcon providerId={provider} size={10} />}
+                <span className="truncate">{model}</span>
+              </span>
+            )}
             {displayDuration && (
               <span className="font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
                 {displayDuration}
@@ -973,7 +1112,7 @@ function ActivityTimeline({
           {hasSteps && toolsOpen && (
             <div className="ml-1.5 pl-3.5 border-l border-[var(--card-border)] space-y-2 py-0.5">
               {steps.map((step, idx) => (
-                <ToolStepRow key={`${step.label}-${idx}`} step={step} />
+                <ToolStepRow key={`${step.label}-${idx}`} step={step} parentModel={model} />
               ))}
             </div>
           )}
@@ -1078,10 +1217,14 @@ function InlineDiffCard({
             </button>
             <span
               className={`text-xs font-mono capitalize ${
-                diff.status === 'approved' ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                diff.status === 'approved'
+                  ? 'text-[var(--success)]'
+                  : diff.status === 'pending'
+                    ? 'text-[var(--warning)]'
+                    : 'text-[var(--error)]'
               }`}
             >
-              {diff.status}
+              {diff.status === 'pending' ? 'Awaiting approval' : diff.status}
             </span>
           </div>
         )}
@@ -1152,12 +1295,6 @@ function AttachmentBadge({
   );
 }
 
-function formatTokensShort(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
 function formatLimitReset(raw: string | null | undefined, includeDate = false): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -1183,16 +1320,6 @@ function formatLimitReset(raw: string | null | undefined, includeDate = false): 
   return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function quotaToneClass(pct: number, status?: string | null): { text: string; bar: string } {
-  if ((status && /limit|reject/i.test(status)) || pct >= 95) {
-    return { text: 'text-[var(--error)]', bar: 'bg-[var(--error)]' };
-  }
-  if (pct >= 75) {
-    return { text: 'text-[var(--warning)]', bar: 'bg-[var(--warning)]' };
-  }
-  return { text: 'text-[var(--success)]', bar: 'bg-[var(--success)]' };
-}
-
 export function ChatPanel() {
   const chat = useWorkspaceStore((s) => s.chat);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
@@ -1212,19 +1339,16 @@ export function ChatPanel() {
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const streamingTurn = useWorkspaceStore((s) => s.streamingTurn);
   const modelUsage = useWorkspaceStore((s) => s.modelUsage);
-  const quotaUsage = useWorkspaceStore((s) => s.quotaUsage);
-  const loadingQuota = useWorkspaceStore((s) => s.loadingQuota);
-  const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
+  const agentPersonas = useWorkspaceStore((s) => s.agentPersonas);
+  const customTeams = useWorkspaceStore((s) => s.customTeams);
 
   const sendChat = useWorkspaceStore((s) => s.sendChat);
   const draftOnCanvas = useWorkspaceStore((s) => s.draftOnCanvas);
   const setDraftOnCanvas = useWorkspaceStore((s) => s.setDraftOnCanvas);
   const openArtifact = useWorkspaceStore((s) => s.openArtifact);
-  const setLiveVoiceOpen = useWorkspaceStore((s) => s.setLiveVoiceOpen);
-  const inboxAlerts = useWorkspaceStore((s) => s.inboxAlerts);
-  const dismissInboxAlert = useWorkspaceStore((s) => s.dismissInboxAlert);
-  const swarmRuns = useWorkspaceStore((s) => s.swarmRuns);
-  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
+  const setActiveSessionAgent = useWorkspaceStore((s) => s.setActiveSessionAgent);
+  const setActiveSessionTeam = useWorkspaceStore((s) => s.setActiveSessionTeam);
+  const clearSessionAgentsAndTeams = useWorkspaceStore((s) => s.clearSessionAgentsAndTeams);
   const continueInterruptedChat = useWorkspaceStore((s) => s.continueInterruptedChat);
   const composerDraftRequest = useWorkspaceStore((s) => s.composerDraftRequest);
   const consumeComposerDraftRequest = useWorkspaceStore((s) => s.consumeComposerDraftRequest);
@@ -1239,7 +1363,6 @@ export function ChatPanel() {
   const attachSessionWorktree = useWorkspaceStore((s) => s.attachSessionWorktree);
   const mergeActiveSessionWorktree = useWorkspaceStore((s) => s.mergeActiveSessionWorktree);
   const discardActiveSessionWorktree = useWorkspaceStore((s) => s.discardActiveSessionWorktree);
-  const setArenaOpen = useWorkspaceStore((s) => s.setArenaOpen);
   const [snipModalOpen, setSnipModalOpen] = useState(false);
   const createChatSession = useWorkspaceStore((s) => s.createChatSession);
   const selectChatSession = useWorkspaceStore((s) => s.selectChatSession);
@@ -1269,6 +1392,8 @@ export function ChatPanel() {
   const removePendingAttachment = useWorkspaceStore((s) => s.removePendingAttachment);
   const stopRun = useWorkspaceStore((s) => s.stopRun);
   const setScopedNode = useWorkspaceStore((s) => s.setScopedNode);
+  const selectNode = useWorkspaceStore((s) => s.selectNode);
+  const switchWorkflow = useWorkspaceStore((s) => s.switchWorkflow);
   const setActiveModel = useWorkspaceStore((s) => s.setActiveModel);
   const setEffort = useWorkspaceStore((s) => s.setEffort);
   const setApprovalMode = useWorkspaceStore((s) => s.setApprovalMode);
@@ -1280,10 +1405,19 @@ export function ChatPanel() {
   const [input, setInput] = useState('');
   const [composerMode, setComposerMode] = useState<'write' | 'preview'>('write');
   const [showMdBar, setShowMdBar] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(true);
-  const [narrowHistoryOverlay, setNarrowHistoryOverlay] = useState(false);
+  const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!sessionsDrawerOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSessionsDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sessionsDrawerOpen]);
   const [historySearch, setHistorySearch] = useState('');
-  const [panelWidth, setPanelWidth] = useState(960);
   const panelRootRef = useRef<HTMLDivElement>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
@@ -1296,8 +1430,6 @@ export function ChatPanel() {
   const [modelOpen, setModelOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [chatActionsOpen, setChatActionsOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
-  const [usagePos, setUsagePos] = useState<{ top: number; left: number }>({ top: 76, left: 16 });
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusMenuView, setPlusMenuView] = useState<
     'root' | 'skills' | 'files' | 'nodes' | 'workflows' | 'agents'
@@ -1311,7 +1443,6 @@ export function ChatPanel() {
   const [voiceTranscribing, setVoiceTranscribing] = useState(false);
   const [voiceStatusText, setVoiceStatusText] = useState('');
   const [voiceProgressPct, setVoiceProgressPct] = useState<number | null>(null);
-  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
   const [voiceWaveNorm, setVoiceWaveNorm] = useState(0);
   const voiceRawLevelRef = useRef(0);
   const voiceWantedRef = useRef(false);
@@ -1328,8 +1459,6 @@ export function ChatPanel() {
   const modelRef = useRef<HTMLButtonElement>(null);
   const optionsRef = useRef<HTMLButtonElement>(null);
   const chatActionsRef = useRef<HTMLButtonElement>(null);
-  const usageBtnRef = useRef<HTMLButtonElement>(null);
-  const usagePopRef = useRef<HTMLDivElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
   const plusPopRef = useRef<HTMLDivElement>(null);
   const plusSearchRef = useRef<HTMLInputElement>(null);
@@ -1497,13 +1626,7 @@ export function ChatPanel() {
         return;
       }
       setInput('');
-      if (cmd === '/compare') {
-        setArenaOpen(true, 'compare');
-      } else if (cmd === '/jury') {
-        setArenaOpen(true, 'jury');
-      } else if (cmd === '/adversarial') {
-        setArenaOpen(true, 'adversarial');
-      } else if (cmd === '/worktree') {
+      if (cmd === '/worktree') {
         void attachSessionWorktree();
       } else if (cmd === '/snip') {
         setSnipModalOpen(true);
@@ -1706,15 +1829,10 @@ export function ChatPanel() {
   useEffect(() => {
     if (!voiceActive) {
       setVoiceWaveNorm(0);
-      setVoiceElapsedSec(0);
       return;
     }
-    const startedAt = Date.now();
     let rafId = 0;
     let smoothed = 0.08;
-    const timerId = window.setInterval(() => {
-      setVoiceElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 250);
 
     const tick = (now: number) => {
       const rawNorm = Math.max(0, Math.min(1, voiceRawLevelRef.current / 100));
@@ -1729,7 +1847,6 @@ export function ChatPanel() {
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.clearInterval(timerId);
     };
   }, [voiceActive]);
 
@@ -1939,57 +2056,12 @@ export function ChatPanel() {
   }, [composerDraftRequest, consumeComposerDraftRequest]);
 
   useEffect(() => {
-    const el = panelRootRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => setPanelWidth(el.clientWidth || 960);
-    update();
-    const obs = new ResizeObserver(update);
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-
-  useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
     const nextHeight = Math.min(180, Math.max(44, el.scrollHeight));
     el.style.height = `${nextHeight}px`;
   }, [input]);
-
-  useEffect(() => {
-    if (!usageOpen) return;
-    useWorkspaceStore.getState().pushOverlayBlock();
-    const anchor = usageBtnRef.current;
-    if (anchor) {
-      const rect = anchor.getBoundingClientRect();
-      const width = 316;
-      setUsagePos({
-        top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 380)),
-        left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      });
-    }
-    const onDown = (ev: MouseEvent) => {
-      const t = ev.target as Node;
-      if (
-        usagePopRef.current &&
-        !usagePopRef.current.contains(t) &&
-        usageBtnRef.current &&
-        !usageBtnRef.current.contains(t)
-      ) {
-        setUsageOpen(false);
-      }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setUsageOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      useWorkspaceStore.getState().popOverlayBlock();
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [usageOpen]);
 
   useEffect(() => {
     if (!plusMenuOpen) {
@@ -2042,7 +2114,15 @@ export function ChatPanel() {
   const activeModel = resolvedSelection.model;
   const activeEffort = config?.effort ?? 'High';
   const activeMode = config?.approvalMode ?? 'default';
-  const providerReady = resolvedSelection.connected;
+  const activeTeam = useMemo(() => {
+    const id = activeSession?.activeTeamId ?? activeSession?.selectedTeamIds?.[0] ?? null;
+    return id ? customTeams.find((t) => t.id === id) ?? null : null;
+  }, [activeSession?.activeTeamId, activeSession?.selectedTeamIds, customTeams]);
+  const activeAgent = useMemo(() => {
+    if (activeTeam) return null;
+    const id = activeSession?.activeAgentId ?? activeSession?.selectedAgentIds?.[0] ?? null;
+    return id ? agentPersonas.find((a) => a.id === id) ?? null : null;
+  }, [activeTeam, activeSession?.activeAgentId, activeSession?.selectedAgentIds, agentPersonas]);
 
   const modelSections: PopoverSection[] = [
     ...(connectedProviders.length > 0
@@ -2053,8 +2133,11 @@ export function ChatPanel() {
             label: m,
             icon: <ProviderIcon providerId={p.id} size={12} />,
             statusDot: 'ready' as const,
-            active: activeProviderId === p.id && activeModel === m,
-            onSelect: () => void setActiveModel(p.id, m),
+            active: !activeTeam && !activeAgent && activeProviderId === p.id && activeModel === m,
+            onSelect: () => {
+              clearSessionAgentsAndTeams();
+              void setActiveModel(p.id, m);
+            },
           })),
         }))
       : [
@@ -2069,8 +2152,76 @@ export function ChatPanel() {
             ],
           },
         ]),
+    ...(agentPersonas.length > 0
+      ? [
+          {
+            title: 'Custom Agents',
+            items: agentPersonas.map((ap) => {
+              const resolvedModel = ap.model || activeModel || 'active model';
+              const modelLabel = ap.providerId
+                ? `${ap.providerId} / ${resolvedModel}`
+                : ap.model
+                  ? ap.model
+                  : `Inherits ${resolvedModel}`;
+              return {
+                id: `agent:${ap.id}`,
+                label: ap.name,
+                hint: ap.role,
+                description: modelLabel,
+                icon: (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: ap.color || '#38bdf8' }}
+                  />
+                ),
+                active: activeAgent?.id === ap.id,
+                onSelect: () => setActiveSessionAgent(ap.id),
+              };
+            }),
+          },
+        ]
+      : []),
+    ...(customTeams.length > 0
+      ? [
+          {
+            title: 'Custom Teams',
+            items: customTeams.map((tm) => {
+              const members = tm.agentIds
+                .map((id) => agentPersonas.find((p) => p.id === id))
+                .filter((p): p is NonNullable<typeof p> => Boolean(p));
+              const memberSummary = members
+                .slice(0, 3)
+                .map((m) => `${m.name}: ${m.model || tm.defaultModel || activeModel || 'default'}`)
+                .join(', ');
+              const extraCount = members.length > 3 ? ` +${members.length - 3}` : '';
+              return {
+                id: `team:${tm.id}`,
+                label: tm.name,
+                hint: `${tm.agentIds.length} agents`,
+                description: memberSummary
+                  ? `${memberSummary}${extraCount}`
+                  : tm.description || 'Parallel multi-agent team',
+                icon: (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: tm.color || '#4ad8ff' }}
+                  />
+                ),
+                active: activeTeam?.id === tm.id,
+                onSelect: () => setActiveSessionTeam(tm.id),
+              };
+            }),
+          },
+        ]
+      : []),
     {
       items: [
+        {
+          id: 'open-teams-studio',
+          label: 'Build Custom Teams & Agents...',
+          icon: <Users size={12} strokeWidth={1.75} />,
+          onSelect: () => openPanel('swarm'),
+        },
         {
           id: 'manage-providers',
           label: 'Manage Connected CLIs...',
@@ -2185,61 +2336,9 @@ export function ChatPanel() {
   const modeLabel = MODE_ITEMS.find((m) => m.id === activeMode)?.label ?? 'Ask';
   const compactThreshold = config?.autoCompactPct ?? 85;
   const shouldSuggestCompact = modelUsage.contextPct >= compactThreshold && chat.length > 0;
-  const hasLiveSession = Boolean(activeSession?.sessionIds?.[activeProviderId]);
-  const isRateLimited = Boolean(
-    modelUsage.rateLimitStatus && /limit|reject/i.test(modelUsage.rateLimitStatus)
-  );
-  const highCtx = modelUsage.contextPct >= 75;
-  const totalSessionTok = modelUsage.sessionInputTokens + modelUsage.sessionOutputTokens;
   const showStreamingHere = Boolean(
     streamingTurn && (!runningChatSessionId || runningChatSessionId === activeChatSessionId)
   );
-
-  const quotaMatchesProvider = quotaUsage?.provider === activeProviderId;
-  const liveMatchesProvider = modelUsage.lastProvider === activeProviderId;
-
-  const effectiveFiveHour: QuotaWindow | null =
-    isRunning && liveMatchesProvider && modelUsage.fiveHourUtilization !== null
-      ? {
-          label: '5-hour limit',
-          usedPercent: modelUsage.fiveHourUtilization,
-          resetsAt: modelUsage.fiveHourResetsAt ?? (quotaMatchesProvider ? quotaUsage?.fiveHour?.resetsAt : null),
-          status: modelUsage.rateLimitStatus,
-        }
-      : quotaMatchesProvider && quotaUsage?.fiveHour
-        ? quotaUsage.fiveHour
-        : liveMatchesProvider && modelUsage.fiveHourUtilization !== null
-          ? {
-              label: '5-hour limit',
-              usedPercent: modelUsage.fiveHourUtilization,
-              resetsAt: modelUsage.fiveHourResetsAt,
-              status: modelUsage.rateLimitStatus,
-            }
-          : null;
-
-  const effectiveWeekly: QuotaWindow | null =
-    isRunning && liveMatchesProvider && modelUsage.weeklyUtilization !== null
-      ? {
-          label: 'Weekly limit',
-          usedPercent: modelUsage.weeklyUtilization,
-          resetsAt: modelUsage.weeklyResetsAt ?? (quotaMatchesProvider ? quotaUsage?.weekly?.resetsAt : null),
-          status: modelUsage.rateLimitStatus,
-        }
-      : quotaMatchesProvider && quotaUsage?.weekly
-        ? quotaUsage.weekly
-        : liveMatchesProvider && modelUsage.weeklyUtilization !== null
-          ? {
-              label: 'Weekly limit',
-              usedPercent: modelUsage.weeklyUtilization,
-              resetsAt: modelUsage.weeklyResetsAt,
-              status: modelUsage.rateLimitStatus,
-            }
-          : null;
-
-  const effectiveModelWeekly: QuotaWindow | null =
-    quotaMatchesProvider && quotaUsage?.modelWeekly ? quotaUsage.modelWeekly : null;
-
-  const primaryWeeklyForPill = effectiveModelWeekly ?? effectiveWeekly;
 
   const tagQ = plusSearch.trim().toLowerCase();
   const filteredSkills = skills.filter(
@@ -2428,218 +2527,107 @@ export function ChatPanel() {
     );
   };
 
-  const showHistoryInline = historyOpen && panelWidth >= 880;
-  const showHistoryDrawer = showHistoryInline || (narrowHistoryOverlay && panelWidth < 880);
-  const stageWidth = showHistoryInline ? Math.max(280, panelWidth - 228) : panelWidth;
-  const heroGridColsClass =
-    stageWidth >= 680 ? 'grid-cols-4' : stageWidth >= 380 ? 'grid-cols-2' : 'grid-cols-1';
+  const handleChatDrop = (ev: React.DragEvent) => {
+    const raw = ev.dataTransfer.getData('application/x-axonweft-item');
+    if (!raw) return;
+    ev.preventDefault();
+    try {
+      const item = JSON.parse(raw) as {
+        kind: 'agent' | 'team' | 'file';
+        id?: string;
+        path?: string;
+        name?: string;
+      };
+      if (item.kind === 'agent' && item.id) {
+        setActiveSessionAgent(item.id);
+        useWorkspaceStore.getState().showToast(`Active Chat agent: ${item.name ?? item.id}`, 'info');
+      } else if (item.kind === 'team' && item.id) {
+        setActiveSessionTeam(item.id);
+        useWorkspaceStore.getState().showToast(`Active Chat team: ${item.name ?? item.id}`, 'info');
+      } else if (item.kind === 'file' && item.path) {
+        toggleSessionFileTag(item.path);
+        useWorkspaceStore.getState().showToast(`Tagged ${item.name ?? item.path} in Chat`, 'info');
+      }
+    } catch {
+      /* ignore invalid drop payload */
+    }
+  };
 
   return (
     <div
       ref={panelRootRef}
+      onDragOver={(ev) => {
+        if (ev.dataTransfer.types.includes('application/x-axonweft-item')) {
+          ev.preventDefault();
+          ev.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDrop={handleChatDrop}
       className="relative flex-1 min-h-0 flex flex-row bg-transparent overflow-hidden"
     >
-      {showHistoryDrawer && (
-        <aside
-          className={
-            showHistoryInline
-              ? 'w-[228px] shrink-0 bg-black/[0.10] shadow-[8px_0_24px_-8px_rgba(0,2,12,0.68)] flex flex-col overflow-hidden'
-              : 'absolute left-0 top-0 bottom-0 z-30 w-[236px] glass-modal flex flex-col overflow-hidden'
-          }
-        >
-          <div className="h-11 px-3 flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-medium text-[var(--foreground)] tracking-[-0.01em]">
-              Work Inbox
-            </span>
-            <button
-              type="button"
-              title="New Chat"
-              onClick={() => createChatSession()}
-              className="h-7 w-7 rounded-lg glass-gem flex items-center justify-center shrink-0"
-            >
-              <Plus size={13} strokeWidth={2.2} />
-            </button>
-          </div>
-
-          {(inboxAlerts.length > 0 || swarmRuns.some((r) => r.status === 'running')) && (
-            <div className="px-2.5 pb-2 space-y-1 shrink-0">
-              {swarmRuns
-                .filter((r) => r.status === 'running')
-                .slice(0, 2)
-                .map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setWorkspaceMode('swarm')}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-accent/15 text-left flex items-center justify-between gap-2 text-[11px]"
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0 text-[var(--foreground)]">
-                      <Loader2 size={11} className="animate-spin text-[var(--accent)] shrink-0" />
-                      <span className="truncate">{r.title}</span>
-                    </span>
-                    <span className="font-mono text-[9.5px] text-[var(--accent)] shrink-0">Team</span>
-                  </button>
-                ))}
-              {inboxAlerts.slice(0, 2).map((al) => (
-                <div
-                  key={al.id}
-                  className="px-2.5 py-1.5 rounded-xl glass-well flex items-center justify-between gap-1.5 text-[11px]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceMode(al.swarmId ? 'swarm' : 'review')}
-                    className="truncate text-left text-[var(--foreground)] hover:text-[var(--accent)]"
-                  >
-                    {al.title}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => dismissInboxAlert(al.id)}
-                    className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="px-3 pb-2.5 shrink-0">
-            <div className="relative">
-              <Search
-                size={12}
-                strokeWidth={1.75}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] pointer-events-none"
-              />
-              <input
-                type="text"
-                value={historySearch}
-                onChange={(ev) => setHistorySearch(ev.target.value)}
-                placeholder="Search chats..."
-                className="w-full h-8 pl-8 pr-3 rounded-lg glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none transition-colors"
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll px-2.5 pb-3 space-y-3">
-            {todaySessions.length > 0 && (
-              <div className="space-y-1">
-                <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
-                  Today
-                </div>
-                {todaySessions.map(renderSessionRow)}
-              </div>
-            )}
-            {earlierSessions.length > 0 && (
-              <div className="space-y-1">
-                <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
-                  Earlier
-                </div>
-                {earlierSessions.map(renderSessionRow)}
-              </div>
-            )}
-            {todaySessions.length === 0 && earlierSessions.length === 0 && (
-              <div className="px-2 py-6 text-center text-[11px] text-[var(--muted-foreground)]">
-                No matching chats.
-              </div>
-            )}
-          </div>
-        </aside>
-      )}
-
       <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-transparent overflow-hidden">
-        <div className="h-10 px-3.5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.62)] bg-white/[0.015] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Clean 3-Part Top Bar: Left Drawer Toggle | Centered Session Title | Right More */}
+        <div className="h-9 px-2.5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.58)] bg-white/[0.018] grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
-              title={showHistoryDrawer ? 'Hide Chat History' : 'Show Chat History'}
-              onClick={() => {
-                if (panelWidth >= 880) {
-                  setHistoryOpen((o) => !o);
-                } else {
-                  setNarrowHistoryOverlay((o) => !o);
-                }
-              }}
-              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-                showHistoryDrawer
-                  ? 'text-[var(--accent)] bg-card/70'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
+              title={sessionsDrawerOpen ? 'Close Sessions Drawer' : 'Open Sessions Drawer'}
+              aria-label="Sessions"
+              onClick={() => setSessionsDrawerOpen((o) => !o)}
+              className={`h-7 w-7 rounded-[var(--radius-xs)] flex items-center justify-center transition-colors shrink-0 ${
+                sessionsDrawerOpen
+                  ? 'glass-neu-tile-active text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07]'
               }`}
             >
-              {showHistoryDrawer ? (
+              {sessionsDrawerOpen ? (
                 <PanelLeftClose size={14} strokeWidth={1.75} />
               ) : (
                 <PanelLeft size={14} strokeWidth={1.75} />
               )}
             </button>
-
-            {!showHistoryInline && (
-              <button
-                type="button"
-                title="New Chat Session"
-                onClick={() => createChatSession()}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors shrink-0"
-              >
-                <Plus size={14} strokeWidth={1.75} />
-              </button>
-            )}
-
-            <span
-              onDoubleClick={() => {
-                if (activeSession) startHistoryRename(activeSession.id, activeSession.title);
-              }}
-              title="Double-click to rename active chat"
-              className="text-xs font-medium text-[var(--foreground)] truncate max-w-[180px] cursor-text"
-            >
-              {activeSession?.title ?? 'New Chat'}
-            </span>
-
-            <button
-              ref={usageBtnRef}
-              type="button"
-              onClick={() => setUsageOpen((o) => !o)}
-              title="Inspect Context Window, 5-Hour Limit, Weekly Limit & Token Usage"
-              className="flex items-center gap-1.5 min-w-0 h-6 px-2.5 rounded-lg glass-pill text-[11px] font-mono overflow-hidden"
-            >
-              <Cpu
-                size={11}
-                strokeWidth={1.75}
-                className={
-                  isRateLimited
-                    ? 'text-[var(--error)] shrink-0'
-                    : highCtx
-                      ? 'text-[var(--warning)] shrink-0'
-                      : 'text-[var(--accent)] shrink-0'
-                }
-              />
-              <span
-                className={
-                  highCtx
-                    ? 'text-[var(--warning)] tabular-nums'
-                    : 'text-[var(--muted-foreground)] tabular-nums'
-                }
-              >
-                {modelUsage.contextPct}%
-              </span>
-              {isRateLimited ? (
-                <span className="text-[var(--error)] truncate">Limited</span>
-              ) : totalSessionTok > 0 ? (
-                <span className="text-[var(--muted-foreground)] truncate tabular-nums">
-                  / {formatTokensShort(totalSessionTok)}
-                </span>
-              ) : hasLiveSession ? (
-                <span className="text-[var(--success)] truncate">linked</span>
-              ) : null}
-            </button>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center justify-center min-w-0 max-w-[260px]">
+            {activeSession && renamingSessionId === activeSession.id ? (
+              <input
+                autoFocus
+                value={renameSessionDraft}
+                onFocus={(ev) => ev.currentTarget.select()}
+                onChange={(ev) => setRenameSessionDraft(ev.target.value)}
+                onBlur={commitHistoryRename}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    commitHistoryRename();
+                  } else if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    cancelRenameSessionRef.current = true;
+                    setRenamingSessionId(null);
+                  }
+                }}
+                className="w-44 h-6 px-2 rounded glass-well text-xs text-center text-[var(--foreground)] focus:outline-none"
+              />
+            ) : (
+              <span
+                onDoubleClick={() => {
+                  if (activeSession) startHistoryRename(activeSession.id, activeSession.title);
+                }}
+                title="Double-click to rename session"
+                className="text-xs font-medium text-[var(--foreground)] truncate text-center cursor-text px-2"
+              >
+                {activeSession?.title ?? 'New Chat'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-1 shrink-0">
             <button
               ref={chatActionsRef}
               type="button"
-              title="Session Actions (Subagent, Compact, Export, Clear)"
+              title="Session Actions"
               onClick={() => setChatActionsOpen((o) => !o)}
-              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors ${
+              className={`h-7 w-7 rounded-[var(--radius-xs)] flex items-center justify-center transition-colors ${
                 chatActionsOpen || subagentModalOpen
                   ? 'glass-neu-tile-open text-[var(--accent)]'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07]'
@@ -2649,6 +2637,77 @@ export function ChatPanel() {
             </button>
           </div>
         </div>
+
+        {/* Non-Space-Taking Floating Sessions Drawer over Full-Width Chat Area */}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          {sessionsDrawerOpen && (
+            <>
+              <div
+                aria-hidden="true"
+                onClick={() => setSessionsDrawerOpen(false)}
+                className="absolute inset-0 z-[28] bg-black/12"
+              />
+              <aside className="absolute top-0 bottom-0 left-0 z-[30] w-[228px] max-w-[84%] glass-floating-drawer flex flex-col overflow-hidden animate-drawer-in">
+              <div className="px-2.5 pt-2.5 pb-2 flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--muted-foreground)] px-1">
+                  Sessions
+                </span>
+                <button
+                  type="button"
+                  title="New Chat Session"
+                  onClick={() => createChatSession()}
+                  className="h-6 px-2 rounded-[var(--radius-xs)] glass-pill text-[11px] font-medium text-[var(--foreground)] inline-flex items-center gap-1 shrink-0"
+                >
+                  <Plus size={11} strokeWidth={2} />
+                  <span>New</span>
+                </button>
+              </div>
+
+              <div className="px-2.5 pb-2 shrink-0">
+                <div className="relative">
+                  <Search
+                    size={12}
+                    strokeWidth={1.75}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(ev) => setHistorySearch(ev.target.value)}
+                    placeholder="Search sessions..."
+                    className="w-full h-7 pl-7 pr-2.5 rounded-[var(--radius-sm)] glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll px-2 pb-3 space-y-3">
+                {todaySessions.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
+                      Today
+                    </div>
+                    {todaySessions.map(renderSessionRow)}
+                  </div>
+                )}
+                {earlierSessions.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2 text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
+                      Earlier
+                    </div>
+                    {earlierSessions.map(renderSessionRow)}
+                  </div>
+                )}
+                {todaySessions.length === 0 && earlierSessions.length === 0 && (
+                  <div className="px-2 py-6 text-center text-[11px] text-[var(--muted-foreground)]">
+                    No matching sessions.
+                  </div>
+                )}
+              </div>
+            </aside>
+            </>
+          )}
+
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-transparent overflow-hidden">
 
       {subagentModalOpen && (
         <div className="mx-3 mt-2 px-3.5 py-3 rounded-2xl glass-card space-y-2 text-xs shrink-0">
@@ -2767,78 +2826,14 @@ export function ChatPanel() {
             }`}
           >
             {chat.length === 0 && !showStreamingHere && (
-              <div className="py-4 space-y-8">
-                <div className="flex flex-col items-center text-center space-y-4">
-                  <div className="relative flex items-center justify-center">
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        background:
-                          'radial-gradient(circle, color-mix(in srgb, var(--accent) 42%, transparent) 0%, transparent 70%)',
-                      }}
-                      className="absolute -inset-6 rounded-full blur-xl pointer-events-none"
-                    />
-                    <AxonweftLogoMark size={52} glow />
-                  </div>
-
-                  <h2 className="text-3xl sm:text-[36px] font-semibold tracking-[-0.04em] text-[var(--foreground)] leading-[1.15] m-0">
-                    What would you like to{' '}
-                    <span
-                      style={{
-                        backgroundImage:
-                          'linear-gradient(110deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 60%, white 40%) 52%, var(--primary) 100%)',
-                      }}
-                      className="bg-clip-text text-transparent"
-                    >
-                      build
-                    </span>
-                    ?
-                  </h2>
-                </div>
-
-                <div className={`grid ${heroGridColsClass} gap-3`}>
-                  {HERO_CAPABILITY_CARDS.map((card) => (
-                    <button
-                      key={card.id}
-                      type="button"
-                      onClick={() => {
-                        if (card.id === 'local') {
-                          openSettings('providers');
-                          return;
-                        }
-                        if (card.prompt) {
-                          setInput(card.prompt);
-                          composerRef.current?.focus();
-                        }
-                      }}
-                      className="group relative rounded-2xl glass-card glass-card-interactive p-4 text-left flex flex-col justify-between gap-4 overflow-hidden"
-                    >
-                      <span
-                        style={{ background: card.gradient }}
-                        className={`w-9 h-9 rounded-xl glass-well flex items-center justify-center ${card.accentText}`}
-                      >
-                        {card.icon === 'code' ? (
-                          <Code2 size={16} strokeWidth={1.85} />
-                        ) : card.icon === 'swarm' ? (
-                          <Bot size={16} strokeWidth={1.85} />
-                        ) : card.icon === 'local' ? (
-                          <Cpu size={16} strokeWidth={1.85} />
-                        ) : (
-                          <Cpu size={16} strokeWidth={1.85} />
-                        )}
-                      </span>
-
-                      <div className="space-y-1">
-                        <div className="text-xs font-semibold text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors">
-                          {card.title}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
-                          {card.subtitle}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+              <div className="py-8 flex flex-col items-center text-center space-y-3">
+                <AxonweftLogoMark size={42} glow />
+                <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--foreground)] m-0">
+                  Start building with Axonweft
+                </h2>
+                <p className="text-xs text-[var(--muted-foreground)] max-w-sm leading-relaxed">
+                  Ask a question, tag files with @, or select one or more Custom Teams and Agents in the model bar below to collaborate together.
+                </p>
               </div>
             )}
 
@@ -2958,12 +2953,69 @@ export function ChatPanel() {
                         )}
                       </div>
                     </div>
-                  ) : (
+                  ) : (() => {
+                    const metaProv = parseMetaProviderModel(msg.meta);
+                    const firstStepProv = msg.activitySteps.find((s) => s.provider || s.model);
+                    const turnProvider = metaProv?.provider ?? firstStepProv?.provider ?? null;
+                    const turnModel = metaProv?.model ?? firstStepProv?.model ?? null;
+                    const pickerDiffers = Boolean(
+                      isLastMessage &&
+                        !activeTeam &&
+                        !activeAgent &&
+                        turnModel &&
+                        activeModel &&
+                        (turnModel !== activeModel ||
+                          (turnProvider && activeProviderId && turnProvider !== activeProviderId))
+                    );
+
+                    return (
                     <div className="group relative space-y-2.5 px-0.5">
+                      {turnModel && (
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="inline-flex items-center gap-1.5 min-w-0">
+                            {turnProvider && <ProviderIcon providerId={turnProvider} size={11} />}
+                            <span className="font-mono text-[11px] font-medium text-foreground/85 truncate">
+                              {turnModel}
+                            </span>
+                            {turnProvider && (
+                              <span className="font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+                                {turnProvider}
+                              </span>
+                            )}
+                          </div>
+                          {pickerDiffers && (
+                            <span
+                              title="Your bottom model picker is currently set to a different model for the next turn."
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-pill font-mono text-[10px] text-[var(--muted-foreground)] shrink-0"
+                            >
+                              <span>Picker: {activeModel}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {msg.flowRunCard && (
+                        <FlowRunCardView
+                          card={msg.flowRunCard}
+                          isRunning={isRunning}
+                          onFocusStage={(wfId, nid) => {
+                            switchWorkflow(wfId);
+                            selectNode(nid);
+                            openPanel('inspector');
+                          }}
+                          onRetryStage={(wfId, nid) => {
+                            switchWorkflow(wfId);
+                            void runFlow(false, nid);
+                          }}
+                        />
+                      )}
+
                       {msg.segments && msg.segments.length > 0 ? (
                         <>
                           <SegmentedTurnView
                             segments={msg.segments}
+                            provider={turnProvider ?? undefined}
+                            model={turnModel}
                             completedTaskKeys={completedTaskKeys}
                             onToggleTask={(segId, ord, text, next) =>
                               void toggleChatMessageChecklistItem(msg.id, text, ord, next, segId)
@@ -2991,6 +3043,8 @@ export function ChatPanel() {
                               steps={msg.activitySteps}
                               durationMs={msg.durationMs}
                               hasResponseText={Boolean(msg.text.trim())}
+                              provider={turnProvider}
+                              model={turnModel}
                             />
                           )}
 
@@ -3016,11 +3070,7 @@ export function ChatPanel() {
                           activeProviderId={activeProviderId}
                           activeProviderName={activeProviderName}
                           activeModel={activeModel}
-                          fallbackResetsAt={
-                            quotaMatchesProvider && activeProviderId === msg.interrupted.provider
-                              ? effectiveFiveHour?.resetsAt ?? primaryWeeklyForPill?.resetsAt ?? null
-                              : null
-                          }
+                          fallbackResetsAt={msg.interrupted.resetsAt ?? null}
                           canUndo={Boolean(prevUserMsg)}
                           onContinue={() => {
                             stickToBottomRef.current = true;
@@ -3151,7 +3201,16 @@ export function ChatPanel() {
                             ))}
                             <button
                               type="button"
-                              onClick={() => setWorkspaceMode('review')}
+                              onClick={() => {
+                                openPanel('files');
+                                window.setTimeout(
+                                  () =>
+                                    window.dispatchEvent(
+                                      new CustomEvent('axonweft-focus-git-changes')
+                                    ),
+                                  30
+                                );
+                              }}
                               className="px-2 py-0.5 rounded-md bg-accent/15 text-[10px] font-medium text-[var(--accent)] hover:bg-accent/25 transition-colors"
                             >
                               Review Diff
@@ -3259,17 +3318,28 @@ export function ChatPanel() {
                         </div>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               );
             })}
 
             {showStreamingHere && streamingTurn && (
               <div className="space-y-2.5 px-0.5">
+                <div className="inline-flex items-center gap-1.5 min-w-0">
+                  <ProviderIcon providerId={streamingTurn.provider} size={11} />
+                  <span className="font-mono text-[11px] font-medium text-foreground/85 truncate">
+                    {streamingTurn.model || activeModel || streamingTurn.provider}
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+                    {streamingTurn.provider}
+                  </span>
+                </div>
                 <SegmentedTurnView
                   isLive
                   startedAtMs={streamingTurn.startedAtMs}
                   provider={streamingTurn.provider}
+                  model={streamingTurn.model ?? activeModel}
                   statusLabel={
                     streamingTurn.steps.some((s) => s.status === 'running')
                       ? `${streamingTurn.provider} / Running ${
@@ -3368,21 +3438,66 @@ export function ChatPanel() {
             </div>
           )}
 
-          {(scopedNode || totalTags > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {scopedNode && (
-                <span className="inline-flex items-center gap-1.5 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--foreground)]">
-                  <span className="truncate max-w-[180px]">Scope: {scopedNode.title}</span>
+          {scopedNode && (() => {
+            const stageIn = getNodeInputs(scopedNode).length;
+            const stageOut = getNodeOutputs(scopedNode).length;
+            const stageProv = scopedNode.provider || activeProviderId;
+            const stageModel = scopedNode.model || activeModel || 'Inherit model';
+            return (
+              <div className="px-2.5 py-2 rounded-[var(--radius-md)] glass-card flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Network size={12} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+                  <span className="font-mono text-[10px] uppercase text-[var(--muted-foreground)] shrink-0">
+                    [{scopedNode.tag}]
+                  </span>
+                  <span className="text-xs font-medium text-[var(--foreground)] truncate">
+                    {scopedNode.title}
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+                    {stageIn} in -&gt; {stageOut} out
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded glass-well font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-[155px]">
+                    <ProviderIcon providerId={stageProv} size={10} />
+                    <span className="truncate">{stageModel}</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    title="Clear Scope"
+                    disabled={isRunning}
+                    title="Execute Canvas workflow from this stage onward"
+                    onClick={() => void runFlow(false, scopedNode.id)}
+                    className="h-6 px-2 rounded-[var(--radius-sm)] glass-gem text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45"
+                  >
+                    <Play size={10} strokeWidth={2} />
+                    <span>Run From Stage</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Open stage details in Canvas Inspector"
+                    onClick={() => {
+                      selectNode(scopedNode.id);
+                      openPanel('inspector');
+                    }}
+                    className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--foreground)]"
+                  >
+                    Inspect
+                  </button>
+                  <button
+                    type="button"
+                    title="Clear Scoped Canvas Stage"
                     onClick={() => setScopedNode(null)}
-                    className="h-4 w-4 rounded hover:bg-[var(--sidebar)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center"
+                    className="h-6 w-6 rounded-[var(--radius-sm)] hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center justify-center"
                   >
                     <X size={11} strokeWidth={1.75} />
                   </button>
-                </span>
-              )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {totalTags > 0 && (
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar">
               {taggedSkillIds.map((sid) => {
                 const sk = skills.find((item) => item.id === sid);
                 const label = sk ? `${sk.name} (${sk.scope})` : sid;
@@ -3390,10 +3505,10 @@ export function ChatPanel() {
                   <span
                     key={`sk-${sid}`}
                     title="Pinned skill active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-lg bg-warning/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-lg bg-warning/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)] shrink-0"
                   >
                     <Wrench size={10} strokeWidth={1.75} className="text-[var(--warning)] shrink-0" />
-                    <span className="truncate max-w-[170px] font-mono">{label}</span>
+                    <span className="truncate max-w-[150px] font-mono">{label}</span>
                     <button
                       type="button"
                       title="Untag skill from session"
@@ -3408,7 +3523,7 @@ export function ChatPanel() {
               {taggedFilePaths.map((fp) => (
                 <span
                   key={`file-${fp}`}
-                  className="group/ftag inline-flex items-center gap-0.5 h-7 pl-2.5 pr-1 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
+                  className="group/ftag inline-flex items-center gap-0.5 h-6 pl-2 pr-1 rounded-lg glass-pill text-[11px] text-[var(--foreground)] shrink-0"
                 >
                   <button
                     type="button"
@@ -3420,7 +3535,7 @@ export function ChatPanel() {
                     className="inline-flex items-center gap-1.5 min-w-0 hover:text-[var(--accent)] transition-colors"
                   >
                     <FileCode2 size={11} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
-                    <span className="truncate max-w-[170px] font-mono">{fp}</span>
+                    <span className="truncate max-w-[150px] font-mono">{fp}</span>
                     <Eye
                       size={10}
                       strokeWidth={1.75}
@@ -3444,10 +3559,10 @@ export function ChatPanel() {
                   <span
                     key={`node-${nid}`}
                     title="Pinned Canvas node active for every turn in this chat tab"
-                    className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-lg bg-success/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-lg bg-success/15 shadow-[0_4px_12px_-4px_rgba(0,1,10,0.65)] text-[11px] text-[var(--foreground)] shrink-0"
                   >
                     <Network size={10} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
-                    <span className="truncate max-w-[150px] font-mono">{nd.title}</span>
+                    <span className="truncate max-w-[140px] font-mono">{nd.title}</span>
                     <button
                       type="button"
                       title="Untag node from session"
@@ -3466,10 +3581,10 @@ export function ChatPanel() {
                   <span
                     key={`wf-${wid}`}
                     title="Pinned workflow canvas active for every turn in this session"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md glass-pill text-[11px] text-[var(--foreground)] shrink-0"
                   >
                     <Network size={10} strokeWidth={1.75} className="text-sky-400 shrink-0" />
-                    <span className="truncate max-w-[150px] font-mono">{wf.name}</span>
+                    <span className="truncate max-w-[140px] font-mono">{wf.name}</span>
                     <button
                       type="button"
                       title="Untag workflow from session"
@@ -3487,10 +3602,10 @@ export function ChatPanel() {
                   <span
                     key={`agent-${agentKey}`}
                     title="Pinned cross-CLI subagent collaborator available to lead model"
-                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)]"
+                    className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md glass-pill text-[11px] text-[var(--foreground)] shrink-0"
                   >
                     <ProviderIcon providerId={prov} size={10} />
-                    <span className="truncate max-w-[165px] font-mono">{agentKey}</span>
+                    <span className="truncate max-w-[155px] font-mono">{agentKey}</span>
                     <button
                       type="button"
                       title="Unpin subagent"
@@ -3506,7 +3621,7 @@ export function ChatPanel() {
                 <button
                   type="button"
                   onClick={clearSessionTags}
-                  className="h-6 px-1.5 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                  className="h-6 px-1.5 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--error)] whitespace-nowrap shrink-0"
                 >
                   Clear tags
                 </button>
@@ -3634,7 +3749,7 @@ export function ChatPanel() {
           )}
 
           {gitStatus && gitStatus.changes.length > 0 && (
-            <div className="rounded-xl bg-[var(--background)] border border-[var(--border)] overflow-hidden">
+            <div className="rounded-[var(--radius-md)] glass-well overflow-hidden">
               <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
                 <button
                   type="button"
@@ -3739,7 +3854,7 @@ export function ChatPanel() {
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl glass-composer overflow-visible"
+            className="rounded-[var(--radius-lg)] glass-composer overflow-visible"
           >
             {showMdBar && (
               <div className="px-3.5 pt-2.5 pb-1 border-b border-[var(--border)] flex items-center justify-between gap-2">
@@ -3822,56 +3937,6 @@ export function ChatPanel() {
             )}
 
             <div className="px-4 pt-3 pb-2">
-              {(voiceActive || voiceStarting || voiceTranscribing) && (
-                <div className="mb-2 px-3 py-2 rounded-xl bg-white/[0.04] shadow-[0_2px_8px_-3px_rgba(0,1,10,0.42)] flex items-center justify-between gap-2.5 text-[11px]">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {voiceTranscribing ? (
-                      <>
-                        <Loader2
-                          size={12}
-                          strokeWidth={2}
-                          className="animate-spin text-[var(--accent)] shrink-0"
-                        />
-                        <span className="font-medium text-[var(--foreground)] truncate">
-                          {voiceStatusText || 'Converting voice to text...'}
-                        </span>
-                        {voiceProgressPct !== null && (
-                          <span className="hidden sm:inline-block w-20 h-1.5 rounded-full glass-well overflow-hidden shrink-0">
-                            <span
-                              style={{ width: `${voiceProgressPct}%` }}
-                              className="block h-full glass-slider-fill transition-all"
-                            />
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <span className="w-2 h-2 rounded-full bg-[#ef4444] animate-pulse shrink-0" />
-                        <span className="font-medium text-[#f87171] shrink-0">
-                          {voiceStarting
-                            ? 'Starting mic...'
-                            : `Recording ${Math.floor(voiceElapsedSec / 60)}:${String(
-                                voiceElapsedSec % 60
-                              ).padStart(2, '0')}`}
-                        </span>
-                        <span className="text-[var(--muted-foreground)] truncate">
-                          Speak now, then press the red mic to convert to text
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  {(voiceActive || voiceStarting) && !voiceTranscribing && (
-                    <button
-                      type="button"
-                      title="Cancel recording without transcribing"
-                      onClick={() => void stopVoiceDictation(true)}
-                      className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0 transition-colors"
-                    >
-                      <X size={11} strokeWidth={1.85} />
-                    </button>
-                  )}
-                </div>
-              )}
               {composerMode === 'preview' ? (
                 <div className="min-h-[48px] max-h-44 overflow-y-auto hairline-scroll text-xs">
                   {input.trim() ? (
@@ -3965,16 +4030,16 @@ export function ChatPanel() {
               )}
             </div>
 
-            <div className="px-3.5 pb-3 pt-1 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-1.5 flex-nowrap">
+              <div className="flex items-center gap-1 min-w-0 flex-1">
                 <button
                   ref={plusBtnRef}
                   type="button"
                   title="Attach files/images or tag skills, workspace files, workflows & models"
                   onClick={() => setPlusMenuOpen((o) => !o)}
-                  className={`h-8 rounded-lg flex items-center justify-center gap-1 text-xs shrink-0 ${
+                  className={`h-8 rounded-[var(--radius-sm)] flex items-center justify-center gap-1 text-xs shrink-0 ${
                     totalTags > 0
-                      ? 'px-2.5 glass-gem font-medium'
+                      ? 'px-2 glass-gem font-medium'
                       : plusMenuOpen
                         ? 'w-8 glass-neu-tile-open text-[var(--accent)]'
                         : 'w-8 glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
@@ -3987,30 +4052,42 @@ export function ChatPanel() {
                 <button
                   ref={modelRef}
                   type="button"
-                  title="Select Cloud CLI or Local AI Model"
+                  title="Select AI Model, Custom Agent, or Custom Team"
                   onClick={() => setModelOpen((o) => !o)}
-                  className="h-8 px-3 rounded-lg glass-pill flex items-center gap-1.5 text-xs text-[var(--foreground)] max-w-[192px]"
+                  className="h-8 px-2.5 rounded-[var(--radius-sm)] glass-pill flex items-center gap-1.5 text-xs text-[var(--foreground)] min-w-0 max-w-[260px]"
                 >
                   <span className="shrink-0 flex items-center">
-                    <ProviderIcon providerId={activeProviderId} size={12} />
+                    {activeTeam ? (
+                      <Users size={12} style={{ color: activeTeam.color || 'var(--accent)' }} />
+                    ) : activeAgent ? (
+                      <Bot size={12} style={{ color: activeAgent.color || 'var(--accent)' }} />
+                    ) : (
+                      <ProviderIcon providerId={activeProviderId} size={12} />
+                    )}
                   </span>
-                  <span className="font-medium truncate">{activeModel || 'Connect Model'}</span>
+                  <span className="font-medium truncate">
+                    {activeTeam
+                      ? `${activeTeam.name} (${activeTeam.agentIds.length} agents)`
+                      : activeAgent
+                        ? `${activeAgent.name} (${activeAgent.model || activeModel || 'default'})`
+                        : activeModel || 'Connect Model'}
+                  </span>
                   <ChevronDown size={11} strokeWidth={1.75} className="text-[var(--muted-foreground)] shrink-0" />
                 </button>
 
                 <button
                   ref={optionsRef}
                   type="button"
-                  title="Approval Mode, Reasoning Effort & Markdown Bar"
+                  title={`Approval Mode & Effort (${modeLabel} / ${activeEffort})`}
                   onClick={() => setOptionsOpen((o) => !o)}
-                  className={`h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs transition-colors ${
+                  className={`h-8 px-2 rounded-[var(--radius-sm)] flex items-center gap-1.5 text-xs transition-colors shrink-0 ${
                     optionsOpen || showMdBar
                       ? 'glass-neu-tile-open text-[var(--accent)]'
                       : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                   }`}
                 >
                   <SlidersHorizontal size={12} strokeWidth={1.75} className="shrink-0" />
-                  <span>
+                  <span className="cq-chat-label whitespace-nowrap">
                     {modeLabel} / {activeEffort}
                   </span>
                 </button>
@@ -4019,14 +4096,14 @@ export function ChatPanel() {
                   type="button"
                   title="Draft or update the visual workflow on Canvas before editing code"
                   onClick={() => setDraftOnCanvas(!draftOnCanvas)}
-                  className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs transition-all ${
+                  className={`h-8 px-2 rounded-[var(--radius-sm)] flex items-center gap-1.5 text-xs transition-all shrink-0 ${
                     draftOnCanvas
                       ? 'glass-gem font-medium'
                       : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                   }`}
                 >
                   <Network size={12} strokeWidth={1.75} className="shrink-0" />
-                  <span className="hidden sm:inline">Draft on Canvas</span>
+                  <span className="cq-chat-label whitespace-nowrap">Draft on Canvas</span>
                 </button>
               </div>
 
@@ -4060,30 +4137,65 @@ export function ChatPanel() {
                       />
                     </>
                   )}
+                  {(voiceStarting || voiceTranscribing) && (() => {
+                    const radius = 17;
+                    const circumference = 2 * Math.PI * radius;
+                    const hasPct = voiceProgressPct !== null;
+                    const pct = hasPct ? Math.max(4, Math.min(100, voiceProgressPct)) : 28;
+                    const dashOffset = circumference * (1 - pct / 100);
+                    return (
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 38 38"
+                        className={`pointer-events-none absolute -inset-[3px] w-[38px] h-[38px] z-20 ${
+                          hasPct ? '-rotate-90' : 'animate-mic-spin'
+                        }`}
+                      >
+                        <circle
+                          cx="19"
+                          cy="19"
+                          r={radius}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeOpacity="0.16"
+                          strokeWidth="2"
+                          className="text-[var(--accent)]"
+                        />
+                        <circle
+                          cx="19"
+                          cy="19"
+                          r={radius}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeDasharray={circumference}
+                          strokeDashoffset={dashOffset}
+                          className="text-[var(--accent)] transition-[stroke-dashoffset] duration-150"
+                        />
+                      </svg>
+                    );
+                  })()}
                   <button
                     type="button"
                     disabled={voiceTranscribing}
                     title={
                       voiceTranscribing
-                        ? 'Converting voice to text...'
+                        ? voiceStatusText || 'Converting voice to text...'
                         : voiceActive || voiceStarting
                           ? 'Stop recording and convert to words (Ctrl+Shift+M)'
                           : 'Record voice input (Ctrl+Shift+M)'
                     }
                     onClick={() => void toggleVoiceDictation()}
-                    className={`relative z-10 h-8 w-8 flex items-center justify-center transition-all duration-150 disabled:opacity-75 ${
+                    className={`relative z-10 h-8 w-8 flex items-center justify-center transition-all duration-150 disabled:opacity-80 ${
                       voiceActive
                         ? 'rounded-full bg-[#ef4444] hover:bg-[#dc2626] text-white shadow-[0_0_12px_rgba(239,68,68,0.55)]'
                         : voiceStarting || voiceTranscribing
                           ? 'rounded-full glass-pill text-[var(--accent)]'
-                          : 'rounded-lg glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                          : 'rounded-[var(--radius-sm)] glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
-                    {voiceStarting || voiceTranscribing ? (
-                      <Loader2 size={14} strokeWidth={2} className="animate-spin" />
-                    ) : (
-                      <Mic size={14} strokeWidth={voiceActive ? 2.15 : 1.75} />
-                    )}
+                    <Mic size={14} strokeWidth={voiceActive ? 2.15 : 1.75} />
                   </button>
                 </div>
                 {isRunning ? (
@@ -4121,6 +4233,8 @@ export function ChatPanel() {
           </form>
         </div>
       </div>
+          </div>
+        </div>
 
       <PopoverMenu
         open={modelOpen}
@@ -4187,25 +4301,13 @@ export function ChatPanel() {
         minWidth={204}
         sections={[
           {
-            title: 'Multi-Model Studio & Sandbox',
+            title: 'Session & Sandbox',
             items: [
               {
-                id: 'open-compare-arena',
-                label: 'Compare Arena (Parallel Worktrees)',
-                icon: <Trophy size={12} />,
-                onSelect: () => setArenaOpen(true, 'compare'),
-              },
-              {
-                id: 'open-consensus-jury',
-                label: 'Consensus Jury (Multi-Model Review)',
-                icon: <Scale size={12} />,
-                onSelect: () => setArenaOpen(true, 'jury'),
-              },
-              {
-                id: 'open-adversarial',
-                label: 'Adversarial Builder vs Breaker',
-                icon: <Swords size={12} />,
-                onSelect: () => setArenaOpen(true, 'adversarial'),
+                id: 'new-chat-session',
+                label: 'New Chat Session',
+                icon: <Plus size={12} />,
+                onSelect: () => createChatSession(),
               },
               {
                 id: 'toggle-worktree',
@@ -4269,279 +4371,6 @@ export function ChatPanel() {
           },
         ]}
       />
-
-      {usageOpen &&
-        createPortal(
-          <div
-            ref={usagePopRef}
-            style={{ top: usagePos.top, left: usagePos.left, width: 316 }}
-            className="fixed z-[85] rounded-2xl glass-popover p-3.5 space-y-2.5 text-xs"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-medium text-[var(--foreground)] truncate">
-                  Usage &amp; Model Limits
-                </span>
-                {quotaMatchesProvider && quotaUsage?.planTier && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--card-border)] font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
-                    {quotaUsage.planTier}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span
-                  title={activeModel || 'No CLI connected'}
-                  className="font-mono text-[11px] text-[var(--muted-foreground)] truncate max-w-[116px]"
-                >
-                  {activeModel || 'No CLI'}
-                </span>
-                <button
-                  type="button"
-                  title="Refresh 5-hour & weekly limits"
-                  disabled={loadingQuota}
-                  onClick={() => void refreshQuotaUsage()}
-                  className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] disabled:opacity-40"
-                >
-                  <RefreshCw
-                    size={11}
-                    strokeWidth={1.75}
-                    className={loadingQuota ? 'animate-spin' : ''}
-                  />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-1 border-t border-[var(--card-border)]">
-              {effectiveFiveHour || effectiveWeekly || effectiveModelWeekly ? (
-                <>
-                  {effectiveFiveHour && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveFiveHour.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).text
-                          }`}
-                        >
-                          {Math.round(effectiveFiveHour.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(0, effectiveFiveHour.usedPercent))}%` }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).bar
-                          }`}
-                        />
-                      </div>
-                      {formatLimitReset(effectiveFiveHour.resetsAt, false) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatLimitReset(effectiveFiveHour.resetsAt, false)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {effectiveModelWeekly && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveModelWeekly.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(
-                              effectiveModelWeekly.usedPercent,
-                              effectiveModelWeekly.status
-                            ).text
-                          }`}
-                        >
-                          {Math.round(effectiveModelWeekly.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                        <div
-                          style={{
-                            width: `${Math.min(100, Math.max(0, effectiveModelWeekly.usedPercent))}%`,
-                          }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(
-                              effectiveModelWeekly.usedPercent,
-                              effectiveModelWeekly.status
-                            ).bar
-                          }`}
-                        />
-                      </div>
-                      {formatLimitReset(effectiveModelWeekly.resetsAt, true) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatLimitReset(effectiveModelWeekly.resetsAt, true)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {effectiveWeekly && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveWeekly.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).text
-                          }`}
-                        >
-                          {Math.round(effectiveWeekly.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(0, effectiveWeekly.usedPercent))}%` }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).bar
-                          }`}
-                        />
-                      </div>
-                      {formatLimitReset(effectiveWeekly.resetsAt, true) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatLimitReset(effectiveWeekly.resetsAt, true)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="rounded-lg bg-[var(--background)] border border-[var(--card-border)] px-2.5 py-2 text-[11px] text-[var(--muted-foreground)] leading-relaxed">
-                  {loadingQuota
-                    ? `Checking 5-hour & weekly limits for ${activeModel}...`
-                    : (quotaMatchesProvider && quotaUsage?.note) ||
-                      (providerReady
-                        ? '5-hour and weekly quota windows are not reported for this provider yet.'
-                        : 'Sign in to this provider CLI to inspect 5-hour and weekly quota limits.')}
-                </div>
-              )}
-              {quotaMatchesProvider &&
-                quotaUsage?.note &&
-                (effectiveFiveHour || effectiveWeekly || effectiveModelWeekly) && (
-                <div className="text-[10px] text-[var(--muted-foreground)] leading-snug">
-                  {quotaUsage.note}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-1 pt-1 border-t border-[var(--card-border)]">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[var(--muted-foreground)]">Context Window</span>
-                <span className="font-mono tabular-nums text-[var(--foreground)]">
-                  {modelUsage.contextSize > 0
-                    ? `${formatTokensShort(modelUsage.contextUsed)} / ${formatTokensShort(modelUsage.contextSize)} (${modelUsage.contextPct}%)`
-                    : `${modelUsage.contextPct}%`}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                <div
-                  style={{ width: `${Math.min(100, modelUsage.contextPct)}%` }}
-                  className={`h-full transition-all ${
-                    highCtx ? 'bg-[var(--warning)]' : 'bg-[var(--success)]'
-                  }`}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]">
-                <span>Auto-compact warning: {compactThreshold}%</span>
-                <span>{hasLiveSession ? 'Provider session active' : 'New session'}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--card-border)]">
-              <div className="rounded-lg bg-[var(--background)] border border-[var(--card-border)] p-2">
-                <div className="text-[10px] text-[var(--muted-foreground)]">Session Tokens</div>
-                <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
-                  {formatTokensShort(modelUsage.sessionInputTokens)} in / {formatTokensShort(modelUsage.sessionOutputTokens)} out
-                </div>
-              </div>
-              <div className="rounded-lg bg-[var(--background)] border border-[var(--card-border)] p-2">
-                <div className="text-[10px] text-[var(--muted-foreground)]">Cost &amp; Turns</div>
-                <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
-                  ${modelUsage.sessionCostUsd.toFixed(4)} ({modelUsage.turns}t)
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 pt-1 border-t border-[var(--card-border)]">
-              <div className="text-[10px] font-mono uppercase text-[var(--muted-foreground)]">
-                Context X-Ray (Active Payload)
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <span className="px-1.5 py-0.5 rounded bg-[var(--background)] font-mono text-[10px] text-[var(--muted-foreground)]">
-                  {chat.length} msgs
-                </span>
-                {taggedFilePaths.map((fp) => (
-                  <button
-                    key={fp}
-                    type="button"
-                    title={`Drop ${fp} from context`}
-                    onClick={() => toggleSessionFileTag(fp)}
-                    className="px-1.5 py-0.5 rounded bg-accent/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
-                  >
-                    <span className="truncate max-w-[110px]">{fp.split('/').pop()}</span>
-                    <X size={9} />
-                  </button>
-                ))}
-                {taggedSkillIds.map((sid) => (
-                  <button
-                    key={sid}
-                    type="button"
-                    title={`Drop skill ${sid}`}
-                    onClick={() => toggleSessionSkillTag(sid)}
-                    className="px-1.5 py-0.5 rounded bg-warning/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
-                  >
-                    <span>skill:{sid}</span>
-                    <X size={9} />
-                  </button>
-                ))}
-                {(activeSession?.taggedDocIds ?? []).map((docId) => (
-                  <button
-                    key={docId}
-                    type="button"
-                    title={`Drop doc ${docId}`}
-                    onClick={() => toggleSessionDocTag(docId)}
-                    className="px-1.5 py-0.5 rounded bg-success/15 font-mono text-[10px] text-[var(--foreground)] inline-flex items-center gap-1 hover:bg-error/20"
-                  >
-                    <span>doc:{docId.slice(0, 10)}</span>
-                    <X size={9} />
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-1.5 pt-1">
-              <button
-                type="button"
-                disabled={isRunning || chat.length === 0}
-                onClick={() => {
-                  setUsageOpen(false);
-                  void compactChatSession();
-                }}
-                className="h-6 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-medium disabled:opacity-35"
-              >
-                Compact Context
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUsageOpen(false);
-                  openSettings('providers');
-                }}
-                className="h-6 px-2.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-[11px] text-[var(--foreground)]"
-              >
-                Switch CLI / Model
-              </button>
-            </div>
-          </div>,
-          document.body
-        )}
 
       {plusMenuOpen &&
         createPortal(
@@ -4609,23 +4438,12 @@ export function ChatPanel() {
                     type="button"
                     onClick={() => {
                       setPlusMenuOpen(false);
-                      setWorkspaceMode('swarm');
+                      openPanel('swarm');
                     }}
-                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                    className="px-2.5 py-2 rounded-[var(--radius-sm)] glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
                   >
                     <Users size={13} className="text-[var(--accent)] shrink-0" />
-                    <span className="truncate font-medium">Agent Team</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusMenuOpen(false);
-                      setArenaOpen(true, 'compare');
-                    }}
-                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
-                  >
-                    <Trophy size={13} className="text-[var(--warning)] shrink-0" />
-                    <span className="truncate font-medium">Compare AI</span>
+                    <span className="truncate font-medium">Custom Teams</span>
                   </button>
                   <button
                     type="button"
@@ -4633,21 +4451,10 @@ export function ChatPanel() {
                       setPlusMenuOpen(false);
                       void attachSessionWorktree();
                     }}
-                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
+                    className="px-2.5 py-2 rounded-[var(--radius-sm)] glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
                   >
                     <GitBranch size={13} className="text-[var(--success)] shrink-0" />
                     <span className="truncate font-medium">Safe Branch</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusMenuOpen(false);
-                      setLiveVoiceOpen(true);
-                    }}
-                    className="px-2.5 py-2 rounded-xl glass-neu-slot text-left flex items-center gap-2 text-[var(--foreground)]"
-                  >
-                    <Mic size={13} className="text-[var(--accent)] shrink-0" />
-                    <span className="truncate font-medium">Live Voice</span>
                   </button>
                 </div>
 

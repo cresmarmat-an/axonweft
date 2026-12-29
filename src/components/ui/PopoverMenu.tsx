@@ -6,10 +6,12 @@ import { useWorkspaceStore } from '../../store/workspaceStore';
 export interface PopoverItem {
   id: string;
   label: string;
+  description?: string;
   hint?: string;
   icon?: ReactNode;
   active?: boolean;
   disabled?: boolean;
+  keepOpen?: boolean;
   statusDot?: 'ready' | 'warn' | 'muted';
   onSelect: () => void;
 }
@@ -121,6 +123,7 @@ export function PopoverMenu({
         items: sec.items.filter(
           (item) =>
             item.label.toLowerCase().includes(q) ||
+            (item.description && item.description.toLowerCase().includes(q)) ||
             (item.hint && item.hint.toLowerCase().includes(q)) ||
             (sec.title && sec.title.toLowerCase().includes(q))
         ),
@@ -148,7 +151,7 @@ export function PopoverMenu({
         top: coords ? `${coords.top}px` : '-9999px',
         minWidth: `${minWidth}px`,
       }}
-      className="fixed z-[80] max-w-[300px] rounded-2xl glass-popover overflow-hidden"
+      className="fixed z-[80] max-w-[340px] rounded-2xl glass-popover overflow-hidden animate-popover-in"
     >
       {searchable && (
         <div className="px-3 py-2 flex items-center gap-2 bg-white/[0.03]">
@@ -188,7 +191,7 @@ export function PopoverMenu({
                 onClick={(ev) => {
                   ev.stopPropagation();
                   if (item.disabled) return;
-                  onClose();
+                  if (!item.keepOpen) onClose();
                   item.onSelect();
                 }}
                 className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-40 disabled:pointer-events-none ${
@@ -197,18 +200,25 @@ export function PopoverMenu({
                     : 'text-foreground/85 hover:bg-white/[0.06] hover:text-[var(--foreground)]'
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
+                <span className="flex items-center gap-2 min-w-0 flex-1">
                   {item.icon && (
                     <span className="shrink-0 flex items-center text-[var(--foreground)]">
                       {item.icon}
                     </span>
                   )}
-                  <span className="truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 flex flex-col">
+                    <span className="truncate leading-tight">{item.label}</span>
+                    {item.description && (
+                      <span className="truncate font-mono text-[10.5px] text-[var(--muted-foreground)] leading-tight mt-0.5">
+                        {item.description}
+                      </span>
+                    )}
+                  </span>
                 </span>
-                <span className="flex items-center gap-1.5 shrink-0">
+                <span className="flex items-center gap-1.5 shrink-0 max-w-[120px]">
                   {item.statusDot && (
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                         item.statusDot === 'ready'
                           ? 'bg-[var(--success)]'
                           : item.statusDot === 'warn'
@@ -218,12 +228,12 @@ export function PopoverMenu({
                     />
                   )}
                   {item.hint && (
-                    <span className="font-mono text-xs text-[var(--muted-foreground)]">
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
                       {item.hint}
                     </span>
                   )}
                   {item.active && (
-                    <Check size={12} strokeWidth={1.75} className="text-[var(--success)]" />
+                    <Check size={12} strokeWidth={1.75} className="text-[var(--success)] shrink-0" />
                   )}
                 </span>
               </button>

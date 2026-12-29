@@ -47,6 +47,7 @@ import {
   mediaKindBadge,
 } from '../../lib/mediaFiles';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { MediaFileKind, WorkspaceDiagnostic } from '../../types/domain';
@@ -553,7 +554,10 @@ export function EditorPanel() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-black/20 overflow-hidden">
-      <div className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center gap-1 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5 shrink-0">
+      <div
+        onWheel={handleHorizontalWheel}
+        className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar py-1.5 shrink-0"
+      >
         {openFilePaths.map((path) => {
           const active = path === selectedFilePath;
           const dirty = isTabDirty(path);

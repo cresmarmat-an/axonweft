@@ -1,51 +1,69 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Brain,
-  CheckCircle2,
   Columns2,
   FileCode2,
   FilePenLine,
   FolderTree,
   Globe,
   GripVertical,
-  History,
-  LayoutPanelLeft,
+  LayoutGrid,
   Maximize2,
   MessageSquare,
   Minimize2,
-  Move,
   Network,
+  Settings,
   SlidersHorizontal,
   Terminal,
   Users,
   X,
 } from 'lucide-react';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import {
   CORE_PANEL_ORDER,
+  DOCK_ZONES,
   PANEL_LABELS,
+  SIDEBAR_PANEL_ORDER,
   useLayoutStore,
+  ZONE_LABELS,
+  type ColWeights3,
 } from '../../store/layoutStore';
 import type { PanelId, ZoneId } from '../../types/domain';
-import { PopoverMenu } from '../ui/PopoverMenu';
+import { WorkspaceDrawer } from '../chrome/WorkspaceDrawer';
+import { ActivityUpdateButton } from '../ui/ActivityUpdateButton';
 
 interface DockWorkspaceProps {
   renderPanel: (id: PanelId) => ReactNode;
+  onOpenSettings?: () => void;
 }
 
 const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
   canvas: Network,
   chat: MessageSquare,
   swarm: Users,
-  review: CheckCircle2,
   files: FolderTree,
   editor: FilePenLine,
   memory: Brain,
   inspector: SlidersHorizontal,
   spec: FileCode2,
-  runs: History,
   terminal: Terminal,
   browser: Globe,
+};
+
+type ColTrackKey = 'left' | 'middle' | 'right';
+
+function colWeightIndex(key: ColTrackKey): 0 | 1 | 2 {
+  if (key === 'left') return 0;
+  if (key === 'middle') return 1;
+  return 2;
+}
+
+const H_FRAME_DROP_CLASSES: Record<ZoneId, string> = {
+  left: 'col-start-1 row-start-1 row-span-2',
+  center: 'col-start-2 row-start-1',
+  bottom: 'col-start-2 row-start-2',
+  right: 'col-start-3 row-start-1 row-span-2',
 };
 
 /*
@@ -53,10 +71,7 @@ const PANEL_ICON_MAP: Record<PanelId, typeof Network> = {
     drag interception). Engages only after 6px of pointer movement so clicks on
     panel tabs and header buttons stay instantaneous.
 */
-export function startPanelPointerDrag(
-  ev: React.PointerEvent,
-  panelId: PanelId
-) {
+export function startPanelPointerDrag(ev: React.PointerEvent, panelId: PanelId) {
   if (ev.button !== 0) return;
   const target = ev.target as HTMLElement | null;
   if (target?.closest('button, input, textarea, select, a')) return;
@@ -109,6 +124,93 @@ export function startPanelPointerDrag(
   window.addEventListener('pointercancel', onCancel);
 }
 
+function ZonePickerPopover({
+  open,
+  anchorRef,
+  currentZone,
+  panelId,
+  onClose,
+  onSelect,
+}: {
+  open: boolean;
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
+  currentZone: ZoneId;
+  panelId: PanelId;
+  onClose: () => void;
+  onSelect: (zone: ZoneId) => void;
+}) {
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || !anchorRef.current) return;
+    const rect = anchorRef.current.getBoundingClientRect();
+    const width = 208;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const top = Math.min(window.innerHeight - 170, rect.bottom + 6);
+    setCoords({ top, left });
+  }, [open, anchorRef]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: MouseEvent) => {
+      if (
+        menuRef.current?.contains(ev.target as Node) ||
+        anchorRef.current?.contains(ev.target as Node)
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, anchorRef, onClose]);
+
+  if (!open || !coords) return null;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      style={{ top: coords.top, left: coords.left }}
+      className="fixed z-[92] w-[208px] rounded-xl glass-popover p-2.5 animate-popover-in"
+    >
+      <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)] mb-2 px-0.5">
+        Move {PANEL_LABELS[panelId]} to Zone
+      </div>
+      <div className="grid grid-cols-[44px_1fr_44px] grid-rows-[42px_28px] gap-1.5">
+        {DOCK_ZONES.map((zone) => {
+          const isCurrent = zone === currentZone;
+          return (
+            <button
+              key={zone}
+              type="button"
+              onClick={() => {
+                onSelect(zone);
+                onClose();
+              }}
+              className={`${H_FRAME_DROP_CLASSES[zone]} rounded-lg text-[10.5px] font-medium flex items-center justify-center transition-all ${
+                isCurrent
+                  ? 'glass-neu-tile-active text-[var(--foreground)]'
+                  : 'glass-tile text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {ZONE_LABELS[zone]}
+            </button>
+          );
+        })}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function PanelHeader({
   zone,
   panelIds,
@@ -120,9 +222,9 @@ function PanelHeader({
   activeId: PanelId;
   singlePanelId?: PanelId;
 }) {
-  const zoneMode = useLayoutStore((s) => s.zoneMode[zone]);
+  const mode = useLayoutStore((s) => s.zoneMode[zone] ?? 'tabs');
   const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
-  const setActiveTab = useLayoutStore((s) => s.setActiveTab);
+  const setActiveZoneTab = useLayoutStore((s) => s.setActiveZoneTab);
   const toggleZoneMode = useLayoutStore((s) => s.toggleZoneMode);
   const toggleMaximizePanel = useLayoutStore((s) => s.toggleMaximizePanel);
   const closePanel = useLayoutStore((s) => s.closePanel);
@@ -132,31 +234,36 @@ function PanelHeader({
   const moveBtnRef = useRef<HTMLButtonElement>(null);
 
   const isMultiTabs =
-    !singlePanelId && panelIds.length > 1 && zoneMode === 'tabs' && maximizedPanel === null;
+    !singlePanelId && panelIds.length > 1 && mode === 'tabs' && maximizedPanel === null;
   const targetId = singlePanelId ?? activeId;
   const SingleIcon = PANEL_ICON_MAP[targetId];
+  const isPermanentCanvas = targetId === 'canvas';
 
   return (
     <div
       onPointerDown={(ev) => {
         if (!isMultiTabs) startPanelPointerDrag(ev, targetId);
       }}
-      className={`group/pheader h-[36px] shrink-0 px-3 bg-white/[0.025] shadow-[0_2px_8px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 select-none ${
+      className={`group/pheader h-[34px] shrink-0 px-2.5 bg-white/[0.024] shadow-[0_2px_8px_-4px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 select-none ${
         !isMultiTabs ? 'cursor-grab active:cursor-grabbing' : ''
       }`}
     >
       {isMultiTabs ? (
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll">
+        <div
+          onWheel={handleHorizontalWheel}
+          className="flex items-center gap-1 min-w-0 overflow-x-auto whitespace-nowrap no-scrollbar"
+        >
           {panelIds.map((pid) => {
             const Icon = PANEL_ICON_MAP[pid];
             const selected = pid === activeId;
+            const closable = pid !== 'canvas';
             return (
               <div
                 key={pid}
                 onPointerDown={(ev) => startPanelPointerDrag(ev, pid)}
-                onClick={() => setActiveTab(zone, pid)}
+                onClick={() => setActiveZoneTab(zone, pid)}
                 title={`Click to focus, drag to dock ${PANEL_LABELS[pid]}`}
-                className={`group/ptab h-7 pl-2.5 pr-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
+                className={`group/ptab h-6 pl-2 ${closable ? 'pr-1' : 'pr-2'} rounded-md text-[11px] flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all shrink-0 ${
                   selected
                     ? 'glass-pill text-[var(--foreground)] font-medium'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
@@ -168,29 +275,31 @@ function PanelHeader({
                   className={selected ? 'text-[var(--accent)] shrink-0' : 'opacity-70 shrink-0'}
                 />
                 <span>{PANEL_LABELS[pid]}</span>
-                <button
-                  type="button"
-                  title={`Close ${PANEL_LABELS[pid]}`}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    closePanel(pid);
-                  }}
-                  className={`h-4 w-4 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] transition-opacity ${
-                    selected ? 'opacity-60 hover:opacity-100' : 'opacity-0 group-hover/ptab:opacity-100'
-                  }`}
-                >
-                  <X size={10} strokeWidth={1.75} />
-                </button>
+                {closable && (
+                  <button
+                    type="button"
+                    title={`Close ${PANEL_LABELS[pid]}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      closePanel(pid);
+                    }}
+                    className={`h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--sidebar)] transition-opacity ${
+                      selected ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover/ptab:opacity-100'
+                    }`}
+                  >
+                    <X size={10} strokeWidth={1.75} />
+                  </button>
+                )}
               </div>
             );
           })}
         </div>
       ) : (
-        <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-[var(--foreground)]">
+        <div className="flex items-center gap-1.5 min-w-0 text-xs font-medium text-[var(--foreground)]">
           <GripVertical
             size={11}
             strokeWidth={1.75}
-            className="text-[var(--muted-foreground)] opacity-0 group-hover/pheader:opacity-60 transition-opacity shrink-0 -ml-1"
+            className="text-[var(--muted-foreground)] opacity-0 group-hover/pheader:opacity-60 transition-opacity shrink-0 -ml-0.5"
           />
           <SingleIcon size={13} strokeWidth={1.75} className="text-[var(--accent)] opacity-85 shrink-0" />
           <span className="tracking-[-0.01em] truncate">{PANEL_LABELS[targetId]}</span>
@@ -201,12 +310,12 @@ function PanelHeader({
         {panelIds.length > 1 && maximizedPanel === null && (
           <button
             type="button"
-            title={zoneMode === 'tabs' ? 'Split Panels' : 'Group Zone as Tabs'}
+            title={mode === 'tabs' ? 'Split Zone Panels' : 'Group Zone as Tabs'}
             onClick={(ev) => {
               ev.stopPropagation();
               toggleZoneMode(zone);
             }}
-            className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
           >
             <Columns2 size={12} strokeWidth={1.75} />
           </button>
@@ -216,14 +325,14 @@ function PanelHeader({
           type="button"
           title={
             maximizedPanel === targetId
-              ? `Restore ${PANEL_LABELS[targetId]} Layout`
-              : `Expand ${PANEL_LABELS[targetId]} Full-Width`
+              ? `Restore ${PANEL_LABELS[targetId]}`
+              : `Expand ${PANEL_LABELS[targetId]}`
           }
           onClick={(ev) => {
             ev.stopPropagation();
             toggleMaximizePanel(targetId);
           }}
-          className={`h-6 w-6 rounded-lg flex items-center justify-center transition-colors ${
+          className={`h-6 w-6 rounded-md flex items-center justify-center transition-colors ${
             maximizedPanel === targetId
               ? 'bg-[var(--card)] text-[var(--accent)]'
               : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
@@ -244,12 +353,12 @@ function PanelHeader({
             ev.stopPropagation();
             setMoveOpen((o) => !o);
           }}
-          className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+          className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
         >
-          <Move size={12} strokeWidth={1.75} />
+          <LayoutGrid size={12} strokeWidth={1.75} />
         </button>
 
-        {!isMultiTabs && (
+        {!isMultiTabs && !isPermanentCanvas && (
           <button
             type="button"
             title={`Close ${PANEL_LABELS[targetId]}`}
@@ -257,73 +366,61 @@ function PanelHeader({
               ev.stopPropagation();
               closePanel(targetId);
             }}
-            className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
           >
             <X size={12} strokeWidth={1.75} />
           </button>
         )}
       </div>
 
-      <PopoverMenu
+      <ZonePickerPopover
         open={moveOpen}
         anchorRef={moveBtnRef}
+        currentZone={zone}
+        panelId={targetId}
         onClose={() => setMoveOpen(false)}
-        minWidth={176}
-        sections={[
-          {
-            title: 'Dock Panel To',
-            items: (['left', 'center', 'right', 'bottom'] as ZoneId[]).map((z) => ({
-              id: z,
-              label:
-                z === 'left'
-                  ? 'Left Pane'
-                  : z === 'center'
-                    ? 'Center Stage'
-                    : z === 'right'
-                      ? 'Right Pane'
-                      : 'Bottom Drawer',
-              hint: z[0].toUpperCase(),
-              active: zone === z,
-              onSelect: () => movePanelToZone(targetId, z),
-            })),
-          },
-        ]}
+        onSelect={(nextZone) => movePanelToZone(targetId, nextZone)}
       />
     </div>
   );
 }
 
-function DockZone({
+function DockSlot({
   zone,
   panelIds,
   renderPanel,
   maximizedPanel,
-  totalOpenPanels,
   style,
-  className,
 }: {
   zone: ZoneId;
   panelIds: PanelId[];
   renderPanel: (id: PanelId) => ReactNode;
   maximizedPanel: PanelId | null;
-  totalOpenPanels: number;
-  style?: React.CSSProperties;
-  className?: string;
+  style?: CSSProperties;
 }) {
-  const activeTab = useLayoutStore((s) => s.activeTab[zone]);
-  const zoneMode = useLayoutStore((s) => s.zoneMode[zone]);
+  const activeTab = useLayoutStore((s) => s.activeZoneTab[zone]);
+  const mode = useLayoutStore((s) => s.zoneMode[zone] ?? 'tabs');
 
   if (panelIds.length === 0) return null;
   const maxHere = maximizedPanel && panelIds.includes(maximizedPanel) ? maximizedPanel : null;
-  const activeId = maxHere ?? (activeTab && panelIds.includes(activeTab) ? activeTab : panelIds[0]);
+  const activeId =
+    maxHere ?? (activeTab && panelIds.includes(activeTab) ? activeTab : panelIds[0]);
 
-  if (zoneMode === 'split' && panelIds.length > 1 && !maxHere) {
+  const depthClass =
+    zone === 'right'
+      ? 'shadow-[-6px_0_18px_-6px_rgba(0,1,10,0.52)] z-[2]'
+      : zone === 'left'
+        ? 'shadow-[6px_0_18px_-6px_rgba(0,1,10,0.52)] z-[2]'
+        : zone === 'bottom'
+          ? 'shadow-[0_-6px_18px_-6px_rgba(0,1,10,0.52)] z-[1]'
+          : '';
+
+  if (mode === 'split' && panelIds.length > 1 && !maxHere) {
     return (
       <section
+        data-dock-zone={zone}
         style={style}
-        className={`flex min-w-0 min-h-0 ${
-          zone === 'bottom' ? 'flex-row' : 'flex-col'
-        } ${className ?? ''}`}
+        className={`panel-cq flex flex-col min-w-0 min-h-0 overflow-hidden animate-panel-in ${depthClass}`}
       >
         {panelIds.map((pid) => (
           <div
@@ -345,44 +442,18 @@ function DockZone({
     );
   }
 
-  /*
-      Eliminate redundant stacked double headers when a single self-contained
-      panel like AI Chat fills the workspace cleanly. Multi-panel tab groups
-      and split secondary panes retain their sleek docking header bar.
-  */
-  const hideRedundantHeader =
-    panelIds.length === 1 &&
-    (activeId === 'chat' ||
-      activeId === 'canvas' ||
-      activeId === 'swarm' ||
-      activeId === 'review' ||
-      totalOpenPanels === 1) &&
-    maximizedPanel === null;
-
-  const zoneDepthClass =
-    zone === 'left'
-      ? 'z-[2] shadow-[5px_0_14px_-6px_rgba(0,1,10,0.44)]'
-      : zone === 'right'
-        ? 'z-[2] shadow-[-5px_0_14px_-6px_rgba(0,1,10,0.44)]'
-        : zone === 'bottom'
-          ? 'z-[2] shadow-[0_-5px_14px_-6px_rgba(0,1,10,0.44)]'
-          : 'z-[1]';
-
   return (
     <section
+      data-dock-zone={zone}
       style={style}
-      className={`relative flex flex-col min-w-0 min-h-0 glass-dock-pane overflow-hidden ${zoneDepthClass} ${
-        className ?? ''
-      }`}
+      className={`panel-cq relative flex flex-col min-w-0 min-h-0 glass-dock-pane overflow-hidden animate-panel-in ${depthClass}`}
     >
-      {!hideRedundantHeader && (
-        <PanelHeader
-          zone={zone}
-          panelIds={panelIds}
-          activeId={activeId}
-          singlePanelId={maxHere ?? undefined}
-        />
-      )}
+      <PanelHeader
+        zone={zone}
+        panelIds={panelIds}
+        activeId={activeId}
+        singlePanelId={maxHere ?? undefined}
+      />
       {panelIds.map((pid) => (
         <div
           key={pid}
@@ -399,33 +470,33 @@ function DockZone({
   );
 }
 
-export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
+export function DockWorkspace({ renderPanel, onOpenSettings }: DockWorkspaceProps) {
   const panels = useLayoutStore((s) => s.panels);
-  const leftWidth = useLayoutStore((s) => s.leftWidth);
-  const rightWidth = useLayoutStore((s) => s.rightWidth);
-  const bottomHeight = useLayoutStore((s) => s.bottomHeight);
-  const setLeftWidth = useLayoutStore((s) => s.setLeftWidth);
-  const setRightWidth = useLayoutStore((s) => s.setRightWidth);
-  const setBottomHeight = useLayoutStore((s) => s.setBottomHeight);
+  const colWeights = useLayoutStore((s) => s.colWeights);
+  const rowWeights = useLayoutStore((s) => s.rowWeights);
+  const setColWeights = useLayoutStore((s) => s.setColWeights);
+  const setRowWeights = useLayoutStore((s) => s.setRowWeights);
+  const resetGridWeights = useLayoutStore((s) => s.resetGridWeights);
   const draggingPanel = useLayoutStore((s) => s.draggingPanel);
+  const resizingSash = useLayoutStore((s) => s.resizingSash);
   const maximizedPanel = useLayoutStore((s) => s.maximizedPanel);
+  const workspaceDrawerOpen = useLayoutStore((s) => s.workspaceDrawerOpen);
+  const togglePanel = useLayoutStore((s) => s.togglePanel);
   const movePanelToZone = useLayoutStore((s) => s.movePanelToZone);
-  const openPanel = useLayoutStore((s) => s.openPanel);
-  const applyPreset = useLayoutStore((s) => s.applyPreset);
 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
-  const [hoverDropZone, setHoverDropZone] = useState<ZoneId | null>(null);
-  const zoneRefs = useRef<Partial<Record<ZoneId, HTMLDivElement | null>>>({});
+  const [hoverZone, setHoverZone] = useState<ZoneId | null>(null);
+  const zoneDropRefs = useRef<Partial<Record<ZoneId, HTMLDivElement | null>>>({});
+  const gridContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const resolveZoneAt = (x: number, y: number): ZoneId | null => {
-      const order: ZoneId[] = ['left', 'center', 'right', 'bottom'];
-      for (const z of order) {
-        const el = zoneRefs.current[z];
+      for (const zone of DOCK_ZONES) {
+        const el = zoneDropRefs.current[zone];
         if (!el) continue;
         const rect = el.getBoundingClientRect();
         if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-          return z;
+          return zone;
         }
       }
       return null;
@@ -444,14 +515,14 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
       if (!detail) return;
       if (detail.active) {
         setDragPos({ x: detail.x, y: detail.y });
-        setHoverDropZone(resolveZoneAt(detail.x, detail.y));
+        setHoverZone(resolveZoneAt(detail.x, detail.y));
       } else {
         const hit = detail.commit ? resolveZoneAt(detail.x, detail.y) : null;
         if (hit) {
           movePanelToZone(detail.panelId, hit);
         }
         setDragPos(null);
-        setHoverDropZone(null);
+        setHoverZone(null);
       }
     };
 
@@ -459,29 +530,95 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
     return () => window.removeEventListener('axonweft-panel-drag', onDragEvent);
   }, [movePanelToZone]);
 
-  const leftPanels = CORE_PANEL_ORDER.filter((id) => panels[id]?.open && panels[id].zone === 'left');
-  const centerPanels = CORE_PANEL_ORDER.filter(
-    (id) => panels[id]?.open && panels[id].zone === 'center'
-  );
-  const rightPanels = CORE_PANEL_ORDER.filter(
-    (id) => panels[id]?.open && panels[id].zone === 'right'
-  );
-  const bottomPanels = CORE_PANEL_ORDER.filter(
-    (id) => panels[id]?.open && panels[id].zone === 'bottom'
+  const zonePanels: Record<ZoneId, PanelId[]> = {
+    left: [],
+    center: [],
+    bottom: [],
+    right: [],
+  };
+
+  for (const id of CORE_PANEL_ORDER) {
+    const p = panels[id];
+    if (!p?.open) continue;
+    zonePanels[p.zone].push(id);
+  }
+  /* Guarantee Canvas always renders even if external state attempted to close it. */
+  if (
+    !zonePanels.left.includes('canvas') &&
+    !zonePanels.center.includes('canvas') &&
+    !zonePanels.bottom.includes('canvas') &&
+    !zonePanels.right.includes('canvas')
+  ) {
+    zonePanels[panels.canvas.zone].unshift('canvas');
+  }
+
+  const activeMaximized =
+    maximizedPanel && panels[maximizedPanel]?.open ? maximizedPanel : null;
+
+  const hasLeft = zonePanels.left.length > 0;
+  const hasCenter = zonePanels.center.length > 0;
+  const hasBottom = zonePanels.bottom.length > 0;
+  const hasMiddle = hasCenter || hasBottom;
+  const hasRight = zonePanels.right.length > 0;
+  const hasMiddleSplit = hasCenter && hasBottom && !activeMaximized;
+
+  const activeColKeys: ColTrackKey[] = [];
+  if (hasLeft) activeColKeys.push('left');
+  if (hasMiddle) activeColKeys.push('middle');
+  if (hasRight) activeColKeys.push('right');
+
+  const activeColWeightSum =
+    activeColKeys.reduce((acc, k) => acc + colWeights[colWeightIndex(k)], 0) || 1;
+  const colPcts = activeColKeys.map(
+    (k) => (colWeights[colWeightIndex(k)] / activeColWeightSum) * 100
   );
 
-  const totalOpen =
-    leftPanels.length + centerPanels.length + rightPanels.length + bottomPanels.length;
+  /*
+      Normalize CSS Grid tracks so single-column/row states always receive 1fr
+      (100%) and multi-track H-frame splits always fill 100% with minmax(0, ...).
+  */
+  const gridTemplateColumns =
+    activeMaximized || activeColKeys.length <= 1
+      ? '1fr'
+      : activeColKeys
+          .map((k) => {
+            const fr = (colWeights[colWeightIndex(k)] / activeColWeightSum) * activeColKeys.length;
+            return `minmax(0, ${fr.toFixed(4)}fr)`;
+          })
+          .join(' ');
 
-  const startHorizontalResize = (side: 'left' | 'right', startX: number) => {
-    const startVal = side === 'left' ? leftWidth : rightWidth;
+  const rowSum = rowWeights[0] + rowWeights[1] || 2;
+  const centerRowPct = (rowWeights[0] / rowSum) * 100;
+  const gridTemplateRows =
+    activeMaximized || !hasMiddleSplit
+      ? '1fr'
+      : `minmax(0, ${((rowWeights[0] / rowSum) * 2).toFixed(4)}fr) minmax(0, ${((rowWeights[1] / rowSum) * 2).toFixed(4)}fr)`;
+
+  const startColBoundaryResize = (boundaryIdx: number, startX: number) => {
+    const container = gridContainerRef.current;
+    if (!container) return;
+    const width = container.getBoundingClientRect().width;
+    if (width <= 0) return;
+    const keyA = activeColKeys[boundaryIdx];
+    const keyB = activeColKeys[boundaryIdx + 1];
+    if (!keyA || !keyB) return;
+
+    const idxA = colWeightIndex(keyA);
+    const idxB = colWeightIndex(keyB);
+    const startWeights: ColWeights3 = [...colWeights];
+    const pairSum = startWeights[idxA] + startWeights[idxB];
+    const minW = Math.min(pairSum * 0.45, activeColWeightSum * 0.14);
+
     useLayoutStore.getState().setResizingSash(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
-      if (side === 'left') setLeftWidth(startVal + dx);
-      else setRightWidth(startVal - dx);
+      const deltaWeight = ((ev.clientX - startX) / width) * activeColWeightSum;
+      const nextA = Math.max(minW, Math.min(pairSum - minW, startWeights[idxA] + deltaWeight));
+      const nextCols: ColWeights3 = [...startWeights];
+      nextCols[idxA] = nextA;
+      nextCols[idxB] = pairSum - nextA;
+      setColWeights(nextCols);
     };
     const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
@@ -496,13 +633,20 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
     window.addEventListener('blur', cleanup);
   };
 
-  const startBottomResize = (startY: number) => {
-    const startVal = bottomHeight;
+  const startMiddleRowResize = (startY: number) => {
+    const container = gridContainerRef.current;
+    if (!container) return;
+    const height = container.getBoundingClientRect().height;
+    if (height <= 0) return;
+    const total = rowWeights[0] + rowWeights[1];
+    const startW0 = rowWeights[0];
     useLayoutStore.getState().setResizingSash(true);
     document.body.style.cursor = 'row-resize';
     document.body.style.userSelect = 'none';
     const onMove = (ev: MouseEvent) => {
-      setBottomHeight(startVal - (ev.clientY - startY));
+      const deltaWeight = ((ev.clientY - startY) / height) * total;
+      const next0 = Math.max(total * 0.2, Math.min(total * 0.82, startW0 + deltaWeight));
+      setRowWeights([next0, total - next0]);
     };
     const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
@@ -517,189 +661,196 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
     window.addEventListener('blur', cleanup);
   };
 
+  const renderedSlots: { zone: ZoneId; panelIds: PanelId[]; style: CSSProperties }[] = [];
+  if (activeMaximized) {
+    const mz = panels[activeMaximized].zone;
+    renderedSlots.push({
+      zone: mz,
+      panelIds: zonePanels[mz],
+      style: { gridColumn: '1 / -1', gridRow: '1 / -1' },
+    });
+  } else {
+    if (hasLeft) {
+      renderedSlots.push({
+        zone: 'left',
+        panelIds: zonePanels.left,
+        style: { gridColumn: '1 / 2', gridRow: '1 / -1' },
+      });
+    }
+    if (hasMiddle) {
+      const midCol = activeColKeys.indexOf('middle') + 1;
+      if (hasCenter) {
+        renderedSlots.push({
+          zone: 'center',
+          panelIds: zonePanels.center,
+          style: {
+            gridColumn: `${midCol} / ${midCol + 1}`,
+            gridRow: hasMiddleSplit ? '1 / 2' : '1 / -1',
+          },
+        });
+      }
+      if (hasBottom) {
+        renderedSlots.push({
+          zone: 'bottom',
+          panelIds: zonePanels.bottom,
+          style: {
+            gridColumn: `${midCol} / ${midCol + 1}`,
+            gridRow: hasMiddleSplit ? '2 / 3' : '1 / -1',
+          },
+        });
+      }
+    }
+    if (hasRight) {
+      const rightCol = activeColKeys.indexOf('right') + 1;
+      renderedSlots.push({
+        zone: 'right',
+        panelIds: zonePanels.right,
+        style: { gridColumn: `${rightCol} / ${rightCol + 1}`, gridRow: '1 / -1' },
+      });
+    }
+  }
+
+  const verticalSashPcts: { boundaryIdx: number; leftPct: number }[] = [];
+  if (!activeMaximized && activeColKeys.length > 1) {
+    let runningPct = 0;
+    for (let i = 0; i < activeColKeys.length - 1; i++) {
+      runningPct += colPcts[i];
+      verticalSashPcts.push({ boundaryIdx: i, leftPct: runningPct });
+    }
+  }
+
+  const midTrackIdx = activeColKeys.indexOf('middle');
+  const middleLeftPct =
+    midTrackIdx > 0 ? colPcts.slice(0, midTrackIdx).reduce((a, b) => a + b, 0) : 0;
+  const middleWidthPct =
+    midTrackIdx >= 0 ? (activeColKeys.length === 1 ? 100 : colPcts[midTrackIdx]) : 100;
+
   const DragIcon = draggingPanel ? PANEL_ICON_MAP[draggingPanel] : null;
-  const activeMaximized =
-    maximizedPanel && panels[maximizedPanel]?.open ? maximizedPanel : null;
-  const maxZone = activeMaximized ? panels[activeMaximized].zone : null;
-  const onlyLeftOpen =
-    leftPanels.length > 0 &&
-    centerPanels.length === 0 &&
-    rightPanels.length === 0 &&
-    bottomPanels.length === 0;
-  const hasCenterOrBottom = centerPanels.length > 0 || bottomPanels.length > 0;
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-row overflow-hidden glass-stage">
-      <main className="relative flex-1 min-w-0 min-h-0 flex flex-row overflow-hidden bg-transparent">
-        {totalOpen === 0 ? (
-          <div className="flex-1 min-h-0 flex items-center justify-center p-6">
-            <div className="w-full max-w-sm rounded-2xl glass-card p-7 text-center space-y-3.5">
-              <LayoutPanelLeft size={22} strokeWidth={1.75} className="mx-auto text-[var(--accent)]" />
-              <div className="text-sm font-medium text-[var(--foreground)]">Workspace Clear</div>
-              <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
-                Pick Canvas, Chat, Code, or Review in the top bar to open a workspace view.
-              </p>
-              <div className="flex items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => openPanel('canvas')}
-                  className="h-8 px-3.5 rounded-lg glass-gem text-xs font-medium hover:opacity-90"
-                >
-                  Open Canvas
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset('default')}
-                  className="h-8 px-3.5 rounded-lg glass-pill text-xs text-[var(--foreground)]"
-                >
-                  Open Chat
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            {leftPanels.length > 0 && (
-              <>
-                <DockZone
-                  zone="left"
-                  panelIds={leftPanels}
-                  renderPanel={renderPanel}
-                  maximizedPanel={activeMaximized}
-                  totalOpenPanels={totalOpen}
-                  style={
-                    maxZone === 'left' || onlyLeftOpen
-                      ? undefined
-                      : { width: `${leftWidth}px` }
-                  }
-                  className={
-                    maxZone && maxZone !== 'left'
-                      ? 'hidden'
-                      : maxZone === 'left' || onlyLeftOpen
-                        ? 'flex-1'
-                        : 'shrink-0'
-                  }
-                />
-                {!onlyLeftOpen && !maxZone && (
-                  <div
-                    className="sash-v"
-                    onMouseDown={(ev) => startHorizontalResize('left', ev.clientX)}
-                  />
-                )}
-              </>
-            )}
-
-            {hasCenterOrBottom && (
-              <div
-                className={
-                  maxZone && maxZone !== 'center' && maxZone !== 'bottom'
-                    ? 'hidden'
-                    : 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
-                }
+      {/* 48px Left Activity Rail (Canvas is permanent and omitted from toggle rail) */}
+      <aside className="w-[48px] shrink-0 py-2 flex flex-col items-center justify-between gap-2 glass-dock-pane z-[5] shadow-[4px_0_14px_-6px_rgba(0,1,10,0.48)] select-none">
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5 overflow-y-auto hairline-scroll">
+          {SIDEBAR_PANEL_ORDER.map((pid) => {
+            const Icon = PANEL_ICON_MAP[pid];
+            const isOpen = Boolean(panels[pid]?.open);
+            return (
+              <button
+                key={pid}
+                type="button"
+                title={`${isOpen ? 'Hide' : 'Open'} ${PANEL_LABELS[pid]}`}
+                aria-label={PANEL_LABELS[pid]}
+                onClick={() => togglePanel(pid)}
+                className={`rail-tile-motion h-9 w-9 rounded-[var(--radius-sm)] flex items-center justify-center transition-all ${
+                  isOpen
+                    ? 'glass-neu-tile-active text-[var(--accent)]'
+                    : 'glass-tile text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                }`}
               >
-                {centerPanels.length > 0 && (
-                  <DockZone
-                    zone="center"
-                    panelIds={centerPanels}
-                    renderPanel={renderPanel}
-                    maximizedPanel={activeMaximized}
-                    totalOpenPanels={totalOpen}
-                    className={
-                      maxZone && maxZone !== 'center' ? 'hidden' : 'flex-1'
-                    }
-                  />
-                )}
+                <Icon size={16} strokeWidth={1.75} />
+              </button>
+            );
+          })}
+        </div>
 
-                {centerPanels.length > 0 && bottomPanels.length > 0 && !maxZone && (
-                  <div
-                    className="sash-h"
-                    onMouseDown={(ev) => startBottomResize(ev.clientY)}
-                  />
-                )}
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5 pt-1 shrink-0">
+          <ActivityUpdateButton />
+          <button
+            type="button"
+            title="Settings (Ctrl+,)"
+            aria-label="Settings"
+            onClick={() => onOpenSettings?.()}
+            className="rail-tile-motion h-9 w-9 rounded-[var(--radius-sm)] glass-tile flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-all"
+          >
+            <Settings size={16} strokeWidth={1.75} />
+          </button>
+        </div>
+      </aside>
 
-                {bottomPanels.length > 0 && (
-                  <DockZone
-                    zone="bottom"
-                    panelIds={bottomPanels}
-                    renderPanel={renderPanel}
-                    maximizedPanel={activeMaximized}
-                    totalOpenPanels={totalOpen}
-                    style={
-                      maxZone === 'bottom' || centerPanels.length === 0
-                        ? undefined
-                        : { height: `${bottomHeight}px` }
-                    }
-                    className={
-                      maxZone && maxZone !== 'bottom'
-                        ? 'hidden'
-                        : maxZone === 'bottom' || centerPanels.length === 0
-                          ? 'flex-1'
-                          : 'shrink-0'
-                    }
-                  />
-                )}
-              </div>
-            )}
+      {/* Portaled Full-Height Floating Workspace Drawer Overlay */}
+      {workspaceDrawerOpen && <WorkspaceDrawer />}
 
-            {rightPanels.length > 0 && (
-              <>
-                {(leftPanels.length > 0 || hasCenterOrBottom) && !maxZone && (
-                  <div
-                    className="sash-v"
-                    onMouseDown={(ev) => startHorizontalResize('right', ev.clientX)}
-                  />
-                )}
-                <DockZone
-                  zone="right"
-                  panelIds={rightPanels}
-                  renderPanel={renderPanel}
-                  maximizedPanel={activeMaximized}
-                  totalOpenPanels={totalOpen}
-                  style={
-                    maxZone === 'right' || (leftPanels.length === 0 && !hasCenterOrBottom)
-                      ? undefined
-                      : { width: `${rightWidth}px` }
-                  }
-                  className={
-                    maxZone && maxZone !== 'right'
-                      ? 'hidden'
-                      : maxZone === 'right' || (leftPanels.length === 0 && !hasCenterOrBottom)
-                        ? 'flex-1'
-                        : 'shrink-0'
-                  }
-                />
-              </>
-            )}
-          </>
+      {/* 4-Zone H-Frame Dock Stage: Full-Height Left | Center over Bottom | Full-Height Right */}
+      <main
+        ref={gridContainerRef}
+        style={{
+          gridTemplateColumns,
+          gridTemplateRows,
+        }}
+        className={`relative flex-1 min-w-0 min-h-0 grid gap-0 overflow-hidden bg-transparent ${
+          resizingSash ? '' : 'dock-track-glide'
+        }`}
+      >
+        {renderedSlots.map((slot) => (
+          <DockSlot
+            key={slot.zone}
+            zone={slot.zone}
+            panelIds={slot.panelIds}
+            renderPanel={renderPanel}
+            maximizedPanel={activeMaximized}
+            style={slot.style}
+          />
+        ))}
+
+        {/* Full-Height Vertical Column Sashes */}
+        {verticalSashPcts.map(({ boundaryIdx, leftPct }) => (
+          <div
+            key={`v-sash-${boundaryIdx}`}
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize column width (double-click to reset proportions)"
+            style={{ left: `calc(${leftPct}% - 4px)`, top: 0, height: '100%' }}
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              startColBoundaryResize(boundaryIdx, ev.clientX);
+            }}
+            onDoubleClick={resetGridWeights}
+            className="grid-sash-v"
+          />
+        ))}
+
+        {/* Middle-Column-Only Horizontal Sash (strictly between Left and Right columns) */}
+        {hasMiddleSplit && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            title="Drag to resize center and bottom height (double-click to reset proportions)"
+            style={{
+              top: `calc(${centerRowPct}% - 4px)`,
+              left: `${middleLeftPct}%`,
+              width: `${middleWidthPct}%`,
+            }}
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              startMiddleRowResize(ev.clientY);
+            }}
+            onDoubleClick={resetGridWeights}
+            className="grid-sash-h"
+          />
         )}
 
+        {/* H-Frame 4-Zone Drag-and-Drop Overlay (matches Left | Center/Bottom | Right) */}
         {draggingPanel && (
-          <div className="absolute inset-0 z-40 bg-[var(--backdrop)] backdrop-blur-md p-4 grid grid-cols-[220px_1fr_220px] grid-rows-[1fr_160px] gap-3">
-            {(
-              [
-                { z: 'left', label: 'Dock Left Pane', cls: 'row-span-2' },
-                { z: 'center', label: 'Dock Center Stage', cls: '' },
-                { z: 'right', label: 'Dock Right Pane', cls: 'row-span-2' },
-                { z: 'bottom', label: 'Dock Bottom Drawer', cls: '' },
-              ] as { z: ZoneId; label: string; cls: string }[]
-            ).map((target) => {
-              const active = hoverDropZone === target.z;
+          <div className="absolute inset-0 z-40 bg-[var(--backdrop)] backdrop-blur-md p-3 grid grid-cols-[22%_1fr_24%] grid-rows-[66%_34%] gap-3 animate-backdrop-in">
+            {DOCK_ZONES.map((zone) => {
+              const active = hoverZone === zone;
               return (
                 <div
-                  key={target.z}
+                  key={zone}
                   ref={(el) => {
-                    zoneRefs.current[target.z] = el;
+                    zoneDropRefs.current[zone] = el;
                   }}
-                  className={`rounded-2xl flex flex-col items-center justify-center gap-1 text-xs font-medium transition-all ${target.cls} ${
+                  className={`${H_FRAME_DROP_CLASSES[zone]} rounded-xl flex flex-col items-center justify-center gap-1 text-xs font-medium transition-all ${
                     active
-                      ? 'glass-neu-tile-active text-[var(--foreground)]'
+                      ? 'glass-neu-tile-active text-[var(--foreground)] scale-[1.005]'
                       : 'glass-panel text-[var(--muted-foreground)]'
                   }`}
                 >
-                  <span>{target.label}</span>
+                  <span>{ZONE_LABELS[zone]}</span>
                   {active && (
                     <span className="text-[11px] text-[var(--accent)]">
-                      Release to dock {PANEL_LABELS[draggingPanel]}
+                      Drop {PANEL_LABELS[draggingPanel]} here
                     </span>
                   )}
                 </div>
@@ -714,7 +865,7 @@ export function DockWorkspace({ renderPanel }: DockWorkspaceProps) {
           createPortal(
             <div
               style={{ top: dragPos.y + 12, left: dragPos.x + 12 }}
-              className="fixed z-[95] pointer-events-none px-3 py-1.5 rounded-xl glass-popover shadow-[0_0_24px_-6px_var(--accent)] flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+              className="fixed z-[95] pointer-events-none px-3 py-1.5 rounded-lg glass-popover shadow-[0_0_24px_-6px_var(--accent)] flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
             >
               <DragIcon size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
               <span>{PANEL_LABELS[draggingPanel]}</span>

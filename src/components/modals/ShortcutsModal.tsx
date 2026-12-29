@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
-const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] }[] = [
+export const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] }[] = [
   {
     title: 'Navigation & Workspace',
     items: [
@@ -11,7 +11,7 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
       { keys: 'Ctrl + O', desc: 'Open Project Folder' },
       { keys: 'Ctrl + `', desc: 'Toggle Bottom Terminal Drawer' },
       { keys: 'Ctrl + Shift + F', desc: 'Search Text Across Workspace Files' },
-      { keys: 'Ctrl + 1 .. 8', desc: 'Toggle Workbench Panels (Chats, Files, Editor, Terminal, Browser, Workflows, Memory, Runs)' },
+      { keys: 'Ctrl + 1 .. 7', desc: 'Toggle Dock Panels (Chat, Teams, Files, Code, Terminal, Browser, Memory)' },
       { keys: 'Ctrl + Shift + B', desc: 'Toggle Built-In Browser Panel' },
       { keys: 'Ctrl + + / Ctrl + - / Ctrl + 0', desc: 'Zoom In / Zoom Out / Reset Interface Zoom' },
       { keys: 'Ctrl + /', desc: 'Show Keyboard Shortcuts' },

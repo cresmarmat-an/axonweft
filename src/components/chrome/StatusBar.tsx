@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
-  Cpu,
   Download,
   FolderOpen,
   GitBranch,
@@ -10,10 +9,12 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
-import { resolveActiveModelSelection } from '../../lib/providers';
+import { getConnectedProviders } from '../../lib/providers';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { QuotaWindow } from '../../types/domain';
+import type { ProviderDetection, ProviderQuotaUsage, QuotaWindow } from '../../types/domain';
+import { ProviderIcon } from '../ui/ProviderIcon';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -56,20 +57,75 @@ function quotaToneClass(pct: number, status?: string | null): { text: string; ba
   return { text: 'text-[var(--success)]', bar: 'bg-[var(--success)]' };
 }
 
+function compactQuotaParts(
+  quota: ProviderQuotaUsage | null | undefined
+): { tag: string; pct: number; status?: string | null }[] {
+  if (!quota) return [];
+  const parts: { tag: string; pct: number; status?: string | null }[] = [];
+  const weeklyWin = quota.weekly ?? quota.modelWeekly;
+  if (weeklyWin) {
+    parts.push({
+      tag: '7d',
+      pct: Math.round(weeklyWin.usedPercent),
+      status: weeklyWin.status,
+    });
+  }
+  if (quota.fiveHour) {
+    parts.push({
+      tag: '5h',
+      pct: Math.round(quota.fiveHour.usedPercent),
+      status: quota.fiveHour.status,
+    });
+  }
+  return parts;
+}
+
+function QuotaProgressRow({
+  window,
+  includeDate,
+}: {
+  window: QuotaWindow;
+  includeDate: boolean;
+}) {
+  const tone = quotaToneClass(window.usedPercent, window.status);
+  const reset = formatResetTime(window.resetsAt, includeDate);
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-[var(--muted-foreground)]">{window.label}</span>
+        <span className={`font-mono tabular-nums ${tone.text}`}>
+          {Math.round(window.usedPercent)}% used
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full glass-well overflow-hidden">
+        <div
+          style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }}
+          className={`h-full transition-all ${tone.bar}`}
+        />
+      </div>
+      {reset && (
+        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
+          Resets {reset}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function StatusBar() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const gitBranch = useWorkspaceStore((s) => s.gitBranch);
   const gitStatus = useWorkspaceStore((s) => s.gitStatus);
   const trusted = useWorkspaceStore((s) => s.trusted);
   const providers = useWorkspaceStore((s) => s.providers);
-  const config = useWorkspaceStore((s) => s.config);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const runProgressLabel = useWorkspaceStore((s) => s.runProgressLabel);
   const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
   const modelUsage = useWorkspaceStore((s) => s.modelUsage);
   const quotaUsage = useWorkspaceStore((s) => s.quotaUsage);
+  const allProviderQuotas = useWorkspaceStore((s) => s.allProviderQuotas);
   const loadingQuota = useWorkspaceStore((s) => s.loadingQuota);
-  const refreshQuotaUsage = useWorkspaceStore((s) => s.refreshQuotaUsage);
+  const refreshAllProviderQuotas = useWorkspaceStore((s) => s.refreshAllProviderQuotas);
   const appearance = useWorkspaceStore((s) => s.appearance);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
   const updateState = useWorkspaceStore((s) => s.updateState);
@@ -82,17 +138,16 @@ export function StatusBar() {
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
   const setTrustModalOpen = useWorkspaceStore((s) => s.setTrustModalOpen);
   const openPanel = useLayoutStore((s) => s.openPanel);
-  const setWorkspaceMode = useLayoutStore((s) => s.setWorkspaceMode);
 
   const [usageOpen, setUsageOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ bottom: number; right: number }>({ bottom: 32, right: 12 });
-  const usageBtnRef = useRef<HTMLButtonElement>(null);
+  const usageStripRef = useRef<HTMLDivElement>(null);
   const usagePopRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!usageOpen) return;
     useWorkspaceStore.getState().pushOverlayBlock();
-    const anchor = usageBtnRef.current;
+    const anchor = usageStripRef.current;
     if (anchor) {
       const rect = anchor.getBoundingClientRect();
       setPopPos({
@@ -105,8 +160,8 @@ export function StatusBar() {
       if (
         usagePopRef.current &&
         !usagePopRef.current.contains(target) &&
-        usageBtnRef.current &&
-        !usageBtnRef.current.contains(target)
+        usageStripRef.current &&
+        !usageStripRef.current.contains(target)
       ) {
         setUsageOpen(false);
       }
@@ -123,66 +178,55 @@ export function StatusBar() {
     };
   }, [usageOpen]);
 
-  const resolvedSelection = resolveActiveModelSelection(providers, config);
-  const activeProviderId = resolvedSelection.providerId;
-  const activeModel = resolvedSelection.model;
-  const ready = resolvedSelection.connected;
+  const connectedProviders = useMemo(() => {
+    const list = getConnectedProviders(providers);
+    if (list.length > 0) return list;
+    return providers.filter((p) => p.enabled).slice(0, 4);
+  }, [providers]);
+
+  const mergedQuotas = useMemo(() => {
+    const map: Record<string, ProviderQuotaUsage> = { ...allProviderQuotas };
+    if (quotaUsage && !map[quotaUsage.provider]) {
+      map[quotaUsage.provider] = quotaUsage;
+    }
+    if (
+      modelUsage.lastProvider &&
+      (modelUsage.fiveHourUtilization !== null || modelUsage.weeklyUtilization !== null)
+    ) {
+      const existing = map[modelUsage.lastProvider];
+      map[modelUsage.lastProvider] = {
+        provider: modelUsage.lastProvider,
+        model: modelUsage.lastModel ?? existing?.model ?? '',
+        planTier: existing?.planTier ?? null,
+        fiveHour:
+          modelUsage.fiveHourUtilization !== null
+            ? {
+                label: '5-hour limit',
+                usedPercent: modelUsage.fiveHourUtilization,
+                resetsAt: modelUsage.fiveHourResetsAt ?? existing?.fiveHour?.resetsAt ?? null,
+                status: modelUsage.rateLimitStatus,
+              }
+            : existing?.fiveHour ?? null,
+        weekly:
+          modelUsage.weeklyUtilization !== null
+            ? {
+                label: 'Weekly limit',
+                usedPercent: modelUsage.weeklyUtilization,
+                resetsAt: modelUsage.weeklyResetsAt ?? existing?.weekly?.resetsAt ?? null,
+                status: modelUsage.rateLimitStatus,
+              }
+            : existing?.weekly ?? null,
+        modelWeekly: existing?.modelWeekly ?? null,
+        note: existing?.note ?? null,
+        fetchedAt: existing?.fetchedAt ?? new Date().toISOString(),
+      };
+    }
+    return map;
+  }, [allProviderQuotas, quotaUsage, modelUsage]);
+
   const runningTasks = tasks.filter((t) => t.status === 'running').length;
   const gitChangedCount = gitStatus?.changes.length ?? 0;
-  const isRateLimited = Boolean(
-    modelUsage.rateLimitStatus && /limit|reject/i.test(modelUsage.rateLimitStatus)
-  );
   const highCtx = modelUsage.contextPct >= 75;
-
-  const quotaMatchesProvider = quotaUsage?.provider === activeProviderId;
-  const liveMatchesProvider = modelUsage.lastProvider === activeProviderId;
-
-  const effectiveFiveHour: QuotaWindow | null =
-    isRunning && liveMatchesProvider && modelUsage.fiveHourUtilization !== null
-      ? {
-          label: '5-hour limit',
-          usedPercent: modelUsage.fiveHourUtilization,
-          resetsAt:
-            modelUsage.fiveHourResetsAt ??
-            (quotaMatchesProvider ? quotaUsage?.fiveHour?.resetsAt : null),
-          status: modelUsage.rateLimitStatus,
-        }
-      : quotaMatchesProvider && quotaUsage?.fiveHour
-        ? quotaUsage.fiveHour
-        : liveMatchesProvider && modelUsage.fiveHourUtilization !== null
-          ? {
-              label: '5-hour limit',
-              usedPercent: modelUsage.fiveHourUtilization,
-              resetsAt: modelUsage.fiveHourResetsAt,
-              status: modelUsage.rateLimitStatus,
-            }
-          : null;
-
-  const effectiveWeekly: QuotaWindow | null =
-    isRunning && liveMatchesProvider && modelUsage.weeklyUtilization !== null
-      ? {
-          label: 'Weekly limit',
-          usedPercent: modelUsage.weeklyUtilization,
-          resetsAt:
-            modelUsage.weeklyResetsAt ??
-            (quotaMatchesProvider ? quotaUsage?.weekly?.resetsAt : null),
-          status: modelUsage.rateLimitStatus,
-        }
-      : quotaMatchesProvider && quotaUsage?.weekly
-        ? quotaUsage.weekly
-        : liveMatchesProvider && modelUsage.weeklyUtilization !== null
-          ? {
-              label: 'Weekly limit',
-              usedPercent: modelUsage.weeklyUtilization,
-              resetsAt: modelUsage.weeklyResetsAt,
-              status: modelUsage.rateLimitStatus,
-            }
-          : null;
-
-  const effectiveModelWeekly: QuotaWindow | null =
-    quotaMatchesProvider && quotaUsage?.modelWeekly ? quotaUsage.modelWeekly : null;
-
-  const primaryWeeklyForPill = effectiveModelWeekly ?? effectiveWeekly;
 
   const calmStatus = flowDebugState.paused
     ? 'Paused at breakpoint'
@@ -192,20 +236,66 @@ export function StatusBar() {
         ? `${gitChangedCount} ${gitChangedCount === 1 ? 'change' : 'changes'} to review`
         : 'Ready';
 
+  const renderProviderBadge = (provider: ProviderDetection) => {
+    const q = mergedQuotas[provider.id];
+    const parts = compactQuotaParts(q);
+    const isLocal = provider.id === 'local_ai';
+    const summaryTitle =
+      parts.length > 0
+        ? `${provider.shortName}: ${parts.map((pt) => `${pt.tag} ${pt.pct}%`).join(' / ')}`
+        : `${provider.shortName} usage quota`;
+
+    return (
+      <button
+        key={provider.id}
+        type="button"
+        onClick={() => setUsageOpen((o) => !o)}
+        title={summaryTitle}
+        className="h-[20px] px-1.5 rounded-[var(--radius-xs)] hover:bg-white/[0.08] inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums transition-colors"
+      >
+        <ProviderIcon providerId={provider.id} size={12} />
+        {parts.length > 0 ? (
+          <span className="inline-flex items-center gap-1.5">
+            {parts.map((pt) => {
+              const tone = quotaToneClass(pt.pct, pt.status);
+              return (
+                <span key={pt.tag} className="inline-flex items-center gap-0.5">
+                  <span className="text-[var(--muted-foreground)] opacity-75">{pt.tag}</span>
+                  <span className={tone.text}>{pt.pct}%</span>
+                </span>
+              );
+            })}
+          </span>
+        ) : (
+          <span className="text-[var(--muted-foreground)]">
+            {isLocal ? 'Local' : provider.installed ? 'OK' : 'Off'}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <footer className="relative z-10 h-[26px] shrink-0 px-3.5 glass-footer shadow-[0_-3px_10px_-6px_rgba(0,2,12,0.46)] flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] overflow-x-auto whitespace-nowrap hairline-scroll">
+    <footer
+      onWheel={handleHorizontalWheel}
+      className="relative z-10 h-[26px] shrink-0 px-3 glass-footer shadow-[0_-3px_10px_-6px_rgba(0,2,12,0.46)] flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] overflow-x-auto whitespace-nowrap no-scrollbar"
+    >
       <div className="flex items-center gap-3 shrink-0">
         {rootPath ? (
           <button
             type="button"
             onClick={() => {
               if (gitChangedCount > 0) {
-                setWorkspaceMode('review');
+                openPanel('files');
+                window.setTimeout(
+                  () => window.dispatchEvent(new CustomEvent('axonweft-focus-git-changes')),
+                  30
+                );
               } else {
                 openPanel('terminal');
               }
             }}
-            title={gitChangedCount > 0 ? 'Review Changes' : 'Open Terminal (Ctrl+`)'}
+            title={gitChangedCount > 0 ? 'Inspect Git Changes in Files' : 'Open Terminal (Ctrl+`)'}
             className="flex items-center gap-1.5 hover:text-[var(--foreground)] transition-colors"
           >
             <GitBranch size={11} strokeWidth={1.75} />
@@ -257,8 +347,8 @@ export function StatusBar() {
         {tasks.length > 0 && (
           <button
             type="button"
-            onClick={() => openPanel('runs')}
-            title="View Background Tasks"
+            onClick={() => openPanel('terminal')}
+            title="Open Terminal"
             className="flex items-center gap-1.5 font-mono hover:text-[var(--foreground)] transition-colors"
           >
             <Activity
@@ -273,44 +363,26 @@ export function StatusBar() {
         )}
       </div>
 
-      <div className="flex items-center gap-3 shrink-0">
+      {/* Right: All AI Providers Quota Icons Strip + Zoom + Version */}
+      <div className="flex items-center gap-2 shrink-0">
         {rootPath && (
-          <button
-            ref={usageBtnRef}
-            type="button"
-            onClick={() => setUsageOpen((o) => !o)}
-            title="Inspect 5-Hour Limit, Weekly Limit, Context & Token Usage"
-            className={`flex items-center gap-1.5 font-mono tabular-nums transition-colors ${
-              isRateLimited
-                ? 'text-[var(--error)]'
-                : highCtx
-                  ? 'text-[var(--warning)]'
-                  : 'hover:text-[var(--foreground)]'
-            }`}
+          <div
+            ref={usageStripRef}
+            aria-label="AI Provider Usage Quotas"
+            className="flex items-center gap-0.5"
           >
-            <Cpu size={11} strokeWidth={1.75} />
-            {effectiveFiveHour ? (
-              <span
-                className={
-                  quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).text
-                }
-              >
-                5h {Math.round(effectiveFiveHour.usedPercent)}%
-              </span>
+            {connectedProviders.length > 0 ? (
+              connectedProviders.map((p) => renderProviderBadge(p))
             ) : (
-              <span>{modelUsage.contextPct}% ctx</span>
-            )}
-            {primaryWeeklyForPill && (
-              <span
-                className={
-                  quotaToneClass(primaryWeeklyForPill.usedPercent, primaryWeeklyForPill.status).text
-                }
+              <button
+                type="button"
+                onClick={() => openSettings('providers')}
+                className="h-[20px] px-1.5 rounded-[var(--radius-xs)] hover:bg-white/[0.08] font-mono text-[10.5px] text-[var(--warning)]"
               >
-                / 7d {Math.round(primaryWeeklyForPill.usedPercent)}%
-              </span>
+                Setup AI
+              </button>
             )}
-            {isRateLimited && <span className="text-[var(--error)] font-medium">Limited</span>}
-          </button>
+          </div>
         )}
 
         {appearance.zoomPct !== 100 && (
@@ -381,168 +453,87 @@ export function StatusBar() {
         )}
       </div>
 
+      {/* Unified All-Providers Usage Quotas Popover */}
       {usageOpen &&
         createPortal(
           <div
             ref={usagePopRef}
-            style={{ bottom: popPos.bottom, right: popPos.right, width: 318 }}
-            className="fixed z-[85] rounded-2xl glass-popover p-3.5 space-y-3 text-xs"
+            style={{ bottom: popPos.bottom, right: popPos.right, width: 356 }}
+            className="fixed z-[85] rounded-[var(--radius-lg)] glass-popover p-3.5 space-y-3 text-xs animate-popover-in"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-medium text-[var(--foreground)] truncate">
-                  Model Usage &amp; Limits
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[var(--foreground)]">
+                  AI Usage Quotas
                 </span>
-                {quotaMatchesProvider && quotaUsage?.planTier && (
-                  <span className="px-1.5 py-0.5 rounded-md glass-well font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
-                    {quotaUsage.planTier}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span
-                  title={activeModel || 'No CLI connected'}
-                  className="font-mono text-[11px] text-[var(--muted-foreground)] truncate max-w-[116px]"
-                >
-                  {activeModel || 'No CLI connected'}
+                <span className="text-[10px] font-mono text-[var(--muted-foreground)]">
+                  Auto-syncs
                 </span>
-                <button
-                  type="button"
-                  title="Refresh 5-hour & weekly limits"
-                  disabled={loadingQuota}
-                  onClick={() => void refreshQuotaUsage()}
-                  className="h-5 w-5 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] disabled:opacity-40 transition-colors"
-                >
-                  <RefreshCw
-                    size={11}
-                    strokeWidth={1.75}
-                    className={loadingQuota ? 'animate-spin' : ''}
-                  />
-                </button>
               </div>
+              <button
+                type="button"
+                title="Sync all provider quotas now"
+                disabled={loadingQuota}
+                onClick={() => void refreshAllProviderQuotas()}
+                className="h-6 w-6 rounded-[var(--radius-xs)] glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center justify-center disabled:opacity-40"
+              >
+                <RefreshCw
+                  size={10}
+                  strokeWidth={1.85}
+                  className={loadingQuota ? 'animate-spin' : ''}
+                />
+              </button>
             </div>
 
-            <div className="space-y-2">
-              {effectiveFiveHour || effectiveWeekly || effectiveModelWeekly ? (
-                <>
-                  {effectiveFiveHour && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveFiveHour.label}
+            <div className="max-h-[290px] overflow-y-auto hairline-scroll space-y-2 pr-0.5">
+              {connectedProviders.map((provider) => {
+                const q = mergedQuotas[provider.id];
+                const hasWindows = Boolean(q?.fiveHour || q?.weekly || q?.modelWeekly);
+                return (
+                  <div
+                    key={provider.id}
+                    className="rounded-[var(--radius-md)] glass-well p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <ProviderIcon providerId={provider.id} size={14} />
+                        <span className="font-medium text-[var(--foreground)] truncate">
+                          {provider.shortName}
                         </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).text
-                          }`}
-                        >
-                          {Math.round(effectiveFiveHour.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full glass-well overflow-hidden">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(0, effectiveFiveHour.usedPercent))}%` }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(effectiveFiveHour.usedPercent, effectiveFiveHour.status).bar
-                          }`}
-                        />
-                      </div>
-                      {formatResetTime(effectiveFiveHour.resetsAt, false) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatResetTime(effectiveFiveHour.resetsAt, false)}
-                        </div>
-                      )}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-[140px]">
+                        {q?.planTier || provider.models[0] || (provider.installed ? 'Connected' : 'Setup')}
+                      </span>
                     </div>
-                  )}
 
-                  {effectiveWeekly && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveWeekly.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).text
-                          }`}
-                        >
-                          {Math.round(effectiveWeekly.usedPercent)}% used
-                        </span>
+                    {hasWindows ? (
+                      <div className="space-y-1.5">
+                        {q?.fiveHour && (
+                          <QuotaProgressRow window={q.fiveHour} includeDate={false} />
+                        )}
+                        {q?.weekly && (
+                          <QuotaProgressRow window={q.weekly} includeDate={true} />
+                        )}
+                        {q?.modelWeekly && (
+                          <QuotaProgressRow window={q.modelWeekly} includeDate={true} />
+                        )}
                       </div>
-                      <div className="h-1.5 rounded-full glass-well overflow-hidden">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(0, effectiveWeekly.usedPercent))}%` }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(effectiveWeekly.usedPercent, effectiveWeekly.status).bar
-                          }`}
-                        />
+                    ) : (
+                      <div className="text-[10.5px] text-[var(--muted-foreground)] leading-snug">
+                        {q?.note ||
+                          (provider.id === 'local_ai'
+                            ? 'Local hardware inference (no cloud usage cap).'
+                            : 'Quota windows are reported automatically during or after turns.')}
                       </div>
-                      {formatResetTime(effectiveWeekly.resetsAt, true) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatResetTime(effectiveWeekly.resetsAt, true)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {effectiveModelWeekly && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--muted-foreground)]">
-                          {effectiveModelWeekly.label}
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            quotaToneClass(
-                              effectiveModelWeekly.usedPercent,
-                              effectiveModelWeekly.status
-                            ).text
-                          }`}
-                        >
-                          {Math.round(effectiveModelWeekly.usedPercent)}% used
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full glass-well overflow-hidden">
-                        <div
-                          style={{
-                            width: `${Math.min(100, Math.max(0, effectiveModelWeekly.usedPercent))}%`,
-                          }}
-                          className={`h-full transition-all ${
-                            quotaToneClass(
-                              effectiveModelWeekly.usedPercent,
-                              effectiveModelWeekly.status
-                            ).bar
-                          }`}
-                        />
-                      </div>
-                      {formatResetTime(effectiveModelWeekly.resetsAt, true) && (
-                        <div className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                          Resets {formatResetTime(effectiveModelWeekly.resetsAt, true)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="rounded-xl glass-well px-3 py-2 text-[11px] text-[var(--muted-foreground)] leading-relaxed">
-                  {loadingQuota
-                    ? `Checking 5-hour & weekly limits for ${activeModel}...`
-                    : (quotaMatchesProvider && quotaUsage?.note) ||
-                      (ready
-                        ? '5-hour and weekly quota windows are not reported for this provider yet.'
-                        : 'Sign in to this provider CLI to inspect 5-hour and weekly quota limits.')}
-                </div>
-              )}
-              {quotaMatchesProvider && quotaUsage?.note && (effectiveFiveHour || effectiveWeekly) && (
-                <div className="text-[10px] text-[var(--muted-foreground)] leading-snug">
-                  {quotaUsage.note}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[var(--muted-foreground)]">Context Window</span>
+                <span className="text-[var(--muted-foreground)]">Active Context Window</span>
                 <span className="font-mono tabular-nums text-[var(--foreground)]">
                   {modelUsage.contextSize > 0
                     ? `${formatTokens(modelUsage.contextUsed)} / ${formatTokens(modelUsage.contextSize)} (${modelUsage.contextPct}%)`
@@ -557,33 +548,26 @@ export function StatusBar() {
                   }`}
                 />
               </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-xl glass-well p-2.5">
-                <div className="text-[11px] text-[var(--muted-foreground)]">Session Tokens</div>
-                <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
+              <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--muted-foreground)]">
+                <span>
                   {formatTokens(modelUsage.sessionInputTokens)} in / {formatTokens(modelUsage.sessionOutputTokens)} out
-                </div>
-              </div>
-              <div className="rounded-xl glass-well p-2.5">
-                <div className="text-[11px] text-[var(--muted-foreground)]">Est. Cost / Turns</div>
-                <div className="font-mono tabular-nums text-[var(--foreground)] mt-0.5">
+                </span>
+                <span>
                   ${modelUsage.sessionCostUsd.toFixed(4)} ({modelUsage.turns}t)
-                </div>
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="flex items-center justify-end">
               <button
                 type="button"
                 onClick={() => {
                   setUsageOpen(false);
                   openSettings('providers');
                 }}
-                className="h-7 px-3 rounded-lg glass-pill text-[11px] text-[var(--foreground)]"
+                className="h-7 px-3 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--foreground)]"
               >
-                Switch Model / CLI
+                Manage Providers
               </button>
             </div>
           </div>,

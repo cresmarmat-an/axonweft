@@ -20,6 +20,7 @@ import type {
   CustomApiProviderConfig,
   CustomCliConfig,
   CustomCliTestResult,
+  CustomTeam,
   DependencyAuditIssue,
   DesktopContextSnapshot,
   DesktopWindowInfo,
@@ -57,6 +58,8 @@ import type {
   ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
+  QuotaLimitPromptPayload,
+  QuotaLimitResolution,
   RemoteCompanionConfig,
   RemoteCompanionStatus,
   RunManifest,
@@ -485,6 +488,7 @@ export const tauriApi = {
     worktreeId?: string | null;
     taggedDocIds?: string[];
     draftOnCanvas?: boolean;
+    activeAgentId?: string | null;
   }) => invoke<ChatMessage>('send_chat_turn', params),
 
   spawnSubagentTurn: (params: {
@@ -590,6 +594,9 @@ export const tauriApi = {
 
   respondApproval: (requestId: string, approved: boolean) =>
     invoke<boolean>('respond_approval', { requestId, approved }),
+
+  resolveQuotaLimitPrompt: (resolution: QuotaLimitResolution) =>
+    invoke<boolean>('resolve_quota_limit_prompt', { resolution }),
 
   terminalSpawn: (id: string, folderPath: string, cols: number, rows: number) =>
     invoke<void>('terminal_spawn', { id, folderPath, cols, rows }),
@@ -846,6 +853,15 @@ export const tauriApi = {
   deleteAgentPersona: (folderPath: string | null, personaId: string) =>
     invoke<AgentPersona[]>('delete_agent_persona', { folderPath, personaId }),
 
+  listCustomTeams: (folderPath?: string | null) =>
+    invoke<CustomTeam[]>('list_custom_teams', { folderPath: folderPath ?? null }),
+
+  saveCustomTeam: (folderPath: string | null, scope: string, team: CustomTeam) =>
+    invoke<CustomTeam>('save_custom_team', { folderPath, scope, team }),
+
+  deleteCustomTeam: (folderPath: string | null, teamId: string) =>
+    invoke<CustomTeam[]>('delete_custom_team', { folderPath, teamId }),
+
   listSwarmRuns: (folderPath: string) =>
     invoke<SwarmRun[]>('list_swarm_runs', { folderPath }),
 
@@ -957,6 +973,9 @@ export const tauriApi = {
 
   onSwarmUpdated: (handler: (run: SwarmRun) => void): Promise<UnlistenFn> =>
     safeListen<SwarmRun>('axonweft:swarm-updated', handler),
+
+  onQuotaLimitPrompt: (handler: (payload: QuotaLimitPromptPayload) => void): Promise<UnlistenFn> =>
+    safeListen<QuotaLimitPromptPayload>('axonweft:quota-limit-prompt', handler),
 
   onOpenQuickLauncher: (handler: () => void): Promise<UnlistenFn> =>
     safeListen<unknown>('axonweft:open-quick-launcher', () => handler()),

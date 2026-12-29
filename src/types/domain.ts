@@ -63,19 +63,17 @@ export type CustomCliProtocol = 'acp' | 'ndjson' | 'plain';
 export type DirectApiVendor = 'anthropic' | 'openai' | 'gemini';
 export type HookEvent = 'SessionStart' | 'PreToolUse' | 'PostToolUse' | 'Stop';
 
-export type WorkspaceMode = 'canvas' | 'chat' | 'build' | 'review' | 'swarm';
+export type WorkspaceMode = 'canvas' | 'chat' | 'build' | 'swarm';
 
 export type PanelId =
   | 'canvas'
   | 'chat'
   | 'swarm'
-  | 'review'
   | 'files'
   | 'editor'
   | 'memory'
   | 'inspector'
   | 'spec'
-  | 'runs'
   | 'terminal'
   | 'browser';
 
@@ -112,6 +110,8 @@ export interface FlowNode {
   foreachGlob?: string | null;
   batchSize?: number | null;
   boundFolder?: string | null;
+  agentId?: string | null;
+  teamId?: string | null;
   runState: NodeRunState;
 }
 
@@ -253,8 +253,20 @@ export type AccentId =
   | 'rose'
   | 'violet';
 
-export type UiFontId = 'space-grotesk' | 'inter' | 'segoe' | 'system' | 'ibm-plex' | 'mono-ui';
-export type MonoFontId = 'jetbrains' | 'cascadia' | 'consolas' | 'fira' | 'system-mono';
+export type FontFamilyId =
+  | 'space-grotesk'
+  | 'inter'
+  | 'segoe'
+  | 'ibm-plex'
+  | 'jetbrains'
+  | 'cascadia'
+  | 'fira'
+  | 'consolas'
+  | 'system'
+  | 'mono-ui'
+  | 'system-mono';
+export type UiFontId = FontFamilyId;
+export type MonoFontId = FontFamilyId;
 export type RadiusPreset = 'sharp' | 'default' | 'rounded';
 export type DensityPreset = 'compact' | 'default' | 'comfortable';
 
@@ -413,6 +425,8 @@ export interface ActivityStep {
   status: string;
   inputPreview?: string | null;
   lineCount?: number | null;
+  provider?: string | null;
+  model?: string | null;
 }
 
 export interface WorkflowCanvas {
@@ -431,6 +445,7 @@ export interface MemoryTaskItem {
   title: string;
   status: MemoryTaskStatus;
   ownerModel?: string | null;
+  linkedFiles?: string[];
   updatedAt: string;
 }
 
@@ -439,6 +454,7 @@ export interface MemoryDecision {
   summary: string;
   rationale: string;
   authorModel?: string | null;
+  linkedFiles?: string[];
   timestamp: string;
 }
 
@@ -460,6 +476,7 @@ export interface ProjectMemory {
   tasks: MemoryTaskItem[];
   decisions: MemoryDecision[];
   recentTurns: MemoryTurnDigest[];
+  taggedFiles?: string[];
   updatedAt: string;
 }
 
@@ -493,8 +510,8 @@ export interface MediaFilePayload {
 }
 
 export type TurnSegment =
-  | { kind: 'thought'; id: string; text: string }
-  | { kind: 'tools'; id: string; steps: ActivityStep[] }
+  | { kind: 'thought'; id: string; text: string; provider?: string | null; model?: string | null }
+  | { kind: 'tools'; id: string; steps: ActivityStep[]; provider?: string | null; model?: string | null }
   | { kind: 'subagent'; id: string; agent: SubagentRunSummary }
   | { kind: 'text'; id: string; text: string };
 
@@ -564,6 +581,25 @@ export interface FlowPatch {
   status: string;
 }
 
+export interface FlowRunStageSummary {
+  nodeId: string;
+  title: string;
+  tag: string;
+  provider: string;
+  model: string;
+  status: NodeRunState | string;
+  durationMs?: number | null;
+}
+
+export interface FlowRunCardSummary {
+  workflowId: string;
+  workflowName: string;
+  status: string;
+  totalDurationMs?: number | null;
+  failedNodeId?: string | null;
+  stages: FlowRunStageSummary[];
+}
+
 export interface ChatMessage {
   id: string;
   timestamp: string;
@@ -581,6 +617,7 @@ export interface ChatMessage {
   durationMs?: number | null;
   diff?: DiffPayload | null;
   flowPatch?: FlowPatch | null;
+  flowRunCard?: FlowRunCardSummary | null;
   verificationBadge?: string | null;
   clarifyPrompt?: ClarifyPrompt | null;
   impactReport?: ImpactReport | null;
@@ -673,6 +710,10 @@ export interface ChatSession {
   taggedWorkflows?: string[];
   taggedDocIds?: string[];
   pinnedAgents?: string[];
+  activeAgentId?: string | null;
+  activeTeamId?: string | null;
+  selectedAgentIds?: string[];
+  selectedTeamIds?: string[];
   worktreeId?: string | null;
   forkedFromSessionId?: string | null;
   contextUsed: number;
@@ -1231,7 +1272,49 @@ export interface AgentPersona {
   readOnly: boolean;
   allowedPaths: string[];
   pinnedSkills: string[];
+  verifyCommand?: string | null;
+  scope?: 'global' | 'project' | string | null;
   builtIn: boolean;
+}
+
+export interface CustomTeam {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  agentIds: string[];
+  sharedInstructions: string;
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+  useWorktrees: boolean;
+  verifyCommand?: string | null;
+  scope: 'global' | 'project' | string;
+  builtIn: boolean;
+}
+
+export interface QuotaLimitPromptPayload {
+  requestId: string;
+  source: 'chat' | 'canvas' | 'team' | string;
+  agentName?: string | null;
+  nodeId?: string | null;
+  nodeTitle?: string | null;
+  swarmId?: string | null;
+  taskId?: string | null;
+  provider: string;
+  model: string;
+  detail: string;
+  resetsAt?: string | null;
+  handoffSummary: string;
+  touchedFiles: string[];
+}
+
+export interface QuotaLimitResolution {
+  requestId: string;
+  action: 'continue' | 'pause';
+  provider?: string | null;
+  model?: string | null;
+  applyToRestOfRun: boolean;
+  steeringNote?: string | null;
 }
 
 export interface SwarmTask {

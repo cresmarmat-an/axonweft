@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Cpu,
   Download,
   FolderCog,
+  Keyboard,
   Loader2,
   Minus,
   Palette,
@@ -21,7 +22,6 @@ import {
   CORNER_RADIUS_DEFAULT,
   CORNER_RADIUS_MAX,
   CORNER_RADIUS_MIN,
-  DENSITY_PRESETS,
   EDITOR_FONT_MAX,
   EDITOR_FONT_MIN,
   MONO_FONT_PRESETS,
@@ -42,18 +42,21 @@ import type {
 } from '../../types/domain';
 import { LiquidSlider } from '../ui/LiquidSlider';
 import {
-  ExtensionsV2Section,
-  PrivacyAuditTelemetrySection,
+  ExtensionsAndVoiceSection,
+  PrivacySection,
   RoutingAndHardwareSection,
+  WorkspaceIndexSection,
 } from './AdvancedSettingsCards';
 import { ProvidersSettingsSection } from './ProvidersSettingsSection';
+import { SHORTCUT_GROUPS } from './ShortcutsModal';
 
 const TABS: { id: SettingsTab; label: string; Icon: typeof Cpu }[] = [
   { id: 'providers', label: 'Providers', Icon: Cpu },
   { id: 'appearance', label: 'Appearance', Icon: Palette },
   { id: 'safety', label: 'Safety & Rules', Icon: Shield },
   { id: 'workspace', label: 'Workspace', Icon: FolderCog },
-  { id: 'extensions', label: 'Extensions & App', Icon: Puzzle },
+  { id: 'extensions', label: 'Skills & App', Icon: Puzzle },
+  { id: 'shortcuts', label: 'Shortcuts', Icon: Keyboard },
 ];
 
 function PillSwitch({
@@ -168,12 +171,25 @@ export function SettingsModal() {
   const [skillScope, setSkillScope] = useState<'project' | 'global'>('project');
   const [skillGitUrl, setSkillGitUrl] = useState('');
   const [settingsSearch, setSettingsSearch] = useState('');
+  const [shortcutFilter, setShortcutFilter] = useState('');
   const [skillSearch, setSkillSearch] = useState('');
   const [showCreateSkill, setShowCreateSkill] = useState(false);
   const [newSkillName, setNewSkillName] = useState('');
   const [newSkillDesc, setNewSkillDesc] = useState('');
   const [newSkillBody, setNewSkillBody] = useState('');
   const [installingSkill, setInstallingSkill] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeSettings();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, closeSettings]);
 
   if (!open) return null;
 
@@ -212,9 +228,9 @@ export function SettingsModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) closeSettings();
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[10px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[10px] flex items-center justify-center p-4 animate-backdrop-in"
     >
-      <div className="w-full max-w-4xl h-[650px] max-h-[90vh] rounded-2xl glass-modal flex flex-col overflow-hidden">
+      <div className="w-full max-w-5xl h-[720px] max-h-[90vh] rounded-2xl glass-modal flex flex-col overflow-hidden animate-modal-in">
         <div className="h-12 px-5 shadow-[0_3px_10px_-6px_rgba(0,2,12,0.46)] bg-white/[0.02] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 text-sm font-medium text-[var(--foreground)] shrink-0">
             <Settings size={15} strokeWidth={1.75} className="text-[var(--accent)]" />
@@ -230,19 +246,21 @@ export function SettingsModal() {
                 setSettingsSearch(q);
                 const lower = q.trim().toLowerCase();
                 if (!lower) return;
-                if (/theme|font|color|radius|zoom|glass|dark|light|cursor/.test(lower)) {
+                if (/shortcut|hotkey|keybind|keys/.test(lower)) {
+                  openSettings('shortcuts');
+                } else if (/theme|font|color|radius|zoom|glass|dark|light|edge/.test(lower)) {
                   openSettings('appearance');
-                } else if (/privacy|secret|scrub|air|offline|trust|deny|audit|spend|cost|approve/.test(lower)) {
+                } else if (/privacy|secret|scrub|air|offline|trust|deny|audit|approve/.test(lower)) {
                   openSettings('safety');
-                } else if (/git|dag|turn|compact|reset|sync|workspace/.test(lower)) {
+                } else if (/git|dag|turn|compact|reset|sync|workspace|lsp|index/.test(lower)) {
                   openSettings('workspace');
-                } else if (/voice|mic|whisper|mcp|skill|hook|webhook|phone|remote|lsp|index|update|macro|template/.test(lower)) {
+                } else if (/voice|mic|whisper|mcp|skill|hook|update/.test(lower)) {
                   openSettings('extensions');
-                } else if (/model|cli|ollama|local|slot|failover|api|claude|codex|antigravity|gpu|autocomplete/.test(lower)) {
+                } else if (/model|cli|ollama|local|slot|api|claude|codex|antigravity|gpu/.test(lower)) {
                   openSettings('providers');
                 }
               }}
-              placeholder="Find a setting (voice, theme, phone, local AI)..."
+              placeholder="Find a setting (theme, edges, local AI, voice)..."
               className="w-full h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
             />
             {settingsSearch && (
@@ -269,7 +287,7 @@ export function SettingsModal() {
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           <nav
             aria-label="Settings Categories"
-            className="sm:w-[196px] shrink-0 shadow-[4px_0_12px_-6px_rgba(0,2,12,0.44)] p-3 flex sm:flex-col gap-1.5 overflow-x-auto whitespace-nowrap hairline-scroll bg-black/[0.10]"
+            className="sm:w-[212px] shrink-0 shadow-[4px_0_12px_-6px_rgba(0,2,12,0.44)] p-3.5 flex sm:flex-col gap-1.5 overflow-x-auto whitespace-nowrap no-scrollbar bg-black/[0.10]"
           >
             {TABS.map(({ id, label, Icon }) => {
               const active = tab === id;
@@ -291,7 +309,7 @@ export function SettingsModal() {
             })}
           </nav>
 
-          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-5 space-y-5">
+          <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-6 space-y-5">
             {tab === 'appearance' && (
               <div className="space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
@@ -300,7 +318,7 @@ export function SettingsModal() {
                       Appearance &amp; Interface
                     </div>
                     <div className="text-xs text-[var(--muted-foreground)]">
-                      Customize themes, accent colors, fonts, text sizes, zoom scale, and density.
+                      Customize themes, accent colors, fonts, text sizes, edge roundness, and zoom scale.
                     </div>
                   </div>
                   <button
@@ -489,9 +507,9 @@ export function SettingsModal() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
                       { label: 'Square (0px)', px: 0 },
-                      { label: 'Crisp (6px)', px: 6 },
-                      { label: 'Modern (14px)', px: 14 },
-                      { label: 'Soft (20px)', px: 20 },
+                      { label: 'Default (5px)', px: 5 },
+                      { label: 'Medium (10px)', px: 10 },
+                      { label: 'Soft (16px)', px: 16 },
                       { label: 'Plush (24px)', px: 24 },
                     ].map((stop) => {
                       const active =
@@ -647,58 +665,59 @@ export function SettingsModal() {
                       />
                     </div>
                   </div>
+                </div>
+              </div>
+            )}
 
-                  <div className="rounded-xl glass-well p-3 space-y-1.5">
-                    <div className="text-[11px] text-[var(--muted-foreground)]">
-                      Live Typography Preview
+            {tab === 'shortcuts' && (
+              <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--foreground)]">
+                      Keyboard Shortcuts
                     </div>
-                    <div className="text-[var(--foreground)] leading-relaxed">
-                      Axonweft compiles visual logic flows into deterministic prompts and verifies
-                      results cleanly.
-                    </div>
-                    <div
-                      style={{ fontSize: 'var(--editor-font-size)' }}
-                      className="font-mono px-2.5 py-1.5 rounded-lg bg-black/25 text-[var(--foreground)] overflow-x-auto"
-                    >
-                      <span className="text-[var(--syntax-keyword)]">const</span>{' '}
-                      <span className="text-[var(--syntax-type)]">workspace</span> ={' '}
-                      <span className="text-[var(--syntax-string)]">&quot;Axonweft&quot;</span>;{' '}
-                      <span className="text-[var(--muted-foreground)]">
-                        {`// zoom ${appearance.zoomPct}%`}
-                      </span>
+                    <div className="text-xs text-[var(--muted-foreground)]">
+                      Quick keys for navigation, Canvas workflows, Chat, Voice, and Editor.
                     </div>
                   </div>
+                  <input
+                    type="text"
+                    value={shortcutFilter}
+                    onChange={(ev) => setShortcutFilter(ev.target.value)}
+                    placeholder="Filter shortcuts..."
+                    className="w-56 h-8 px-3 rounded-xl glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+                  />
                 </div>
 
-                <div className="rounded-2xl glass-card p-4 space-y-2.5">
-                  <div className="font-medium text-[var(--foreground)]">Workspace Spacing</div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {DENSITY_PRESETS.map((d) => {
-                      const active = appearance.uiDensity === d.id;
-                      return (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => void updateAppearance({ uiDensity: d.id })}
-                          className={`h-8 rounded-lg text-xs transition-all ${
-                            active
-                              ? 'glass-gem font-semibold'
-                              : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <ToggleCard
-                  label="Terminal Blinking Cursor"
-                  desc="Toggle blinking cursor animation across all interactive terminal tabs."
-                  checked={appearance.terminalCursorBlink}
-                  onChange={(next) => void updateAppearance({ terminalCursorBlink: next })}
-                />
+                {SHORTCUT_GROUPS.map((group) => {
+                  const q = shortcutFilter.trim().toLowerCase();
+                  const filtered = q
+                    ? group.items.filter(
+                        (it) =>
+                          it.keys.toLowerCase().includes(q) ||
+                          it.desc.toLowerCase().includes(q)
+                      )
+                    : group.items;
+                  if (filtered.length === 0) return null;
+                  return (
+                    <div key={group.title} className="rounded-2xl glass-card p-4 space-y-2.5">
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+                        {group.title}
+                      </div>
+                      <div className="space-y-1">
+                        {filtered.map((item) => (
+                          <div
+                            key={item.keys}
+                            className="px-3 py-2 rounded-xl glass-well flex items-center justify-between gap-4"
+                          >
+                            <span className="text-foreground/90">{item.desc}</span>
+                            <kbd className="glass-keycap shrink-0">{item.keys}</kbd>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -828,7 +847,7 @@ export function SettingsModal() {
                   )}
                 </div>
 
-                <PrivacyAuditTelemetrySection />
+                <PrivacySection />
               </div>
             )}
 
@@ -930,6 +949,8 @@ export function SettingsModal() {
                       onChange={(checked) => void updateProjectConfig({ syncSpecFile: checked })}
                     />
 
+                    <WorkspaceIndexSection />
+
                     <div className="flex items-center justify-between gap-3 rounded-2xl bg-error/10 shadow-[0_8px_22px_-8px_rgba(0,1,10,0.75)] px-4 py-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-[var(--foreground)]">
@@ -954,7 +975,7 @@ export function SettingsModal() {
 
             {tab === 'extensions' && (
               <div className="space-y-3.5 text-xs">
-                <ExtensionsV2Section />
+                <ExtensionsAndVoiceSection />
                 {config && (
                   <>
                     <div className="rounded-2xl glass-card p-4 space-y-2.5">

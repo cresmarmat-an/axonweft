@@ -8,6 +8,10 @@ import {
   ZOOM_STEP,
 } from '../lib/appearance';
 import { computeTidyLayout, previewSpecClient } from '../lib/compiler';
+import {
+  buildCanvasGraphFromSwarmRun,
+  buildManifestFromSwarmRun,
+} from '../lib/canvasStatus';
 import { classifyFileKind, isBinaryMediaKind } from '../lib/mediaFiles';
 import { buildPortList, getNodeInputs, getNodeOutputs } from '../lib/nodePorts';
 import {
@@ -42,6 +46,7 @@ import type {
   ChatSession,
   CodeIndexStatus,
   CompiledSpec,
+  CustomTeam,
   DiffPayload,
   ExecutionMode,
   FileEntry,
@@ -68,6 +73,8 @@ import type {
   ProjectMemory,
   ProviderDetection,
   ProviderQuotaUsage,
+  QuotaLimitPromptPayload,
+  QuotaLimitResolution,
   ReasoningEffort,
   RemoteCompanionConfig,
   RemoteCompanionStatus,
@@ -92,7 +99,13 @@ import type {
 } from '../types/domain';
 import { useLayoutStore } from './layoutStore';
 
-export type SettingsTab = 'providers' | 'appearance' | 'safety' | 'workspace' | 'extensions';
+export type SettingsTab =
+  | 'providers'
+  | 'appearance'
+  | 'safety'
+  | 'workspace'
+  | 'extensions'
+  | 'shortcuts';
 export type ToastTone = 'info' | 'success' | 'error';
 
 export interface ToastItem {
@@ -109,11 +122,17 @@ export interface CreateNodeInput {
   outputs?: NodePort[];
   accentColor?: string | null;
   verifyCommand?: string | null;
+  agentId?: string | null;
+  teamId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  files?: string[];
   pos?: { x: number; y: number };
 }
 
 export interface StreamingTurnState {
   provider: string;
+  model?: string;
   statusLabel: string;
   thinkingText: string;
   text: string;
@@ -206,6 +225,7 @@ interface WorkspaceStore {
   contextPct: number;
   modelUsage: ModelUsageStats;
   quotaUsage: ProviderQuotaUsage | null;
+  allProviderQuotas: Record<string, ProviderQuotaUsage>;
   loadingQuota: boolean;
   showMinimap: boolean;
   terminalCommandQueue: { id: number; command: string } | null;
@@ -246,6 +266,8 @@ interface WorkspaceStore {
 
   generalProjects: GeneralProject[];
   agentPersonas: AgentPersona[];
+  customTeams: CustomTeam[];
+  quotaLimitPrompt: QuotaLimitPromptPayload | null;
   swarmRuns: SwarmRun[];
   activeSwarmId: string | null;
   activeArtifact: ChatArtifact | null;
@@ -277,8 +299,10 @@ interface WorkspaceStore {
   refreshProviders: () => Promise<void>;
   refreshSingleProvider: (providerId: string) => Promise<void>;
   refreshQuotaUsage: () => Promise<void>;
+  refreshAllProviderQuotas: () => Promise<void>;
   openFolderPicker: () => Promise<void>;
   openWorkspaceFolder: (folderPath: string) => Promise<void>;
+  closeWorkspaceFolder: () => void;
   removeRecentFolder: (folderPath: string) => Promise<void>;
   trustCurrentFolder: () => Promise<void>;
   revokeFolderTrust: (folderPath: string) => Promise<void>;
@@ -311,13 +335,16 @@ interface WorkspaceStore {
   setProjectMemory: (memory: ProjectMemory) => void;
   refreshProjectMemory: () => Promise<void>;
   saveProjectMemory: (memory: ProjectMemory, silent?: boolean) => Promise<void>;
-  addMemoryTask: (title: string) => Promise<void>;
+  addMemoryTask: (title: string, linkedFiles?: string[]) => Promise<void>;
   toggleMemoryTaskDone: (taskId: string) => Promise<void>;
   cycleMemoryTaskStatus: (taskId: string) => Promise<void>;
   markAllMemoryTasksDone: () => Promise<void>;
   clearCompletedMemoryTasks: () => Promise<void>;
   deleteMemoryTask: (taskId: string) => Promise<void>;
-  addMemoryDecision: (summary: string, rationale?: string) => Promise<void>;
+  addMemoryDecision: (summary: string, rationale?: string, linkedFiles?: string[]) => Promise<void>;
+  toggleMemoryTaggedFile: (filePath: string) => Promise<void>;
+  attachFileToMemoryNode: (nodeId: string, filePath: string) => Promise<void>;
+  detachFileFromMemoryNode: (nodeId: string, filePath: string) => Promise<void>;
   toggleChatMessageChecklistItem: (
     messageId: string,
     itemText: string,
@@ -500,6 +527,17 @@ interface WorkspaceStore {
   saveAgentPersona: (scope: 'project' | 'global', persona: AgentPersona) => Promise<void>;
   deleteAgentPersona: (personaId: string) => Promise<void>;
 
+  refreshCustomTeams: () => Promise<void>;
+  saveCustomTeam: (scope: 'project' | 'global', team: CustomTeam) => Promise<void>;
+  deleteCustomTeam: (teamId: string) => Promise<void>;
+  setActiveSessionAgent: (agentId: string | null) => void;
+  setActiveSessionTeam: (teamId: string | null) => void;
+  toggleSessionAgent: (agentId: string) => void;
+  toggleSessionTeam: (teamId: string) => void;
+  clearSessionAgentsAndTeams: () => void;
+  setQuotaLimitPrompt: (payload: QuotaLimitPromptPayload | null) => void;
+  resolveQuotaLimitPrompt: (resolution: QuotaLimitResolution) => Promise<void>;
+
   refreshSwarmRuns: () => Promise<void>;
   setActiveSwarmId: (id: string | null) => void;
   launchSwarm: (params: { goal: string; presetId?: string | null; personaIds: string[]; useWorktrees: boolean }) => Promise<SwarmRun | null>;
@@ -510,6 +548,7 @@ interface WorkspaceStore {
   deleteSwarm: (swarmId: string) => Promise<void>;
   mergeSwarmWorktrees: (swarmId: string, verifyCommand?: string) => Promise<SwarmMergeReport | null>;
   exportSwarmToCanvas: (swarmId: string) => Promise<void>;
+  syncSwarmRunToCanvas: (run: SwarmRun, activate?: boolean) => void;
   handleSwarmUpdated: (run: SwarmRun) => void;
 
   openArtifact: (artifact: ChatArtifact) => void;
@@ -632,6 +671,10 @@ function createEmptyChatSession(index: number, messages: ChatMessage[] = []): Ch
     weeklyResetsAt: null,
     lastProvider: null,
     lastModel: null,
+    activeAgentId: null,
+    activeTeamId: null,
+    selectedAgentIds: [],
+    selectedTeamIds: [],
   };
 }
 
@@ -732,13 +775,32 @@ function isQuotaErrorText(raw: string): boolean {
   ].some((needle) => lower.includes(needle));
 }
 
-function appendThoughtSegment(segments: TurnSegment[], chunk: string): TurnSegment[] {
+function appendThoughtSegment(
+  segments: TurnSegment[],
+  chunk: string,
+  provider?: string | null,
+  model?: string | null
+): TurnSegment[] {
   if (!chunk) return segments;
   const last = segments[segments.length - 1];
-  if (last && last.kind === 'thought') {
+  if (
+    last &&
+    last.kind === 'thought' &&
+    (last.provider ?? null) === (provider ?? null) &&
+    (last.model ?? null) === (model ?? null)
+  ) {
     return [...segments.slice(0, -1), { ...last, text: last.text + chunk }];
   }
-  return [...segments, { kind: 'thought', id: `seg-${segments.length + 1}`, text: chunk }];
+  return [
+    ...segments,
+    {
+      kind: 'thought',
+      id: `seg-${segments.length + 1}`,
+      text: chunk,
+      provider: provider ?? null,
+      model: model ?? null,
+    },
+  ];
 }
 
 function appendTextSegment(segments: TurnSegment[], chunk: string): TurnSegment[] {
@@ -752,13 +814,26 @@ function appendTextSegment(segments: TurnSegment[], chunk: string): TurnSegment[
 
 function appendToolSegment(segments: TurnSegment[], step: ActivityStep): TurnSegment[] {
   const last = segments[segments.length - 1];
-  if (last && last.kind === 'tools') {
+  if (
+    last &&
+    last.kind === 'tools' &&
+    (last.model ?? null) === (step.model ?? null)
+  ) {
     const hasRunning = last.steps.some((s) => s.status === 'running');
     if (last.steps.length < MAX_TOOL_BATCH_STEPS || hasRunning) {
       return [...segments.slice(0, -1), { ...last, steps: [...last.steps, step] }];
     }
   }
-  return [...segments, { kind: 'tools', id: `seg-${segments.length + 1}`, steps: [step] }];
+  return [
+    ...segments,
+    {
+      kind: 'tools',
+      id: `seg-${segments.length + 1}`,
+      steps: [step],
+      provider: step.provider ?? null,
+      model: step.model ?? null,
+    },
+  ];
 }
 
 function upsertSubagentSegment(
@@ -1016,7 +1091,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.4.0',
+  appVersion: '0.4.1',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1071,8 +1146,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   contextPct: 0,
   modelUsage: emptyUsage(),
   quotaUsage: null,
+  allProviderQuotas: {},
   loadingQuota: false,
-  showMinimap: true,
+  showMinimap: false,
   terminalCommandQueue: null,
 
   tasks: [],
@@ -1111,6 +1187,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   generalProjects: [],
   agentPersonas: [],
+  customTeams: [],
+  quotaLimitPrompt: null,
   swarmRuns: [],
   activeSwarmId: null,
   activeArtifact: null,
@@ -1141,7 +1219,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.0') : Promise.resolve('0.4.0'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.1') : Promise.resolve('0.4.1'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -1169,6 +1247,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshQuotaUsage(),
         get().refreshGeneralProjects(),
         get().refreshAgentPersonas(),
+        get().refreshCustomTeams(),
         get().refreshRemoteStatus(),
       ]);
       if (isTauriRuntime()) {
@@ -1456,17 +1535,56 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   refreshQuotaUsage: async () => {
-    const resolved = resolveActiveModelSelection(get().providers, get().config);
-    const providerId = resolved.providerId;
-    const model = resolved.model || (get().config?.defaultModel ?? '');
-    if (!providerId) {
+    await get().refreshAllProviderQuotas();
+  },
+
+  refreshAllProviderQuotas: async () => {
+    const state = get();
+    const resolved = resolveActiveModelSelection(state.providers, state.config);
+    const activeProviderId = resolved.providerId;
+    const activeModel = resolved.model || (state.config?.defaultModel ?? '');
+    const connected = getConnectedProviders(state.providers);
+    if (!isTauriRuntime()) {
+      const existing = activeProviderId
+        ? (state.allProviderQuotas[activeProviderId] ?? state.quotaUsage)
+        : null;
+      set({ quotaUsage: existing, loadingQuota: false });
+      return;
+    }
+    if (connected.length === 0 && !activeProviderId) {
       set({ quotaUsage: null, loadingQuota: false });
       return;
     }
     set({ loadingQuota: true });
     try {
-      const quota = await tauriApi.getProviderQuotaUsage(providerId, model);
-      set({ quotaUsage: quota, loadingQuota: false });
+      const targets: { id: string; model: string }[] = connected.map((p) => ({
+        id: p.id,
+        model:
+          p.id === activeProviderId && activeModel
+            ? activeModel
+            : p.models[0] ?? '',
+      }));
+      if (activeProviderId && !targets.some((t) => t.id === activeProviderId)) {
+        targets.push({ id: activeProviderId, model: activeModel });
+      }
+      const results = await Promise.all(
+        targets.map(async (t) => {
+          try {
+            const q = await tauriApi.getProviderQuotaUsage(t.id, t.model);
+            return [t.id, q] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const nextMap: Record<string, ProviderQuotaUsage> = { ...get().allProviderQuotas };
+      for (const entry of results) {
+        if (entry) {
+          nextMap[entry[0]] = entry[1];
+        }
+      }
+      const activeQuota = activeProviderId ? (nextMap[activeProviderId] ?? null) : null;
+      set({ allProviderQuotas: nextMap, quotaUsage: activeQuota, loadingQuota: false });
     } catch {
       set({ loadingQuota: false });
     }
@@ -1477,6 +1595,63 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (selected) {
       await get().openWorkspaceFolder(selected);
     }
+  },
+
+  closeWorkspaceFolder: () => {
+    if (isTauriRuntime()) {
+      void tauriApi.browserWebviewHideAll().catch(() => {});
+      void tauriApi.terminalKillAll().catch(() => {});
+    }
+    const freshSession = createEmptyChatSession(1);
+    set({
+      rootPath: null,
+      folderName: '',
+      parentPath: '',
+      trusted: false,
+      gitBranch: null,
+      gitStatus: null,
+      selectedGitDiff: null,
+      graph: null,
+      workflows: [],
+      activeWorkflowId: 'wf-main',
+      projectMemory: null,
+      undoStack: [],
+      redoStack: [],
+      selectedNodeId: null,
+      selectedNodeIds: [],
+      scopedNodeId: null,
+      config: null,
+      spec: null,
+      chat: [],
+      chatSessions: [freshSession],
+      activeChatSessionId: freshSession.id,
+      runningChatSessionId: null,
+      pendingAttachments: [],
+      runs: [],
+      flowContinuation: null,
+      snapshots: [],
+      files: [],
+      fileFilter: '',
+      selectedFilePath: null,
+      filePreview: null,
+      mediaPreviews: {},
+      loadingMediaPath: null,
+      openFilePaths: [],
+      editorDrafts: {},
+      searchQuery: '',
+      searchResults: [],
+      searchingFiles: false,
+      isRunning: false,
+      runProgressLabel: null,
+      streamingTurn: null,
+      quotaLimitPrompt: null,
+      trustModalOpen: false,
+      pendingTrustCallback: null,
+      wirePackets: {},
+      architectureViolations: [],
+      pinnedFacts: [],
+      schemaIssues: [],
+    });
   },
 
   removeRecentFolder: async (folderPath) => {
@@ -1540,6 +1715,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
               ...s,
               taggedWorkflows: s.taggedWorkflows ?? [],
               pinnedAgents: s.pinnedAgents ?? [],
+              activeAgentId: s.activeAgentId ?? null,
+              activeTeamId: s.activeTeamId ?? null,
+              selectedAgentIds:
+                s.selectedAgentIds ?? (s.activeAgentId ? [s.activeAgentId] : []),
+              selectedTeamIds:
+                s.selectedTeamIds ?? (s.activeTeamId ? [s.activeTeamId] : []),
             }))
           : [createEmptyChatSession(1, loaded.chat ?? [])];
       const activeSession = sessions[0];
@@ -1607,6 +1788,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshGitStatus(),
         get().refreshQuotaUsage(),
         get().refreshAgentPersonas(),
+        get().refreshCustomTeams(),
         get().refreshSwarmRuns(),
         get().refreshWorktrees(),
         get().refreshMissions(),
@@ -1892,11 +2074,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  addMemoryTask: async (title) => {
+  addMemoryTask: async (title, linkedFiles = []) => {
     const clean = title.trim();
     const cur = get().projectMemory;
     if (!clean || !cur) return;
     const now = new Date().toISOString();
+    const cfg = get().config;
+    const owner = cfg?.defaultModel
+      ? cfg.defaultProvider
+        ? `${cfg.defaultProvider} / ${cfg.defaultModel}`
+        : cfg.defaultModel
+      : null;
+    const cleanFiles = Array.from(
+      new Set(linkedFiles.map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean))
+    );
     const next: ProjectMemory = {
       ...cur,
       tasks: [
@@ -1905,7 +2096,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           id: `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
           title: clean,
           status: 'pending',
-          ownerModel: get().config?.defaultModel || null,
+          ownerModel: owner,
+          linkedFiles: cleanFiles,
           updatedAt: now,
         },
       ],
@@ -2071,10 +2263,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  addMemoryDecision: async (summary, rationale = '') => {
+  addMemoryDecision: async (summary, rationale = '', linkedFiles = []) => {
     const clean = summary.trim();
     const cur = get().projectMemory;
     if (!clean || !cur) return;
+    const cfg = get().config;
+    const author = cfg?.defaultModel
+      ? cfg.defaultProvider
+        ? `${cfg.defaultProvider} / ${cfg.defaultModel}`
+        : cfg.defaultModel
+      : null;
+    const cleanFiles = Array.from(
+      new Set(linkedFiles.map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean))
+    );
     const next: ProjectMemory = {
       ...cur,
       decisions: [
@@ -2083,12 +2284,144 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           id: `dec-${Date.now().toString(36)}`,
           summary: clean,
           rationale: rationale.trim(),
-          authorModel: get().config?.defaultModel || null,
+          authorModel: author,
+          linkedFiles: cleanFiles,
           timestamp: new Date().toISOString(),
         },
       ],
     };
     await get().saveProjectMemory(next);
+  },
+
+  toggleMemoryTaggedFile: async (filePath) => {
+    const clean = filePath.trim().replace(/\\/g, '/');
+    const cur = get().projectMemory;
+    if (!clean || !cur) return;
+    const existing = cur.taggedFiles ?? [];
+    const has = existing.some((p) => p.toLowerCase() === clean.toLowerCase());
+    const nextFiles = has
+      ? existing.filter((p) => p.toLowerCase() !== clean.toLowerCase())
+      : [...existing, clean];
+    await get().saveProjectMemory({ ...cur, taggedFiles: nextFiles }, true);
+  },
+
+  attachFileToMemoryNode: async (nodeId, filePath) => {
+    const clean = filePath.trim().replace(/\\/g, '/');
+    if (!clean) return;
+    const cur = get().projectMemory;
+    if (nodeId === 'hub:project') {
+      if (!cur) return;
+      const existing = cur.taggedFiles ?? [];
+      if (existing.some((p) => p.toLowerCase() === clean.toLowerCase())) return;
+      await get().saveProjectMemory({ ...cur, taggedFiles: [...existing, clean] }, true);
+      return;
+    }
+    if (nodeId.startsWith('decision:')) {
+      if (!cur) return;
+      const decId = nodeId.slice('decision:'.length);
+      const nextDecisions = cur.decisions.map((d) => {
+        if (d.id !== decId) return d;
+        const list = d.linkedFiles ?? [];
+        if (list.some((p) => p.toLowerCase() === clean.toLowerCase())) return d;
+        return { ...d, linkedFiles: [...list, clean] };
+      });
+      await get().saveProjectMemory({ ...cur, decisions: nextDecisions }, true);
+      return;
+    }
+    if (nodeId.startsWith('task:')) {
+      if (!cur) return;
+      const taskId = nodeId.slice('task:'.length);
+      const nextTasks = cur.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        const list = t.linkedFiles ?? [];
+        if (list.some((p) => p.toLowerCase() === clean.toLowerCase())) return t;
+        return { ...t, linkedFiles: [...list, clean], updatedAt: new Date().toISOString() };
+      });
+      await get().saveProjectMemory({ ...cur, tasks: nextTasks }, true);
+      return;
+    }
+    if (nodeId.startsWith('fact:')) {
+      const factId = nodeId.slice('fact:'.length);
+      const fact = get().pinnedFacts.find((f) => f.id === factId);
+      if (!fact) return;
+      const list = fact.linkedFiles ?? [];
+      if (list.some((p) => p.toLowerCase() === clean.toLowerCase())) return;
+      const nextLinked = [...list, clean];
+      const root = get().rootPath;
+      if (!root || !isTauriRuntime()) {
+        set((s) => ({
+          pinnedFacts: s.pinnedFacts.map((f) =>
+            f.id === factId ? { ...f, linkedFiles: nextLinked } : f
+          ),
+        }));
+        return;
+      }
+      try {
+        await tauriApi.upsertPinnedFact(root, fact.statement, fact.category, nextLinked);
+        await get().refreshPinnedFacts();
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+  },
+
+  detachFileFromMemoryNode: async (nodeId, filePath) => {
+    const targetLower = filePath.trim().replace(/\\/g, '/').toLowerCase();
+    if (!targetLower) return;
+    const cur = get().projectMemory;
+    if (nodeId === 'hub:project') {
+      if (!cur) return;
+      const nextFiles = (cur.taggedFiles ?? []).filter((p) => p.toLowerCase() !== targetLower);
+      await get().saveProjectMemory({ ...cur, taggedFiles: nextFiles }, true);
+      return;
+    }
+    if (nodeId.startsWith('decision:')) {
+      if (!cur) return;
+      const decId = nodeId.slice('decision:'.length);
+      const nextDecisions = cur.decisions.map((d) =>
+        d.id === decId
+          ? { ...d, linkedFiles: (d.linkedFiles ?? []).filter((p) => p.toLowerCase() !== targetLower) }
+          : d
+      );
+      await get().saveProjectMemory({ ...cur, decisions: nextDecisions }, true);
+      return;
+    }
+    if (nodeId.startsWith('task:')) {
+      if (!cur) return;
+      const taskId = nodeId.slice('task:'.length);
+      const nextTasks = cur.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              linkedFiles: (t.linkedFiles ?? []).filter((p) => p.toLowerCase() !== targetLower),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      );
+      await get().saveProjectMemory({ ...cur, tasks: nextTasks }, true);
+      return;
+    }
+    if (nodeId.startsWith('fact:')) {
+      const factId = nodeId.slice('fact:'.length);
+      const fact = get().pinnedFacts.find((f) => f.id === factId);
+      if (!fact) return;
+      const nextLinked = (fact.linkedFiles ?? []).filter((p) => p.toLowerCase() !== targetLower);
+      const root = get().rootPath;
+      if (!root || !isTauriRuntime()) {
+        set((s) => ({
+          pinnedFacts: s.pinnedFacts.map((f) =>
+            f.id === factId ? { ...f, linkedFiles: nextLinked } : f
+          ),
+        }));
+        return;
+      }
+      try {
+        await tauriApi.upsertPinnedFact(root, fact.statement, fact.category, nextLinked);
+        await get().refreshPinnedFacts();
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
   },
 
   addNode: (input) => {
@@ -2117,13 +2450,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
             outputs,
             x,
             y,
-            file: null,
-            files: [],
+            file: input?.files?.[0] ?? null,
+            files: input?.files ? [...input.files] : [],
             notes: '',
             accentColor: input?.accentColor ?? null,
             verifyCommand: input?.verifyCommand?.trim() || null,
-            provider: null,
-            model: null,
+            provider: input?.provider ?? null,
+            model: input?.model ?? null,
+            agentId: input?.agentId ?? null,
+            teamId: input?.teamId ?? null,
             runState: 'idle',
           },
         ],
@@ -3689,6 +4024,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         runProgressLabel: `Subagent (${provider}:${model})`,
         streamingTurn: {
           provider,
+          model,
           statusLabel: `Launching ${role} subagent on ${provider} / ${model}...`,
           thinkingText: '',
           text: '',
@@ -3959,6 +4295,90 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         ? finalPrompt.replace(/\s+/g, ' ').slice(0, 30) + (finalPrompt.length > 30 ? '...' : '')
         : activeSession.title;
 
+    const selectedTeamIds =
+      activeSession.selectedTeamIds && activeSession.selectedTeamIds.length > 0
+        ? activeSession.selectedTeamIds
+        : activeSession.activeTeamId
+          ? [activeSession.activeTeamId]
+          : [];
+    const selectedAgentIds =
+      activeSession.selectedAgentIds && activeSession.selectedAgentIds.length > 0
+        ? activeSession.selectedAgentIds
+        : activeSession.activeAgentId
+          ? [activeSession.activeAgentId]
+          : [];
+
+    const selectedTeams = selectedTeamIds
+      .map((tid) => state.customTeams.find((t) => t.id === tid))
+      .filter((t): t is CustomTeam => Boolean(t));
+
+    const collaboratorIds: string[] = [];
+    for (const tm of selectedTeams) {
+      for (const aid of tm.agentIds) {
+        if (!collaboratorIds.includes(aid)) collaboratorIds.push(aid);
+      }
+    }
+    for (const aid of selectedAgentIds) {
+      if (!collaboratorIds.includes(aid)) collaboratorIds.push(aid);
+    }
+
+    const isMultiCollaboration = selectedTeams.length > 0 || collaboratorIds.length > 1;
+    if (isMultiCollaboration) {
+      const teamNames = selectedTeams.map((t) => t.name);
+      const agentNames = collaboratorIds.map(
+        (id) => state.agentPersonas.find((p) => p.id === id)?.name ?? id
+      );
+      const sharedRules = selectedTeams
+        .map((t) =>
+          t.sharedInstructions.trim()
+            ? `[Team ${t.name}] ${t.sharedInstructions.trim()}`
+            : ''
+        )
+        .filter(Boolean)
+        .join('\n');
+      const goalWithRules = sharedRules
+        ? `${finalPrompt}\n\nShared Team Instructions:\n${sharedRules}`
+        : finalPrompt;
+
+      const collabNote: ChatMessage = {
+        id: `collab-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        role: 'assistant',
+        text: `Launched coordinated team run with ${collaboratorIds.length} collaborating agents (${agentNames.join(', ')})${
+          teamNames.length > 0 ? ` from ${teamNames.join(', ')}` : ''
+        }. Track live agent progress and merge changes in the Teams panel.`,
+        activitySteps: [],
+        segments: [],
+      };
+      const updatedSessions = state.chatSessions.map((s) =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              title: autoTitle,
+              updatedAt: new Date().toISOString(),
+              messages: [...s.messages, optimisticUser, collabNote],
+            }
+          : s
+      );
+      set({
+        chatSessions: updatedSessions,
+        chat: [...activeSession.messages, optimisticUser, collabNote],
+        pendingAttachments: [],
+      });
+      if (isTauriRuntime()) {
+        void tauriApi.persistChatSessions(state.rootPath, updatedSessions);
+      }
+      await get().launchSwarm({
+        goal: goalWithRules,
+        presetId: selectedTeams.length === 1 ? selectedTeams[0].id : null,
+        personaIds: collaboratorIds,
+        useWorktrees:
+          selectedTeams.length > 0 ? selectedTeams.some((t) => t.useWorktrees) : true,
+      });
+      return;
+    }
+
+    const singleAgentId = collaboratorIds.length === 1 ? collaboratorIds[0] : null;
     const priorMessages = activeSession.messages;
     const providerId = state.config.defaultProvider;
     const sessionIdOverride = activeSession.sessionIds[providerId] ?? null;
@@ -3983,6 +4403,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       runProgressLabel: `Chat (${state.config.defaultProvider})`,
       streamingTurn: {
         provider: state.config.defaultProvider,
+        model: state.config.defaultModel,
         statusLabel: `Starting ${state.config.defaultProvider} (${state.config.defaultModel})...`,
         thinkingText: '',
         text: '',
@@ -4017,6 +4438,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         worktreeId: activeSession.worktreeId ?? null,
         taggedDocIds: activeSession.taggedDocIds ?? [],
         draftOnCanvas: state.draftOnCanvas,
+        activeAgentId: singleAgentId,
       });
       set((s) => {
         const nextSessions = s.chatSessions.map((sess) => {
@@ -4553,6 +4975,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           : 'Starting run...',
       streamingTurn: {
         provider: state.config?.defaultProvider ?? 'claude',
+        model: state.config?.defaultModel ?? '',
         statusLabel: planOnly
           ? 'Auditing flow specification...'
           : resumeContinuation
@@ -4567,6 +4990,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       },
     });
 
+    const flowStartedAt = Date.now();
     try {
       const record = await tauriApi.executeFlowRun({
         folderPath: state.rootPath,
@@ -4579,13 +5003,67 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         dirtyOnly,
       });
       const snapshots = await tauriApi.listSnapshots(state.rootPath);
-      set((s) => ({
-        isRunning: false,
-        runProgressLabel: null,
-        streamingTurn: null,
-        snapshots,
-        runs: s.runs.some((r) => r.id === record.id) ? s.runs : [record, ...s.runs],
-      }));
+      const latestAfter = get();
+      const latestManifest = latestAfter.runManifests.find(
+        (m) => m.workflowId === (activeWf?.id ?? state.activeWorkflowId)
+      );
+      const manifestByNode = new Map(
+        (latestManifest?.nodes ?? []).map((n) => [n.nodeId, n])
+      );
+      const stageRows = (latestAfter.graph?.nodes ?? state.graph.nodes).map((n) => {
+        const mNode = manifestByNode.get(n.id);
+        return {
+          nodeId: n.id,
+          title: n.title,
+          tag: n.tag || 'STAGE',
+          provider: mNode?.provider ?? n.provider ?? state.config?.defaultProvider ?? 'claude',
+          model: mNode?.model ?? n.model ?? state.config?.defaultModel ?? '',
+          status: mNode?.status ?? n.runState,
+          durationMs: mNode?.durationMs ?? null,
+        };
+      });
+      const summaryMsg: ChatMessage = {
+        id: `flow-card-${record.id}`,
+        timestamp: new Date().toISOString(),
+        role: 'assistant',
+        text: record.errorMessage
+          ? `Canvas workflow "${activeWf?.name ?? 'Main Canvas'}" finished with status ${record.status}: ${record.errorMessage}`
+          : `Canvas workflow "${activeWf?.name ?? 'Main Canvas'}" completed (${stageRows.filter((st) => st.status === 'verified').length}/${stageRows.length} stages verified).`,
+        meta: `${record.backendLabel || state.config?.defaultProvider || 'canvas'}`,
+        activitySteps: [],
+        segments: [],
+        durationMs: latestManifest?.totalDurationMs ?? Math.max(0, Date.now() - flowStartedAt),
+        flowRunCard: {
+          workflowId: activeWf?.id ?? state.activeWorkflowId,
+          workflowName: activeWf?.name ?? 'Main Canvas',
+          status: record.status,
+          totalDurationMs:
+            latestManifest?.totalDurationMs ?? Math.max(0, Date.now() - flowStartedAt),
+          failedNodeId: record.failedNodeId ?? null,
+          stages: stageRows,
+        },
+      };
+      set((s) => {
+        const nextSessions = s.chatSessions.map((sess) =>
+          sess.id === s.activeChatSessionId
+            ? {
+                ...sess,
+                messages: [...sess.messages, summaryMsg],
+                updatedAt: summaryMsg.timestamp,
+              }
+            : sess
+        );
+        const activeSess = nextSessions.find((sess) => sess.id === s.activeChatSessionId);
+        return {
+          isRunning: false,
+          runProgressLabel: null,
+          streamingTurn: null,
+          snapshots,
+          runs: s.runs.some((r) => r.id === record.id) ? s.runs : [record, ...s.runs],
+          chatSessions: nextSessions,
+          chat: activeSess?.messages ?? s.chat,
+        };
+      });
       await get().refreshFiles();
       void get().refreshQuotaUsage();
       get().showToast(`${record.kind}: ${record.status}`);
@@ -4862,7 +5340,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         };
       }
       const current: StreamingTurnState = state.streamingTurn ?? {
-        provider: 'backend',
+        provider: state.config?.defaultProvider ?? 'backend',
+        model: state.config?.defaultModel ?? '',
         statusLabel: 'Working...',
         thinkingText: '',
         text: '',
@@ -4892,6 +5371,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           streamingTurn: {
             ...current,
             provider: event.provider,
+            model: event.model || current.model,
             statusLabel: `${event.provider} / Connected (${event.model}), waiting for response...`,
           },
         };
@@ -4908,17 +5388,21 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         };
       }
       if (event.type === 'reasoningDelta') {
+        const stepProv = event.provider || current.provider;
+        const stepModel = current.model || state.config?.defaultModel || '';
         return {
           streamingTurn: {
             ...current,
-            provider: event.provider,
-            statusLabel: `${event.provider} / Thinking...`,
+            provider: stepProv,
+            statusLabel: `${stepProv} / Thinking...`,
             thinkingText: current.thinkingText + event.text,
-            segments: appendThoughtSegment(current.segments, event.text),
+            segments: appendThoughtSegment(current.segments, event.text, stepProv, stepModel || null),
           },
         };
       }
       if (event.type === 'toolCall') {
+        const stepProv = event.provider || current.provider;
+        const stepModel = current.model || state.config?.defaultModel || '';
         const inputPreview = formatToolInputPreview(event.input, event.target);
         const newStep: ActivityStep = {
           kind: 'tool',
@@ -4928,13 +5412,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           inputPreview,
           lineCount: null,
           status: 'running',
+          provider: stepProv,
+          model: stepModel || null,
         };
         const merged = upsertToolStepInState(current.steps, current.segments, newStep);
         return {
           streamingTurn: {
             ...current,
-            provider: event.provider,
-            statusLabel: `${event.provider} / Running ${event.tool}...`,
+            provider: stepProv,
+            statusLabel: `${stepProv} / Running ${event.tool}...`,
             steps: merged.steps,
             segments: merged.segments,
           },
@@ -5537,6 +6023,200 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
+  refreshCustomTeams: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const items = await tauriApi.listCustomTeams(get().rootPath);
+      set({ customTeams: items });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  saveCustomTeam: async (scope, team) => {
+    if (!isTauriRuntime()) {
+      const saved: CustomTeam = {
+        ...team,
+        id: team.id || `team-${Date.now().toString(36)}`,
+        scope,
+        builtIn: false,
+      };
+      set((s) => ({
+        customTeams: [saved, ...s.customTeams.filter((t) => t.id !== saved.id)],
+      }));
+      return;
+    }
+    try {
+      await tauriApi.saveCustomTeam(get().rootPath, scope, team);
+      await get().refreshCustomTeams();
+      get().showToast(`Saved team "${team.name}"`, 'success');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  deleteCustomTeam: async (teamId) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({ customTeams: s.customTeams.filter((t) => t.id !== teamId) }));
+      return;
+    }
+    try {
+      const next = await tauriApi.deleteCustomTeam(get().rootPath, teamId);
+      set({ customTeams: next });
+      get().showToast('Removed team');
+    } catch (err) {
+      get().showToast(formatIpcError(err), 'error');
+    }
+  },
+
+  setActiveSessionAgent: (agentId) => {
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) =>
+        sess.id === s.activeChatSessionId
+          ? {
+              ...sess,
+              activeAgentId: agentId,
+              activeTeamId: agentId ? null : sess.activeTeamId,
+              selectedAgentIds: agentId ? [agentId] : [],
+              selectedTeamIds: agentId ? [] : (sess.selectedTeamIds ?? []),
+            }
+          : sess
+      );
+      if (s.rootPath && isTauriRuntime()) {
+        void tauriApi.persistChatSessions(s.rootPath, nextSessions);
+      }
+      return { chatSessions: nextSessions };
+    });
+  },
+
+  setActiveSessionTeam: (teamId) => {
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) =>
+        sess.id === s.activeChatSessionId
+          ? {
+              ...sess,
+              activeTeamId: teamId,
+              activeAgentId: teamId ? null : sess.activeAgentId,
+              selectedTeamIds: teamId ? [teamId] : [],
+              selectedAgentIds: teamId ? [] : (sess.selectedAgentIds ?? []),
+            }
+          : sess
+      );
+      if (s.rootPath && isTauriRuntime()) {
+        void tauriApi.persistChatSessions(s.rootPath, nextSessions);
+      }
+      return { chatSessions: nextSessions };
+    });
+  },
+
+  toggleSessionAgent: (agentId) => {
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) => {
+        if (sess.id !== s.activeChatSessionId) return sess;
+        const curAgents =
+          sess.selectedAgentIds && sess.selectedAgentIds.length > 0
+            ? sess.selectedAgentIds
+            : sess.activeAgentId
+              ? [sess.activeAgentId]
+              : [];
+        const curTeams =
+          sess.selectedTeamIds && sess.selectedTeamIds.length > 0
+            ? sess.selectedTeamIds
+            : sess.activeTeamId
+              ? [sess.activeTeamId]
+              : [];
+        const exists = curAgents.includes(agentId);
+        const nextAgents = exists
+          ? curAgents.filter((id) => id !== agentId)
+          : [...curAgents, agentId];
+        return {
+          ...sess,
+          selectedAgentIds: nextAgents,
+          selectedTeamIds: curTeams,
+          activeAgentId: nextAgents.length === 1 && curTeams.length === 0 ? nextAgents[0] : null,
+          activeTeamId: curTeams.length === 1 && nextAgents.length === 0 ? curTeams[0] : null,
+        };
+      });
+      if (s.rootPath && isTauriRuntime()) {
+        void tauriApi.persistChatSessions(s.rootPath, nextSessions);
+      }
+      return { chatSessions: nextSessions };
+    });
+  },
+
+  toggleSessionTeam: (teamId) => {
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) => {
+        if (sess.id !== s.activeChatSessionId) return sess;
+        const curAgents =
+          sess.selectedAgentIds && sess.selectedAgentIds.length > 0
+            ? sess.selectedAgentIds
+            : sess.activeAgentId
+              ? [sess.activeAgentId]
+              : [];
+        const curTeams =
+          sess.selectedTeamIds && sess.selectedTeamIds.length > 0
+            ? sess.selectedTeamIds
+            : sess.activeTeamId
+              ? [sess.activeTeamId]
+              : [];
+        const exists = curTeams.includes(teamId);
+        const nextTeams = exists
+          ? curTeams.filter((id) => id !== teamId)
+          : [...curTeams, teamId];
+        return {
+          ...sess,
+          selectedAgentIds: curAgents,
+          selectedTeamIds: nextTeams,
+          activeAgentId: curAgents.length === 1 && nextTeams.length === 0 ? curAgents[0] : null,
+          activeTeamId: nextTeams.length === 1 && curAgents.length === 0 ? nextTeams[0] : null,
+        };
+      });
+      if (s.rootPath && isTauriRuntime()) {
+        void tauriApi.persistChatSessions(s.rootPath, nextSessions);
+      }
+      return { chatSessions: nextSessions };
+    });
+  },
+
+  clearSessionAgentsAndTeams: () => {
+    set((s) => {
+      const nextSessions = s.chatSessions.map((sess) =>
+        sess.id === s.activeChatSessionId
+          ? {
+              ...sess,
+              activeAgentId: null,
+              activeTeamId: null,
+              selectedAgentIds: [],
+              selectedTeamIds: [],
+            }
+          : sess
+      );
+      if (s.rootPath && isTauriRuntime()) {
+        void tauriApi.persistChatSessions(s.rootPath, nextSessions);
+      }
+      return { chatSessions: nextSessions };
+    });
+  },
+
+  setQuotaLimitPrompt: (quotaLimitPrompt) => set({ quotaLimitPrompt }),
+
+  resolveQuotaLimitPrompt: async (resolution) => {
+    set({ quotaLimitPrompt: null });
+    if (isTauriRuntime()) {
+      try {
+        await tauriApi.resolveQuotaLimitPrompt(resolution);
+      } catch (err) {
+        get().showToast(formatIpcError(err), 'error');
+      }
+    }
+    if (resolution.action === 'continue' && resolution.provider && resolution.model) {
+      get().showToast(`Continuing on ${resolution.provider} / ${resolution.model}`, 'info');
+    } else {
+      get().showToast('Paused run with progress saved', 'info');
+    }
+  },
+
   refreshSwarmRuns: async () => {
     const root = get().rootPath;
     if (!root || !isTauriRuntime()) return;
@@ -5574,7 +6254,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         swarmRuns: [run, ...s.swarmRuns.filter((r) => r.id !== run.id)],
         activeSwarmId: run.id,
       }));
-      useLayoutStore.getState().setWorkspaceMode('swarm');
+      get().syncSwarmRunToCanvas(run, true);
+      useLayoutStore.getState().openPanel('swarm');
       get().showToast(`Team started (${run.tasks.length} agents)`, 'success');
       return run;
     } catch (err) {
@@ -5668,10 +6349,48 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  handleSwarmUpdated: (run) =>
+  syncSwarmRunToCanvas: (run, activate = false) => {
+    set((s) => {
+      const wfId = `wf-team-${run.id}`;
+      const wfName = `Team: ${run.title}`;
+      const teamGraph = buildCanvasGraphFromSwarmRun(run, s.agentPersonas);
+      const manifest = buildManifestFromSwarmRun(run);
+      const nowIso = new Date().toISOString();
+      const existing = s.workflows.find((w) => w.id === wfId);
+      const nextWf = existing
+        ? { ...existing, name: wfName, description: run.goal, graph: teamGraph, updatedAt: nowIso }
+        : {
+            id: wfId,
+            name: wfName,
+            description: run.goal,
+            createdAt: run.createdAt || nowIso,
+            updatedAt: nowIso,
+            graph: teamGraph,
+          };
+      const nextWorkflows = existing
+        ? s.workflows.map((w) => (w.id === wfId ? nextWf : w))
+        : [nextWf, ...s.workflows];
+      const shouldSelect = activate || s.activeWorkflowId === wfId;
+      const nextManifests = [
+        manifest,
+        ...s.runManifests.filter((m) => m.runId !== manifest.runId),
+      ].slice(0, 30);
+      return {
+        workflows: nextWorkflows,
+        activeWorkflowId: shouldSelect ? wfId : s.activeWorkflowId,
+        graph: shouldSelect ? teamGraph : s.graph,
+        spec: shouldSelect ? previewSpecClient(s.folderName || wfName, teamGraph, s.spec?.hash) : s.spec,
+        runManifests: nextManifests,
+      };
+    });
+  },
+
+  handleSwarmUpdated: (run) => {
     set((s) => ({
       swarmRuns: [run, ...s.swarmRuns.filter((r) => r.id !== run.id)].slice(0, 30),
-    })),
+    }));
+    get().syncSwarmRunToCanvas(run, false);
+  },
 
   openArtifact: (artifact) =>
     set((s) => {

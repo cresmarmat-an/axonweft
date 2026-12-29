@@ -99,7 +99,13 @@ export function ArtifactPreviewDrawer() {
   };
 
   return (
-    <aside className="w-[44%] min-w-[340px] max-w-[680px] h-full flex flex-col glass-dock-pane shadow-[-6px_0_18px_-6px_rgba(0,1,10,0.48)] overflow-hidden shrink-0">
+    <>
+      <div
+        aria-hidden="true"
+        onClick={closeArtifact}
+        className="absolute inset-0 z-[32] bg-black/18"
+      />
+      <aside className="absolute top-0 bottom-0 right-0 z-[34] w-[min(92%,560px)] min-w-[280px] h-full flex flex-col glass-floating-drawer-right overflow-hidden animate-drawer-right-in">
       <div className="h-11 px-3.5 flex items-center justify-between gap-2 shrink-0 bg-white/[0.02]">
         <div className="flex items-center gap-2 min-w-0">
           <Eye size={13} className="text-[var(--accent)] shrink-0" />
@@ -239,6 +245,7 @@ export function ArtifactPreviewDrawer() {
           </button>
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

@@ -1331,6 +1331,8 @@ mod tests {
             foreach_glob: None,
             batch_size: None,
             bound_folder: None,
+            agent_id: None,
+            team_id: None,
             run_state: NodeRunState::Idle,
         };
 

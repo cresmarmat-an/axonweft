@@ -1,6 +1,13 @@
 import { useLayoutStore } from '../store/layoutStore';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import type { ChatSession, FileEntry, ProviderDetection } from '../types/domain';
+import type {
+  AgentPersona,
+  ChatSession,
+  CustomTeam,
+  FileEntry,
+  ProviderDetection,
+  ProviderQuotaUsage,
+} from '../types/domain';
 
 /*
     Development-only browser preview hydrator (tree-shaken out of production
@@ -120,37 +127,9 @@ export function maybeHydrateDevPreview() {
   if (mode === 'start') {
     useWorkspaceStore.setState({
       initialized: true,
-      appVersion: '0.4.0',
+      appVersion: '0.4.1',
       globalConfig: baseGlobal,
       providers,
-      generalProjects: [
-        {
-          id: 'proj-notes',
-          name: 'Product Ideas & Docs',
-          slug: 'product-ideas',
-          path: '~/.axonweft/projects/product-ideas',
-          description: 'Specs, PDFs, and daily planning',
-          instructions: 'Keep answers clear and simple.',
-          iconColor: '#4ad8ff',
-          fileCount: 4,
-          pinnedUrls: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        {
-          id: 'proj-research',
-          name: 'AI Benchmarks',
-          slug: 'ai-benchmarks',
-          path: '~/.axonweft/projects/ai-benchmarks',
-          description: 'Model notes and comparisons',
-          instructions: '',
-          iconColor: '#32d78d',
-          fileCount: 2,
-          pinnedUrls: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ],
       rootPath: null,
     });
     return;
@@ -224,13 +203,62 @@ export function maybeHydrateDevPreview() {
     },
   ];
 
+  const toBase64Ascii = (raw: string): string =>
+    typeof window !== 'undefined' && typeof window.btoa === 'function'
+      ? window.btoa(raw)
+      : '';
+
+  const authDiagramSvg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">',
+    '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0a1628"/><stop offset="100%" stop-color="#071d32"/></linearGradient></defs>',
+    '<rect width="320" height="180" rx="10" fill="url(#bg)"/>',
+    '<rect x="16" y="54" width="76" height="58" rx="8" fill="#10253f" stroke="#38bdf8" stroke-width="1.5"/>',
+    '<text x="54" y="80" text-anchor="middle" fill="#e2f4ff" font-family="sans-serif" font-size="11" font-weight="600">Client</text>',
+    '<text x="54" y="96" text-anchor="middle" fill="#7dd3fc" font-family="monospace" font-size="9">Login.tsx</text>',
+    '<rect x="122" y="46" width="84" height="74" rx="8" fill="#1a243d" stroke="#fbbf24" stroke-width="1.5"/>',
+    '<text x="164" y="75" text-anchor="middle" fill="#fef3c7" font-family="sans-serif" font-size="11" font-weight="600">Nonce Guard</text>',
+    '<text x="164" y="93" text-anchor="middle" fill="#fcd34d" font-family="monospace" font-size="9">auth.rs</text>',
+    '<rect x="234" y="54" width="70" height="58" rx="8" fill="#0f2928" stroke="#34d399" stroke-width="1.5"/>',
+    '<text x="269" y="80" text-anchor="middle" fill="#d1fae5" font-family="sans-serif" font-size="11" font-weight="600">Store</text>',
+    '<text x="269" y="96" text-anchor="middle" fill="#6ee7b7" font-family="monospace" font-size="9">schema.ts</text>',
+    '<line x1="92" y1="83" x2="122" y2="83" stroke="#38bdf8" stroke-width="2"/>',
+    '<line x1="206" y1="83" x2="234" y2="83" stroke="#34d399" stroke-width="2"/>',
+    '<text x="160" y="26" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">TOKEN ROTATION FLOW</text>',
+    '</svg>',
+  ].join('');
+
+  const uiGlassMockupSvg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">',
+    '<defs><linearGradient id="gbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0b1526"/><stop offset="50%" stop-color="#0d2238"/><stop offset="100%" stop-color="#141830"/></linearGradient></defs>',
+    '<rect width="320" height="180" rx="10" fill="url(#gbg)"/>',
+    '<rect x="12" y="12" width="296" height="20" rx="5" fill="#172840"/>',
+    '<rect x="12" y="38" width="64" height="130" rx="6" fill="#122136" stroke="#38bdf8" stroke-opacity="0.4"/>',
+    '<rect x="82" y="38" width="144" height="84" rx="6" fill="#0f243b" stroke="#60a5fa" stroke-opacity="0.5"/>',
+    '<circle cx="122" cy="80" r="14" fill="#38bdf8" fill-opacity="0.28" stroke="#38bdf8"/>',
+    '<circle cx="186" cy="80" r="14" fill="#a78bfa" fill-opacity="0.28" stroke="#a78bfa"/>',
+    '<line x1="136" y1="80" x2="172" y2="80" stroke="#7dd3fc" stroke-width="1.8"/>',
+    '<rect x="82" y="128" width="144" height="40" rx="6" fill="#0e1b2d" stroke="#34d399" stroke-opacity="0.4"/>',
+    '<rect x="232" y="38" width="76" height="130" rx="6" fill="#162138" stroke="#f472b6" stroke-opacity="0.45"/>',
+    '</svg>',
+  ].join('');
+
   const files: FileEntry[] = [
     { path: 'src', name: 'src', isDir: true, depth: 0, isAxonweft: false },
     { path: 'src/App.tsx', name: 'App.tsx', isDir: false, depth: 1, isAxonweft: false },
     { path: 'src/index.css', name: 'index.css', isDir: false, depth: 1, isAxonweft: false },
+    { path: 'src/auth', name: 'auth', isDir: true, depth: 1, isAxonweft: false },
+    { path: 'src/auth/schema.ts', name: 'schema.ts', isDir: false, depth: 2, isAxonweft: false },
+    { path: 'src/pages', name: 'pages', isDir: true, depth: 1, isAxonweft: false },
+    { path: 'src/pages/Login.tsx', name: 'Login.tsx', isDir: false, depth: 2, isAxonweft: false },
+    { path: 'src/assets', name: 'assets', isDir: true, depth: 1, isAxonweft: false },
+    { path: 'src/assets/axonweft-icon.png', name: 'axonweft-icon.png', isDir: false, depth: 2, isAxonweft: false },
+    { path: 'src/assets/ui-glass-mockup.svg', name: 'ui-glass-mockup.svg', isDir: false, depth: 2, isAxonweft: false },
     { path: 'src/lib', name: 'lib', isDir: true, depth: 1, isAxonweft: false },
     { path: 'src/lib/appearance.ts', name: 'appearance.ts', isDir: false, depth: 2, isAxonweft: false },
+    { path: 'docs', name: 'docs', isDir: true, depth: 0, isAxonweft: false },
+    { path: 'docs/auth-flow-diagram.svg', name: 'auth-flow-diagram.svg', isDir: false, depth: 1, isAxonweft: false },
     { path: 'src-tauri', name: 'src-tauri', isDir: true, depth: 0, isAxonweft: false },
+    { path: 'src-tauri/src/auth.rs', name: 'auth.rs', isDir: false, depth: 1, isAxonweft: false },
     { path: 'src-tauri/src/voice.rs', name: 'voice.rs', isDir: false, depth: 1, isAxonweft: false },
     {
       path: 'src-tauri/src/backends/local_ai.rs',
@@ -300,13 +328,115 @@ export function App() {
       attachments: [],
       activitySteps: [
         {
-          kind: 'edit',
-          label: 'Updated src/checkout/flow.ts',
+          kind: 'read',
+          label: 'Read',
           target: 'src/checkout/flow.ts',
           status: 'done',
+          provider: 'claude',
+          model: 'claude-sonnet-5-5',
+        },
+        {
+          kind: 'edit',
+          label: 'Edit',
+          target: 'src/checkout/flow.ts',
+          status: 'done',
+          provider: 'codex',
+          model: 'gpt-6.3-astra',
         },
       ],
-      segments: [],
+      segments: [
+        {
+          id: 'seg-thought-1',
+          kind: 'thought' as const,
+          text: 'Check existing idempotency guard and split webhook verification into a dedicated stage.',
+          provider: 'claude',
+          model: 'claude-sonnet-5-5',
+        },
+        {
+          id: 'seg-tools-1',
+          kind: 'tools' as const,
+          provider: 'claude',
+          model: 'claude-sonnet-5-5',
+          steps: [
+            {
+              kind: 'read',
+              label: 'Read',
+              target: 'src/checkout/flow.ts',
+              status: 'done',
+              provider: 'claude',
+              model: 'claude-sonnet-5-5',
+            },
+            {
+              kind: 'edit',
+              label: 'Edit',
+              target: 'src/checkout/flow.ts',
+              status: 'done',
+              provider: 'codex',
+              model: 'gpt-6.3-astra',
+            },
+          ],
+        },
+        {
+          id: 'seg-text-1',
+          kind: 'text' as const,
+          text: [
+            'Done! I mapped the checkout flow with automatic retry safety and a clear webhook step. Click **Checkout Flow** below to preview or tweak the diagram live.',
+            '',
+            '```mermaid',
+            'graph TD',
+            '  A[Cart Summary] --> B[Validate Card]',
+            '  B --> C[Charge Payment]',
+            '  C --> D[Verify Webhook]',
+            '  D --> E[Order Receipt]',
+            '```',
+          ].join('\n'),
+        },
+      ],
+      flowRunCard: {
+        workflowId: 'wf-main',
+        workflowName: 'Auth Refresh Architecture',
+        status: 'verified',
+        totalDurationMs: 12000,
+        failedNodeId: null,
+        stages: [
+          {
+            nodeId: 'n-plan',
+            title: 'Design Auth Schema',
+            tag: 'ARCH',
+            provider: 'claude',
+            model: 'claude-opus-5-5',
+            status: 'verified',
+            durationMs: 2800,
+          },
+          {
+            nodeId: 'n-build-api',
+            title: 'Build Auth API',
+            tag: 'CODE',
+            provider: 'codex',
+            model: 'gpt-6.3-astra',
+            status: 'verified',
+            durationMs: 4100,
+          },
+          {
+            nodeId: 'n-build-ui',
+            title: 'Build Login UI',
+            tag: 'UI',
+            provider: 'antigravity',
+            model: 'gemini-4-neon-high',
+            status: 'verified',
+            durationMs: 3200,
+          },
+          {
+            nodeId: 'n-gate',
+            title: 'Verify Test Gate',
+            tag: 'GATE',
+            provider: 'gate',
+            model: 'shell',
+            status: 'verified',
+            durationMs: 1900,
+          },
+        ],
+      },
     },
   ];
 
@@ -434,18 +564,19 @@ export function App() {
     updatedAt: nowIso,
   };
 
-  if (mode === 'swarm') {
-    useWorkspaceStore.setState({ canvasSubView: 'team' });
-    useLayoutStore.getState().setWorkspaceMode('canvas');
-  } else if (mode === 'canvas') {
-    useWorkspaceStore.setState({ canvasSubView: 'graph' });
-    useLayoutStore.getState().setWorkspaceMode('canvas');
-  } else if (mode === 'review') {
-    useLayoutStore.getState().setWorkspaceMode('review');
+  if (mode === 'grid2x2') {
+    useLayoutStore.getState().applyPreset('grid2x2');
+  } else if (mode === 'team' || mode === 'swarm') {
+    useLayoutStore.getState().applyPreset('swarm');
+  } else if (mode === 'memory') {
+    useLayoutStore.getState().applyPreset('default');
+    useLayoutStore.getState().openPanel('memory');
   } else if (mode === 'build') {
-    useLayoutStore.getState().setWorkspaceMode('build');
+    useLayoutStore.getState().applyPreset('build');
+  } else if (mode === 'canvas' || mode === 'quota') {
+    useLayoutStore.getState().applyPreset('default');
   } else {
-    useLayoutStore.getState().setWorkspaceMode('chat');
+    useLayoutStore.getState().applyPreset('default');
   }
 
   const demoGraph = {
@@ -536,11 +667,172 @@ export function App() {
     ],
   };
 
+  const demoPersonas: AgentPersona[] = [
+    {
+      id: 'architect',
+      name: 'Architect',
+      role: 'Plan & Design',
+      color: '#4ad8ff',
+      description: 'Plans file scope, interfaces, and architecture.',
+      systemPrompt: 'Inspect the codebase and map minimal, exact edits before coding.',
+      roleSlot: 'architect',
+      providerId: 'claude',
+      model: 'claude-opus-5-5',
+      readOnly: true,
+      allowedPaths: [],
+      pinnedSkills: [],
+      scope: 'global',
+      builtIn: true,
+    },
+    {
+      id: 'frontend',
+      name: 'UI Builder',
+      role: 'Frontend & UX',
+      color: '#38bdf8',
+      description: 'Builds responsive Liquid Glass UI screens and motion.',
+      systemPrompt: 'Keep UI components clean, responsive, and zero-border.',
+      roleSlot: 'coder',
+      providerId: 'antigravity',
+      model: 'gemini-4-neon-high',
+      readOnly: false,
+      allowedPaths: ['src/**'],
+      pinnedSkills: [],
+      scope: 'global',
+      builtIn: true,
+    },
+    {
+      id: 'backend',
+      name: 'Backend Builder',
+      role: 'API & Logic',
+      color: '#34d399',
+      description: 'Implements Rust backend logic, IPC commands, and tests.',
+      systemPrompt: 'Write safe, tested Rust and TypeScript contracts with explicit error handling.',
+      roleSlot: 'coder',
+      providerId: 'codex',
+      model: 'gpt-6.3-astra',
+      readOnly: false,
+      allowedPaths: ['src-tauri/**'],
+      pinnedSkills: [],
+      scope: 'global',
+      builtIn: true,
+    },
+    {
+      id: 'qa',
+      name: 'QA Tester',
+      role: 'Tests & Verification',
+      color: '#fbbf24',
+      description: 'Runs compiler, typecheck, and unit tests.',
+      systemPrompt: 'Verify builds and unit tests cleanly and report concrete output.',
+      roleSlot: 'fast',
+      providerId: 'local_ai',
+      model: 'gemma-4-E2B-it-Q8_0',
+      readOnly: false,
+      allowedPaths: [],
+      pinnedSkills: [],
+      verifyCommand: 'npm test',
+      scope: 'global',
+      builtIn: true,
+    },
+  ];
+
+  const demoTeams: CustomTeam[] = [
+    {
+      id: 'feature-team',
+      name: 'Feature Team',
+      description: 'Architect plans, UI Builder implements, QA Tester verifies.',
+      color: '#4ad8ff',
+      agentIds: ['architect', 'frontend', 'qa'],
+      sharedInstructions: 'Keep UI borderless with 5px radius and verify every change.',
+      useWorktrees: true,
+      scope: 'global',
+      builtIn: true,
+    },
+    {
+      id: 'rust-systems-squad',
+      name: 'Rust Systems Squad',
+      description: 'Custom team for backend architecture, memory safety, and cargo tests.',
+      color: '#34d399',
+      agentIds: ['architect', 'backend', 'qa'],
+      sharedInstructions: 'Avoid unwrap in production paths and run cargo test before finishing.',
+      defaultProvider: 'claude',
+      defaultModel: 'claude-sonnet-5-5',
+      useWorktrees: true,
+      verifyCommand: 'cargo test',
+      scope: 'project',
+      builtIn: false,
+    },
+  ];
+
+  const demoQuotas: Record<string, ProviderQuotaUsage> = {
+    claude: {
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      planTier: 'Max 20x',
+      fiveHour: { label: '5-hour limit', usedPercent: 18, resetsAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(), status: 'ok' },
+      weekly: { label: 'Weekly limit', usedPercent: 32, resetsAt: new Date(Date.now() + 4 * 86400 * 1000).toISOString(), status: 'ok' },
+      modelWeekly: null,
+      note: null,
+      fetchedAt: nowIso,
+    },
+    antigravity: {
+      provider: 'antigravity',
+      model: 'gemini-4-neon-high',
+      planTier: 'Pro',
+      fiveHour: { label: '5-hour limit', usedPercent: 12, resetsAt: new Date(Date.now() + 3 * 3600 * 1000).toISOString(), status: 'ok' },
+      weekly: { label: 'Weekly limit', usedPercent: 24, resetsAt: new Date(Date.now() + 5 * 86400 * 1000).toISOString(), status: 'ok' },
+      modelWeekly: null,
+      note: null,
+      fetchedAt: nowIso,
+    },
+    codex: {
+      provider: 'codex',
+      model: 'gpt-6.3-astra',
+      planTier: 'Plus',
+      fiveHour: { label: '5-hour limit', usedPercent: 44, resetsAt: new Date(Date.now() + 90 * 60 * 1000).toISOString(), status: 'ok' },
+      weekly: { label: 'Weekly limit', usedPercent: 61, resetsAt: new Date(Date.now() + 3 * 86400 * 1000).toISOString(), status: 'ok' },
+      modelWeekly: null,
+      note: null,
+      fetchedAt: nowIso,
+    },
+    local_ai: {
+      provider: 'local_ai',
+      model: 'gemma-4-E2B-it-Q8_0',
+      planTier: 'Local GPU',
+      fiveHour: null,
+      weekly: null,
+      modelWeekly: null,
+      note: 'Offline LM Studio endpoint (unlimited local tokens).',
+      fetchedAt: nowIso,
+    },
+  };
+
   useWorkspaceStore.setState({
     initialized: true,
-    appVersion: '0.4.0',
+    appVersion: '0.4.1',
     globalConfig: baseGlobal,
     providers,
+    agentPersonas: demoPersonas,
+    customTeams: demoTeams,
+    allProviderQuotas: demoQuotas,
+    quotaUsage: demoQuotas.claude,
+    quotaLimitPrompt:
+      mode === 'quota'
+        ? {
+            requestId: 'quota-preview-1',
+            source: 'canvas',
+            agentName: 'Backend Builder',
+            nodeId: 'n-build-api',
+            nodeTitle: 'Build Auth API',
+            swarmId: null,
+            taskId: null,
+            provider: 'claude',
+            model: 'claude-sonnet-5-5',
+            detail: '5-hour usage limit reached on Claude Code CLI. Switch models to continue cleanly from the last verified file state.',
+            resetsAt: 'Today 11:00 PM',
+            handoffSummary: 'Completed token rotation handler in src-tauri/src/auth.rs; remaining work is adding session revocation unit tests.',
+            touchedFiles: ['src-tauri/src/auth.rs', 'src/auth/schema.ts'],
+          }
+        : null,
     rootPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an\\axonweft',
     folderName: 'axonweft',
     parentPath: 'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an',
@@ -556,8 +848,97 @@ export function App() {
         updatedAt: nowIso,
         graph: demoGraph,
       },
+      {
+        id: 'wf-billing',
+        name: 'Billing Webhook Pipeline',
+        description: 'Validate Stripe events, update ledger, and verify idempotency',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        graph: {
+          ...demoGraph,
+          nodes: demoGraph.nodes.slice(0, 2),
+          edges: demoGraph.edges.slice(0, 1),
+        },
+      },
     ],
     activeWorkflowId: 'wf-main',
+    scopedNodeId: mode === 'canvas' ? 'n-build-api' : null,
+    runManifests: [
+      {
+        runId: 'run-demo-1',
+        workflowId: 'wf-main',
+        workflowName: 'Auth Refresh Architecture',
+        startedAt: nowIso,
+        completedAt: nowIso,
+        specHash: 'demo-spec-hash',
+        gitHeadBefore: 'a1b2c3d',
+        gitHeadAfter: 'e4f5a6b',
+        status: 'verified',
+        totalDurationMs: 12000,
+        totalEstimatedTokens: 21400,
+        totalEstimatedCostUsd: 0,
+        manifestSha256: 'demo-manifest-sha',
+        nodes: [
+          {
+            nodeId: 'n-plan',
+            title: 'Design Auth Schema',
+            executionKind: 'ai',
+            provider: 'claude',
+            model: 'claude-opus-5-5',
+            status: 'verified',
+            durationMs: 2800,
+            estimatedTokens: 4800,
+            estimatedCostUsd: 0,
+            touchedFiles: ['src/auth/schema.ts'],
+            outputExcerpt: 'Locked token rotation schema and nonce fields.',
+            guardrailViolations: [],
+          },
+          {
+            nodeId: 'n-build-api',
+            title: 'Build Auth API',
+            executionKind: 'critic',
+            provider: 'codex',
+            model: 'gpt-6.3-astra',
+            status: 'verified',
+            durationMs: 4100,
+            estimatedTokens: 8900,
+            estimatedCostUsd: 0,
+            touchedFiles: ['src-tauri/src/auth.rs'],
+            outputExcerpt: 'Added refresh rotation handler and revocation store.',
+            guardrailViolations: [],
+          },
+          {
+            nodeId: 'n-build-ui',
+            title: 'Build Login UI',
+            executionKind: 'ai',
+            provider: 'antigravity',
+            model: 'gemini-4-neon-high',
+            status: 'verified',
+            durationMs: 3200,
+            estimatedTokens: 7700,
+            estimatedCostUsd: 0,
+            touchedFiles: ['src/pages/Login.tsx'],
+            outputExcerpt: 'Wired session status banner and refresh hook.',
+            guardrailViolations: [],
+          },
+          {
+            nodeId: 'n-gate',
+            title: 'Verify Test Gate',
+            executionKind: 'gate',
+            provider: 'gate',
+            model: 'shell',
+            status: 'verified',
+            durationMs: 1900,
+            estimatedTokens: 0,
+            estimatedCostUsd: 0,
+            verifyExitCode: 0,
+            touchedFiles: [],
+            outputExcerpt: '42 vitest passed, 90 cargo tests passed.',
+            guardrailViolations: [],
+          },
+        ],
+      },
+    ],
     wirePackets: {
       'e-1': {
         id: 'pkt-demo-1',
@@ -580,14 +961,118 @@ export function App() {
         id: 'fact-demo-1',
         statement: 'All token mutations must validate rotation nonce before writing session rows.',
         category: 'security',
-        linkedFiles: ['src-tauri/src/auth.rs'],
+        linkedFiles: ['src-tauri/src/auth.rs', 'src/auth/schema.ts'],
         fileHashes: {},
         stale: false,
         staleReason: null,
         createdAt: nowIso,
         author: 'architect',
       },
+      {
+        id: 'fact-demo-2',
+        statement: 'All floating drawers must overlay with 0px layout shift and zero 1px outline borders.',
+        category: 'ui',
+        linkedFiles: ['src/index.css', 'src/App.tsx'],
+        fileHashes: {},
+        stale: false,
+        staleReason: null,
+        createdAt: nowIso,
+        author: 'frontend',
+      },
     ],
+    projectMemory: {
+      schemaVersion: '1.0',
+      overview:
+        'Axonweft coordinates multi-CLI AI agents on a visual DAG Canvas with isolated Git worktrees, deterministic verification gates, and shared cross-model project memory.',
+      conventions: [
+        'Use Space Grotesk across UI and code surfaces with 5px default radius',
+        'Separate pure graph/layout helpers from side-effectful IPC calls',
+        'Verify both frontend Vitest and Rust cargo test before release',
+      ],
+      tasks: [
+        {
+          id: 'mt-1',
+          title: 'Add rotation nonce check to session store',
+          status: 'done',
+          ownerModel: 'claude-opus-5-5',
+          updatedAt: nowIso,
+        },
+        {
+          id: 'mt-2',
+          title: 'Wire H-frame 4-zone docking sashes',
+          status: 'done',
+          ownerModel: 'claude-sonnet-5-5',
+          updatedAt: nowIso,
+        },
+        {
+          id: 'mt-3',
+          title: 'Add WebView2 voice fallback telemetry',
+          status: 'in_progress',
+          ownerModel: 'gpt-6.3-astra',
+          updatedAt: nowIso,
+        },
+      ],
+      decisions: [
+        {
+          id: 'dec-1',
+          summary: 'Store refresh tokens hashed with single-use rotation nonces in src-tauri/src/auth.rs',
+          rationale: 'Prevents replay attacks if an expired refresh payload is intercepted.',
+          authorModel: 'claude / claude-opus-5-5',
+          linkedFiles: ['src-tauri/src/auth.rs', 'src/auth/schema.ts', 'docs/auth-flow-diagram.svg'],
+          timestamp: nowIso,
+        },
+        {
+          id: 'dec-2',
+          summary: 'Use H-frame 4-zone docking with non-space-taking floating overlay drawers',
+          rationale: 'Keeps Left and Right columns full height while preventing panel squeeze when drawers open.',
+          authorModel: 'claude / claude-sonnet-5-5',
+          linkedFiles: ['src/index.css', 'src/assets/ui-glass-mockup.svg'],
+          timestamp: nowIso,
+        },
+        {
+          id: 'dec-3',
+          summary: 'Route deterministic verify gates through shell commands without spending LLM tokens',
+          rationale: 'Cuts latency and ensures reproducible pass/fail exit codes on Canvas stages.',
+          authorModel: 'codex / gpt-6.3-astra',
+          linkedFiles: [],
+          timestamp: nowIso,
+        },
+      ],
+      taggedFiles: ['src/assets/axonweft-icon.png', 'docs/auth-flow-diagram.svg'],
+      recentTurns: [
+        {
+          id: 'rt-1',
+          timestamp: nowIso,
+          sessionTitle: 'Auth Refresh Architecture',
+          provider: 'claude',
+          model: 'claude-opus-5-5',
+          role: 'architect',
+          summary: 'Locked refresh token schema and nonce validation contract',
+          touchedFiles: ['src/auth/schema.ts', 'docs/auth-flow-diagram.svg'],
+        },
+        {
+          id: 'rt-2',
+          timestamp: nowIso,
+          sessionTitle: 'Auth Refresh Architecture',
+          provider: 'codex',
+          model: 'gpt-6.3-astra',
+          role: 'coder',
+          summary: 'Implemented token rotation and revocation handler in Rust backend',
+          touchedFiles: ['src-tauri/src/auth.rs'],
+        },
+        {
+          id: 'rt-3',
+          timestamp: nowIso,
+          sessionTitle: 'Minimal UI Overhaul',
+          provider: 'antigravity',
+          model: 'gemini-4-neon-high',
+          role: 'coder',
+          summary: 'Wired Login session status banner and Liquid Glass surface updates',
+          touchedFiles: ['src/pages/Login.tsx', 'src/index.css', 'src/assets/ui-glass-mockup.svg'],
+        },
+      ],
+      updatedAt: nowIso,
+    },
     gitStatus: {
       isRepo: true,
       branch: 'main',
@@ -689,11 +1174,92 @@ export function App() {
           '/* Primary Windows SAPI desktop speech-to-text engine with real-time AudioLevel meter */\npub struct VoiceDictationManager {\n    active: Arc<Mutex<Option<ActiveVoiceSession>>>,\n}\n',
         truncated: false,
       },
+      'src-tauri/src/auth.rs': {
+        path: 'src-tauri/src/auth.rs',
+        name: 'auth.rs',
+        isExternal: false,
+        mimeType: 'text/plain',
+        kind: 'text',
+        byteSize: 312,
+        base64Data: null,
+        textContent:
+          'pub fn rotate_refresh_token(store: &mut SessionStore, nonce: &str) -> Result<SessionToken, AuthError> {\n    store.verify_single_use_nonce(nonce)?;\n    store.issue_hashed_session_token()\n}\n',
+        truncated: false,
+      },
+      'src/auth/schema.ts': {
+        path: 'src/auth/schema.ts',
+        name: 'schema.ts',
+        isExternal: false,
+        mimeType: 'text/typescript',
+        kind: 'text',
+        byteSize: 245,
+        base64Data: null,
+        textContent:
+          'export interface SessionTokenRecord {\n  refreshTokenHash: string;\n  rotationNonce: string;\n  issuedAt: string;\n}\n',
+        truncated: false,
+      },
+      'src/pages/Login.tsx': {
+        path: 'src/pages/Login.tsx',
+        name: 'Login.tsx',
+        isExternal: false,
+        mimeType: 'text/typescript',
+        kind: 'text',
+        byteSize: 268,
+        base64Data: null,
+        textContent:
+          'export function LoginBanner({ status }: { status: SessionStatus }) {\n  return <div className="glass-pill px-3 py-1.5">{status.label}</div>;\n}\n',
+        truncated: false,
+      },
+      'src/index.css': {
+        path: 'src/index.css',
+        name: 'index.css',
+        isExternal: false,
+        mimeType: 'text/css',
+        kind: 'text',
+        byteSize: 210,
+        base64Data: null,
+        textContent:
+          '.glass-floating-drawer {\n  backdrop-filter: blur(38px) saturate(215%);\n  transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n',
+        truncated: false,
+      },
+      'docs/auth-flow-diagram.svg': {
+        path: 'docs/auth-flow-diagram.svg',
+        name: 'auth-flow-diagram.svg',
+        isExternal: false,
+        mimeType: 'image/svg+xml',
+        kind: 'image',
+        byteSize: authDiagramSvg.length,
+        base64Data: toBase64Ascii(authDiagramSvg),
+        textContent: null,
+        truncated: false,
+      },
+      'src/assets/ui-glass-mockup.svg': {
+        path: 'src/assets/ui-glass-mockup.svg',
+        name: 'ui-glass-mockup.svg',
+        isExternal: false,
+        mimeType: 'image/svg+xml',
+        kind: 'image',
+        byteSize: uiGlassMockupSvg.length,
+        base64Data: toBase64Ascii(uiGlassMockupSvg),
+        textContent: null,
+        truncated: false,
+      },
+      'src/assets/axonweft-icon.png': {
+        path: 'src/assets/axonweft-icon.png',
+        name: 'axonweft-icon.png',
+        isExternal: false,
+        mimeType: 'image/png',
+        kind: 'image',
+        byteSize: 275660,
+        base64Data: null,
+        textContent: null,
+        truncated: false,
+      },
     },
     config: {
       schemaVersion: '1.0',
       defaultProvider: 'claude',
-      defaultModel: 'claude-sonnet-5-5',
+      defaultModel: 'claude-haiku-5-5',
       effort: 'High',
       approvalMode: 'default',
       executionMode: 'dag',

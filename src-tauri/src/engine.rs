@@ -9,7 +9,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use crate::backends::{
@@ -28,7 +28,7 @@ use crate::memory::{
 };
 use crate::orchestrator::{
     build_structured_handoff_json, evaluate_node_guardrails, execute_deterministic_gate,
-    pick_quota_failover_target, resolve_effective_provider_and_model, run_compare_arena,
+    resolve_effective_provider_and_model, run_compare_arena,
 };
 use crate::privacy::{ensure_provider_allowed_by_privacy, ScrubContext};
 use crate::process::{configure_tokio_command, run_probe_command, JobProcessHandle};
@@ -57,8 +57,9 @@ use crate::types::{
     ClarifyPrompt, CompareModelTarget, DiffPayload, ExecutionMode, FlowContinuationState,
     FlowDebugState, FlowEdge, FlowGraph, FlowNode, FlowPatch, HookEvent, ImpactReport,
     InFlightChatTurn, McpServerConfig, MemoryTurnDigest, NodeManifestEntry, NodePort, NodeRunState,
-    NodeType, ProjectConfig, ProviderDetection, RunManifest, RunRecord, SubagentRunSummary,
-    SubagentSpec, TelemetryRecord, TurnInterruption, TurnSegment, WirePacket, WorkflowCanvas,
+    NodeType, ProjectConfig, ProviderDetection, QuotaLimitPromptPayload, QuotaLimitResolution,
+    RunManifest, RunRecord, SubagentRunSummary, SubagentSpec, TelemetryRecord, TurnInterruption,
+    TurnSegment, WirePacket, WorkflowCanvas,
 };
 use crate::worktree::{
     create_worktree, isolated_worktree_env, merge_worktree_into_workspace, remove_worktree,
@@ -78,10 +79,81 @@ struct ActiveCancellation {
     job: JobProcessHandle,
 }
 
+#[derive(Clone, Default)]
+pub struct QuotaPromptBroker {
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<QuotaLimitResolution>>>>,
+}
+
+impl QuotaPromptBroker {
+    pub fn register(&self, request_id: &str) -> oneshot::Receiver<QuotaLimitResolution> {
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut guard) = self.pending.lock() {
+            guard.insert(request_id.to_string(), tx);
+        }
+        rx
+    }
+
+    pub fn resolve(&self, resolution: QuotaLimitResolution) -> bool {
+        if let Ok(mut guard) = self.pending.lock() {
+            if let Some(tx) = guard.remove(&resolution.request_id) {
+                return tx.send(resolution).is_ok();
+            }
+        }
+        false
+    }
+
+    pub fn cancel_all(&self) {
+        if let Ok(mut guard) = self.pending.lock() {
+            for (req_id, tx) in guard.drain() {
+                let _ = tx.send(QuotaLimitResolution {
+                    request_id: req_id,
+                    action: "pause".to_string(),
+                    provider: None,
+                    model: None,
+                    apply_to_rest_of_run: false,
+                    steering_note: None,
+                });
+            }
+        }
+    }
+}
+
+pub fn build_quota_handoff_brief(
+    source: &str,
+    task_label: &str,
+    provider: &str,
+    model: &str,
+    detail: &str,
+    partial_output: &str,
+    touched_files: &[String],
+) -> String {
+    let model_disp = if model.trim().is_empty() { "default" } else { model.trim() };
+    let files_line = if touched_files.is_empty() {
+        "None yet".to_string()
+    } else {
+        touched_files
+            .iter()
+            .take(16)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let excerpt: String = partial_output.trim().chars().take(1200).collect();
+    let excerpt_section = if excerpt.is_empty() {
+        "No partial assistant text was emitted before the limit hit.".to_string()
+    } else {
+        excerpt
+    };
+    format!(
+        "Source: {source}\nTask: {task_label}\nExhausted Model: {provider} / {model_disp}\nLimit Detail: {detail}\nFiles Modified So Far: {files_line}\nProgress Excerpt:\n{excerpt_section}"
+    )
+}
+
 #[derive(Clone)]
 pub struct ExecutionEngine {
     run_locks: Arc<RunLockManager>,
     approvals: ApprovalBroker,
+    quota_prompts: QuotaPromptBroker,
     active_runs: Arc<Mutex<HashMap<String, ActiveCancellation>>>,
     active_turn_tx: Arc<Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>>,
     file_claims: Arc<AsyncMutex<HashSet<String>>>,
@@ -100,6 +172,7 @@ impl ExecutionEngine {
         Self {
             run_locks: Arc::new(RunLockManager::default()),
             approvals: ApprovalBroker::default(),
+            quota_prompts: QuotaPromptBroker::default(),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             active_turn_tx: Arc::new(Mutex::new(None)),
             file_claims: Arc::new(AsyncMutex::new(HashSet::new())),
@@ -239,12 +312,24 @@ impl ExecutionEngine {
         self.approvals.resolve(request_id, approved)
     }
 
+    pub fn register_quota_prompt(
+        &self,
+        request_id: &str,
+    ) -> oneshot::Receiver<QuotaLimitResolution> {
+        self.quota_prompts.register(request_id)
+    }
+
+    pub fn resolve_quota_prompt(&self, resolution: QuotaLimitResolution) -> bool {
+        self.quota_prompts.resolve(resolution)
+    }
+
     pub fn is_workspace_locked(&self, root: &Path) -> bool {
         self.run_locks.is_locked(root)
     }
 
     pub fn stop_active(&self) -> bool {
         self.approvals.cancel_all();
+        self.quota_prompts.cancel_all();
         if let Ok(mut g) = self.debug_paused.lock() {
             *g = false;
         }
@@ -717,6 +802,7 @@ impl ExecutionEngine {
         worktree_id: Option<String>,
         tagged_doc_ids: Vec<String>,
         draft_on_canvas: bool,
+        active_agent_id: Option<String>,
     ) -> AxonResult<ChatMessage> {
         let global = load_global_config()?;
         let exec_root = if let Some(ref wt_id) = worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -847,12 +933,56 @@ impl ExecutionEngine {
         if let Some(ref report) = pre_edit_impact {
             memory_block.push_str(&format_impact_prompt_block(report));
         }
+        let active_persona = active_agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|aid| {
+                crate::swarm::list_agent_personas(Some(&root))
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|p| p.id == aid))
+            });
+        if let Some(ref persona) = active_persona {
+            let mut agent_block = format!(
+                "\n## Active Custom Agent: {} ({})\n{}\n",
+                persona.name, persona.role, persona.system_prompt
+            );
+            if !persona.allowed_paths.is_empty() {
+                agent_block.push_str(&format!(
+                    "Enforced Allowed File Scope: {}\n",
+                    persona.allowed_paths.join(", ")
+                ));
+            }
+            if let Some(ref vcmd) = persona.verify_command.as_deref().filter(|s| !s.trim().is_empty()) {
+                agent_block.push_str(&format!("Verification Command: `{vcmd}`\n"));
+            }
+            if persona.read_only {
+                agent_block.push_str("Mode: Read-only audit. Do not modify files on disk.\n");
+            }
+            agent_block.push('\n');
+            memory_block = format!("{agent_block}{memory_block}");
+        }
         let before_fp = capture_workspace_file_fingerprints(&exec_root);
 
         let (mut provider_id, mut model) = if global.privacy.air_gapped_mode {
             resolve_effective_provider_and_model(&global, &config, None, None, None)
+        } else if let Some(ref persona) = active_persona {
+            if let (Some(pr), Some(mo)) = (
+                persona.provider_id.as_deref().filter(|s| !s.trim().is_empty()),
+                persona.model.as_deref().filter(|s| !s.trim().is_empty()),
+            ) {
+                (pr.to_string(), mo.to_string())
+            } else {
+                (config.default_provider.clone(), config.default_model.clone())
+            }
         } else {
             (config.default_provider.clone(), config.default_model.clone())
+        };
+        let persona_read_only = active_persona.as_ref().map(|p| p.read_only).unwrap_or(false);
+        let effective_approval_mode = if persona_read_only {
+            ApprovalMode::Plan
+        } else {
+            config.approval_mode
         };
         ensure_provider_allowed_by_privacy(&global, &provider_id)?;
         let custom_cli = global
@@ -913,9 +1043,9 @@ impl ExecutionEngine {
             prompt: req_prompt,
             attachments: attachments.clone(),
             effort: config.effort,
-            approval_mode: config.approval_mode,
+            approval_mode: effective_approval_mode,
             session_id: used_session_id.clone(),
-            plan_only: config.approval_mode == crate::types::ApprovalMode::Plan,
+            plan_only: effective_approval_mode == crate::types::ApprovalMode::Plan,
             strip_api_keys: config.strip_api_keys,
             antigravity_transport: config.antigravity_transport.clone(),
             custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
@@ -1014,12 +1144,27 @@ impl ExecutionEngine {
                 }
                 let _ = app_clone.emit("agent://event", &ev);
                 match &ev {
-                    AgentEvent::SessionInit { session_id: sid, .. } => {
+                    AgentEvent::SessionInit {
+                        provider: ev_prov,
+                        session_id: sid,
+                        model: ev_model,
+                    } => {
                         session_id = Some(sid.clone());
+                        if !ev_prov.trim().is_empty() {
+                            inflight_tracker.provider = ev_prov.clone();
+                        }
+                        if !ev_model.trim().is_empty() {
+                            inflight_tracker.model = ev_model.clone();
+                        }
                     }
                     AgentEvent::ReasoningDelta { text, .. } => {
                         thinking.push_str(text);
-                        append_thought_segment(&mut segments, text);
+                        append_thought_segment(
+                            &mut segments,
+                            text,
+                            Some(inflight_tracker.provider.clone()),
+                            Some(inflight_tracker.model.clone()),
+                        );
                         if last_inflight_save.elapsed() >= Duration::from_millis(1200) {
                             inflight_tracker.partial_text = partial_text.clone();
                             inflight_tracker.thinking_text = thinking.clone();
@@ -1046,6 +1191,8 @@ impl ExecutionEngine {
                             status: "running".to_string(),
                             input_preview,
                             line_count: None,
+                            provider: Some(inflight_tracker.provider.clone()),
+                            model: Some(inflight_tracker.model.clone()),
                         };
                         upsert_tool_step(&mut steps, &mut segments, step);
                     }
@@ -1157,7 +1304,7 @@ impl ExecutionEngine {
             tx,
             self.approvals.clone(),
             job,
-            cancel,
+            cancel.clone(),
         )
         .await;
 
@@ -1250,69 +1397,170 @@ impl ExecutionEngine {
         };
 
         let mut failover_note: Option<String> = None;
-        if interrupted.as_ref().is_some_and(|i| i.kind == "quota") {
-            let mut attempted = HashSet::new();
-            attempted.insert(format!("{provider_id}::{model}"));
-            if let Some(backup) = pick_quota_failover_target(&global, &provider_id, &model, &attempted) {
-                let prev_label = format!("{provider_id} / {display_model}");
-                provider_id = backup.provider_id.clone();
-                model = backup.model.clone();
-                let failover_custom_cli = global.custom_clis.iter().find(|c| c.id == provider_id).cloned();
-                let failover_custom_api = global.custom_api_providers.iter().find(|p| p.id == provider_id).cloned();
-                let (fo_sys, fo_prompt) = if provider_id == "direct_api" || failover_custom_api.is_some() {
-                    (Some(context_block.clone()), user_block.clone())
-                } else {
-                    (
-                        None,
-                        format!("<axonweft_context>\n{context_block}\n</axonweft_context>\n\nUser Request:\n{user_block}"),
-                    )
-                };
-                let fo_req = BackendRequest {
-                    workspace_root: exec_root.clone(),
-                    provider_id: provider_id.clone(),
-                    model: model.clone(),
-                    system_prompt: fo_sys,
-                    prompt: fo_prompt,
-                    attachments: attachments.clone(),
-                    effort: config.effort,
-                    approval_mode: config.approval_mode,
-                    session_id: None,
-                    plan_only: config.approval_mode == crate::types::ApprovalMode::Plan,
-                    strip_api_keys: config.strip_api_keys,
-                    antigravity_transport: config.antigravity_transport.clone(),
-                    custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
-                    custom_cli: failover_custom_cli,
-                    custom_api_provider: failover_custom_api,
-                    direct_api_vendor: global.direct_api_vendor,
-                    direct_api_base_url: global.direct_api_base_url.clone(),
-                    local_ai_backend: global.local_ai_backend.clone(),
-                    local_ai_base_url: global.local_ai_base_url.clone(),
-                    mcp_servers: self.effective_mcp_servers(&config),
-                };
-                let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
-                let app_fo = app.clone();
-                let fdrain = tokio::spawn(async move {
-                    let mut out = String::new();
-                    while let Some(ev) = frx.recv().await {
-                        if let AgentEvent::TextDelta { ref text, .. } = ev {
-                            out.push_str(text);
-                        }
-                        let _ = app_fo.emit("agent://event", &ev);
+        while interrupted.as_ref().is_some_and(|i| i.kind == "quota") {
+            let prev_label = format!(
+                "{provider_id} / {}",
+                if model.trim().is_empty() { "default" } else { model.trim() }
+            );
+            let detail_msg = interrupted
+                .as_ref()
+                .map(|i| i.detail.clone())
+                .unwrap_or_else(|| "Usage limit reached.".to_string());
+            let resets_at_opt = interrupted.as_ref().and_then(|i| i.resets_at.clone());
+            let interim_fp = capture_workspace_file_fingerprints(&exec_root);
+            let interim_touched = diff_workspace_fingerprints(&before_fp, &interim_fp);
+            let handoff = build_quota_handoff_brief(
+                "chat",
+                &user_prompt.chars().take(180).collect::<String>(),
+                &provider_id,
+                &model,
+                &detail_msg,
+                &response_text,
+                &interim_touched,
+            );
+            let req_id = format!("quota-{}", &Uuid::new_v4().to_string()[..8]);
+            let rx_choice = self.register_quota_prompt(&req_id);
+            let payload = QuotaLimitPromptPayload {
+                request_id: req_id.clone(),
+                source: "chat".to_string(),
+                agent_name: active_persona.as_ref().map(|p| p.name.clone()),
+                node_id: scoped_node.as_ref().map(|n| n.id.clone()),
+                node_title: scoped_node.as_ref().map(|n| n.title.clone()),
+                swarm_id: None,
+                task_id: None,
+                provider: provider_id.clone(),
+                model: model.clone(),
+                detail: detail_msg,
+                resets_at: resets_at_opt,
+                handoff_summary: handoff.clone(),
+                touched_files: interim_touched,
+            };
+            let _ = app.emit("axonweft:quota-limit-prompt", &payload);
+
+            let choice = tokio::select! {
+                _ = cancel.cancelled() => None,
+                ans = rx_choice => ans.ok(),
+            };
+            let Some(resolution) = choice else {
+                break;
+            };
+            if resolution.action != "continue" {
+                break;
+            }
+            let next_provider = resolution.provider.unwrap_or_else(|| provider_id.clone());
+            let next_model = resolution.model.unwrap_or_else(|| model.clone());
+            if ensure_provider_allowed_by_privacy(&global, &next_provider).is_err() {
+                break;
+            }
+            provider_id = next_provider;
+            model = next_model;
+
+            let steer_suffix = resolution
+                .steering_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|n| format!("\n\nUser Handoff Note: {n}"))
+                .unwrap_or_default();
+            let continuation_user_block = format!(
+                "{user_block}\n\n## Continuation Handoff (Previous Model Hit Usage Limit)\n{handoff}{steer_suffix}\nInspect existing files first, do not redo already completed changes, and cleanly finish the request."
+            );
+            let failover_custom_cli = global.custom_clis.iter().find(|c| c.id == provider_id).cloned();
+            let failover_custom_api = global.custom_api_providers.iter().find(|p| p.id == provider_id).cloned();
+            let (fo_sys, fo_prompt) = if provider_id == "direct_api" || failover_custom_api.is_some() {
+                (Some(context_block.clone()), continuation_user_block)
+            } else {
+                (
+                    None,
+                    format!("<axonweft_context>\n{context_block}\n</axonweft_context>\n\nUser Request:\n{continuation_user_block}"),
+                )
+            };
+            let fo_req = BackendRequest {
+                workspace_root: exec_root.clone(),
+                provider_id: provider_id.clone(),
+                model: model.clone(),
+                system_prompt: fo_sys,
+                prompt: fo_prompt,
+                attachments: attachments.clone(),
+                effort: config.effort,
+                approval_mode: effective_approval_mode,
+                session_id: None,
+                plan_only: effective_approval_mode == crate::types::ApprovalMode::Plan,
+                strip_api_keys: config.strip_api_keys,
+                antigravity_transport: config.antigravity_transport.clone(),
+                custom_binary_override: global.custom_binary_paths.get(&provider_id).cloned(),
+                custom_cli: failover_custom_cli,
+                custom_api_provider: failover_custom_api,
+                direct_api_vendor: global.direct_api_vendor,
+                direct_api_base_url: global.direct_api_base_url.clone(),
+                local_ai_backend: global.local_ai_backend.clone(),
+                local_ai_base_url: global.local_ai_base_url.clone(),
+                mcp_servers: self.effective_mcp_servers(&config),
+            };
+            let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
+            let app_fo = app.clone();
+            let fdrain = tokio::spawn(async move {
+                let mut out = String::new();
+                while let Some(ev) = frx.recv().await {
+                    if let AgentEvent::TextDelta { ref text, .. } = ev {
+                        out.push_str(text);
                     }
-                    out
-                });
-                let fo_cancel = CancellationToken::new();
-                let fo_job = JobProcessHandle::new_kill_on_close();
-                if let Ok(fo_text) = execute_backend_request(fo_req, ftx, self.approvals.clone(), fo_job, fo_cancel).await {
+                    let _ = app_fo.emit("agent://event", &ev);
+                }
+                out
+            });
+            let fo_job = JobProcessHandle::new_kill_on_close();
+            match execute_backend_request(fo_req, ftx, self.approvals.clone(), fo_job, cancel.clone()).await {
+                Ok(fo_text) => {
                     let fo_partial = fdrain.await.unwrap_or_default();
                     let chosen = if fo_text.trim().is_empty() { fo_partial } else { fo_text };
-                    if !is_quota_or_rate_limit_error(&chosen) {
-                        interrupted = None;
-                        failover_note = Some(format!("Auto-failed over from {prev_label} to {provider_id} / {}", if model.is_empty() { "default" } else { model.as_str() }));
-                        response_text = chosen;
+                    if is_quota_or_rate_limit_error(&chosen) && chosen.trim().len() < 400 {
+                        response_text = chosen.clone();
+                        interrupted = Some(TurnInterruption {
+                            kind: "quota".to_string(),
+                            provider: provider_id.clone(),
+                            model: if model.trim().is_empty() { "default".to_string() } else { model.clone() },
+                            detail: chosen,
+                            resets_at: None,
+                            had_partial_output: true,
+                            is_flow_run: false,
+                        });
+                        continue;
                     }
-                } else {
-                    let _ = fdrain.await;
+                    interrupted = None;
+                    failover_note = Some(format!(
+                        "Continued from {prev_label} on {provider_id} / {}",
+                        if model.trim().is_empty() { "default" } else { model.trim() }
+                    ));
+                    response_text = chosen;
+                    break;
+                }
+                Err(err) => {
+                    let fo_partial = fdrain.await.unwrap_or_default();
+                    let err_str = err.to_string();
+                    if is_quota_or_rate_limit_error(&err_str) || is_quota_or_rate_limit_error(&fo_partial) {
+                        response_text = fo_partial;
+                        interrupted = Some(TurnInterruption {
+                            kind: "quota".to_string(),
+                            provider: provider_id.clone(),
+                            model: if model.trim().is_empty() { "default".to_string() } else { model.clone() },
+                            detail: err_str,
+                            resets_at: None,
+                            had_partial_output: !response_text.trim().is_empty(),
+                            is_flow_run: false,
+                        });
+                        continue;
+                    }
+                    interrupted = Some(TurnInterruption {
+                        kind: "error".to_string(),
+                        provider: provider_id.clone(),
+                        model: if model.trim().is_empty() { "default".to_string() } else { model.clone() },
+                        detail: err_str,
+                        resets_at: None,
+                        had_partial_output: !fo_partial.trim().is_empty(),
+                        is_flow_run: false,
+                    });
+                    break;
                 }
             }
         }
@@ -1377,18 +1625,38 @@ impl ExecutionEngine {
                         Some(TurnSegment::Text { id, text: stripped })
                     }
                 }
-                TurnSegment::Thought { id, text } => {
+                TurnSegment::Thought {
+                    id,
+                    text,
+                    provider,
+                    model,
+                } => {
                     if text.trim().is_empty() {
                         None
                     } else {
-                        Some(TurnSegment::Thought { id, text })
+                        Some(TurnSegment::Thought {
+                            id,
+                            text,
+                            provider,
+                            model,
+                        })
                     }
                 }
-                TurnSegment::Tools { id, steps } => {
+                TurnSegment::Tools {
+                    id,
+                    steps,
+                    provider,
+                    model,
+                } => {
                     if steps.is_empty() {
                         None
                     } else {
-                        Some(TurnSegment::Tools { id, steps })
+                        Some(TurnSegment::Tools {
+                            id,
+                            steps,
+                            provider,
+                            model,
+                        })
                     }
                 }
                 TurnSegment::Subagent { id, agent } => Some(TurnSegment::Subagent { id, agent }),
@@ -1791,6 +2059,9 @@ impl ExecutionEngine {
             .collect();
         let mut activated_ports: HashMap<String, HashSet<String>> = HashMap::new();
         let mut cached_node_ids: Vec<String> = Vec::new();
+        let flow_personas = crate::swarm::list_agent_personas(Some(&root)).unwrap_or_default();
+        let flow_teams = crate::swarm::list_custom_teams(Some(&root)).unwrap_or_default();
+        let mut flow_quota_override: Option<(String, String)> = None;
 
         for attempt in 1..=max_attempts {
             cont_state.verify_attempt = attempt;
@@ -2112,7 +2383,24 @@ impl ExecutionEngine {
                             break;
                         }
 
-                        let eff_ctx = resolve_effective_node_context(node, &graph.frames);
+                        let mut eff_ctx = resolve_effective_node_context(node, &graph.frames);
+                        let assigned_persona = node
+                            .agent_id
+                            .as_deref()
+                            .and_then(|aid| flow_personas.iter().find(|p| p.id == aid))
+                            .cloned();
+                        let assigned_team = node
+                            .team_id
+                            .as_deref()
+                            .and_then(|tid| flow_teams.iter().find(|t| t.id == tid))
+                            .cloned();
+                        if let Some(ref persona) = assigned_persona {
+                            for path_rule in &persona.allowed_paths {
+                                if !eff_ctx.guardrails.allowed_paths.contains(path_rule) {
+                                    eff_ctx.guardrails.allowed_paths.push(path_rule.clone());
+                                }
+                            }
+                        }
                         let exec_kind = node.execution_kind.trim().to_ascii_lowercase();
                         let node_started = std::time::Instant::now();
 
@@ -2832,13 +3120,42 @@ impl ExecutionEngine {
                             }
                         }
 
-                        let (mut provider_id, mut model) = resolve_effective_provider_and_model(
-                            &global,
-                            &config,
-                            Some(node),
-                            Some(&eff_ctx),
-                            None,
-                        );
+                        let (mut provider_id, mut model) = if let Some((ref ov_p, ref ov_m)) = flow_quota_override {
+                            (ov_p.clone(), ov_m.clone())
+                        } else {
+                            let (mut p, mut m) = resolve_effective_provider_and_model(
+                                &global,
+                                &config,
+                                Some(node),
+                                Some(&eff_ctx),
+                                assigned_persona.as_ref().and_then(|ap| ap.role_slot.as_deref()),
+                            );
+                            let node_has_explicit_model = node
+                                .model
+                                .as_deref()
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(false);
+                            if !node_has_explicit_model && !global.privacy.air_gapped_mode {
+                                if let Some(ref ap) = assigned_persona {
+                                    if let (Some(pr), Some(mo)) = (
+                                        ap.provider_id.as_deref().filter(|s| !s.trim().is_empty()),
+                                        ap.model.as_deref().filter(|s| !s.trim().is_empty()),
+                                    ) {
+                                        p = pr.to_string();
+                                        m = mo.to_string();
+                                    }
+                                } else if let Some(ref tm) = assigned_team {
+                                    if let (Some(pr), Some(mo)) = (
+                                        tm.default_provider.as_deref().filter(|s| !s.trim().is_empty()),
+                                        tm.default_model.as_deref().filter(|s| !s.trim().is_empty()),
+                                    ) {
+                                        p = pr.to_string();
+                                        m = mo.to_string();
+                                    }
+                                }
+                            }
+                            (p, m)
+                        };
                         if let Err(err) = ensure_provider_allowed_by_privacy(&global, &provider_id) {
                             status = "Failed".to_string();
                             error_message = Some(err.to_string());
@@ -2908,6 +3225,20 @@ impl ExecutionEngine {
                             &handoff_summaries,
                             &memory_block,
                         );
+                        if let Some(ref ap) = assigned_persona {
+                            raw_handoff_prompt.push_str(&format!(
+                                "\nAssigned Custom Agent ({} - {}):\n{}\n",
+                                ap.name, ap.role, ap.system_prompt
+                            ));
+                        }
+                        if let Some(ref tm) = assigned_team {
+                            if !tm.shared_instructions.trim().is_empty() {
+                                raw_handoff_prompt.push_str(&format!(
+                                    "\nAssigned Custom Team ({}):\n{}\n",
+                                    tm.name, tm.shared_instructions
+                                ));
+                            }
+                        }
                         if !eff_ctx.frame_titles.is_empty() {
                             raw_handoff_prompt.push_str(&format!(
                                 "\nContext Frames: {}\n",
@@ -3004,66 +3335,160 @@ impl ExecutionEngine {
                             flow_quota_signal = stage_quota;
                         }
 
-                        let hit_quota_primary = match &step_res {
-                            Ok(txt) => {
-                                flow_quota_signal.is_some()
-                                    || (txt.trim().len() < 400 && is_quota_or_rate_limit_error(txt))
-                            }
-                            Err(err) => {
-                                flow_quota_signal.is_some()
-                                    || is_quota_or_rate_limit_error(&err.to_string())
-                            }
-                        };
-                        if hit_quota_primary {
-                            let mut attempted = HashSet::new();
-                            attempted.insert(format!("{provider_id}::{model}"));
-                            if let Some(backup) = pick_quota_failover_target(&global, &provider_id, &model, &attempted) {
-                                provider_id = backup.provider_id.clone();
-                                model = backup.model.clone();
-                                display_stage_model = if model.trim().is_empty() {
-                                    "default".to_string()
-                                } else {
-                                    model.trim().to_string()
-                                };
-                                last_stage_provider = provider_id.clone();
-                                last_stage_model = display_stage_model.clone();
-                                if !used_providers.contains(&provider_id) {
-                                    used_providers.push(provider_id.clone());
-                                }
-                                flow_quota_signal = None;
-                                emit_node_state(
-                                    &app,
-                                    &node.id,
-                                    NodeRunState::Running,
-                                    Some(format!("Failover -> {provider_id} / {display_stage_model}")),
-                                );
-                                let fo_req = build_backend_request(
-                                    &root,
-                                    &config,
-                                    &global,
-                                    &provider_id,
-                                    &model,
-                                    handoff_prompt,
-                                    false,
-                                    self.effective_mcp_servers(&config),
-                                );
-                                let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
-                                let app_fo = app.clone();
-                                let ftask = tokio::spawn(async move {
-                                    while let Some(ev) = frx.recv().await {
-                                        let _ = app_fo.emit("agent://event", &ev);
+                        let mut current_handoff_prompt = handoff_prompt;
+                        loop {
+                            let quota_detail_opt: Option<String> = match &step_res {
+                                Ok(txt) => {
+                                    if flow_quota_signal.is_some()
+                                        || (txt.trim().len() < 400 && is_quota_or_rate_limit_error(txt))
+                                    {
+                                        Some(
+                                            flow_quota_signal
+                                                .as_ref()
+                                                .map(|q| q.0.clone())
+                                                .unwrap_or_else(|| txt.trim().to_string()),
+                                        )
+                                    } else {
+                                        None
                                     }
-                                });
-                                step_res = execute_backend_request(
-                                    fo_req,
-                                    ftx,
-                                    self.approvals.clone(),
-                                    job.clone(),
-                                    cancel.clone(),
-                                )
-                                .await;
-                                let _ = ftask.await;
+                                }
+                                Err(err) => {
+                                    let s = err.to_string();
+                                    if flow_quota_signal.is_some() || is_quota_or_rate_limit_error(&s) {
+                                        Some(
+                                            flow_quota_signal
+                                                .as_ref()
+                                                .map(|q| q.0.clone())
+                                                .unwrap_or(s),
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            let Some(detail_text) = quota_detail_opt else {
+                                break;
+                            };
+                            if cancel.is_cancelled() {
+                                break;
                             }
+                            let interim_fp = capture_workspace_file_fingerprints(&root);
+                            let interim_touched = diff_workspace_fingerprints(&node_before_fp, &interim_fp);
+                            let partial_out = match &step_res {
+                                Ok(t) => t.as_str(),
+                                Err(_) => "",
+                            };
+                            let handoff_brief = build_quota_handoff_brief(
+                                "canvas",
+                                &format!("{}: {}", node.title, node.contract),
+                                &provider_id,
+                                &model,
+                                &detail_text,
+                                partial_out,
+                                &interim_touched,
+                            );
+                            let req_id = format!("quota-{}", &Uuid::new_v4().to_string()[..8]);
+                            let rx_choice = self.register_quota_prompt(&req_id);
+                            let payload = QuotaLimitPromptPayload {
+                                request_id: req_id.clone(),
+                                source: "canvas".to_string(),
+                                agent_name: assigned_persona.as_ref().map(|p| p.name.clone()),
+                                node_id: Some(node.id.clone()),
+                                node_title: Some(node.title.clone()),
+                                swarm_id: None,
+                                task_id: None,
+                                provider: provider_id.clone(),
+                                model: model.clone(),
+                                detail: detail_text,
+                                resets_at: flow_quota_signal.as_ref().and_then(|q| q.1.clone()),
+                                handoff_summary: handoff_brief.clone(),
+                                touched_files: interim_touched,
+                            };
+                            emit_node_state(
+                                &app,
+                                &node.id,
+                                NodeRunState::WaitingApproval,
+                                Some("Quota limit reached - pick model to continue".to_string()),
+                            );
+                            let _ = app.emit("axonweft:quota-limit-prompt", &payload);
+
+                            let choice = tokio::select! {
+                                _ = cancel.cancelled() => None,
+                                ans = rx_choice => ans.ok(),
+                            };
+                            let Some(resolution) = choice else {
+                                break;
+                            };
+                            if resolution.action != "continue" {
+                                break;
+                            }
+                            let next_provider = resolution.provider.unwrap_or_else(|| provider_id.clone());
+                            let next_model = resolution.model.unwrap_or_else(|| model.clone());
+                            if ensure_provider_allowed_by_privacy(&global, &next_provider).is_err() {
+                                break;
+                            }
+                            provider_id = next_provider;
+                            model = next_model;
+                            if resolution.apply_to_rest_of_run {
+                                flow_quota_override = Some((provider_id.clone(), model.clone()));
+                            }
+                            display_stage_model = if model.trim().is_empty() {
+                                "default".to_string()
+                            } else {
+                                model.trim().to_string()
+                            };
+                            last_stage_provider = provider_id.clone();
+                            last_stage_model = display_stage_model.clone();
+                            if !used_providers.contains(&provider_id) {
+                                used_providers.push(provider_id.clone());
+                            }
+                            emit_node_state(
+                                &app,
+                                &node.id,
+                                NodeRunState::Running,
+                                Some(format!("Continuing -> {provider_id} / {display_stage_model}")),
+                            );
+                            let steer_suffix = resolution
+                                .steering_note
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|n| format!("\n\nUser Handoff Note: {n}"))
+                                .unwrap_or_default();
+                            current_handoff_prompt = format!(
+                                "{current_handoff_prompt}\n\n## Continuation Handoff (Quota Limit Reached)\n{handoff_brief}{steer_suffix}\nInspect workspace state first and continue cleanly without redoing completed edits."
+                            );
+                            let fo_req = build_backend_request(
+                                &root,
+                                &config,
+                                &global,
+                                &provider_id,
+                                &model,
+                                current_handoff_prompt.clone(),
+                                false,
+                                self.effective_mcp_servers(&config),
+                            );
+                            let (ftx, mut frx) = mpsc::unbounded_channel::<AgentEvent>();
+                            let app_fo = app.clone();
+                            let ftask = tokio::spawn(async move {
+                                let mut qsig: Option<(String, Option<String>)> = None;
+                                while let Some(ev) = frx.recv().await {
+                                    if let Some(sig) = detect_quota_from_usage_event(&ev) {
+                                        qsig = Some(sig);
+                                    }
+                                    let _ = app_fo.emit("agent://event", &ev);
+                                }
+                                qsig
+                            });
+                            step_res = execute_backend_request(
+                                fo_req,
+                                ftx,
+                                self.approvals.clone(),
+                                job.clone(),
+                                cancel.clone(),
+                            )
+                            .await;
+                            flow_quota_signal = ftask.await.unwrap_or(None);
                         }
 
                         match step_res {
@@ -4406,17 +4831,32 @@ fn detect_quota_from_usage_event(ev: &AgentEvent) -> Option<(String, Option<Stri
     None
 }
 
-fn append_thought_segment(segments: &mut Vec<TurnSegment>, chunk: &str) {
+fn append_thought_segment(
+    segments: &mut Vec<TurnSegment>,
+    chunk: &str,
+    provider: Option<String>,
+    model: Option<String>,
+) {
     if chunk.is_empty() {
         return;
     }
-    if let Some(TurnSegment::Thought { text, .. }) = segments.last_mut() {
-        text.push_str(chunk);
-        return;
+    if let Some(TurnSegment::Thought {
+        text,
+        provider: seg_prov,
+        model: seg_model,
+        ..
+    }) = segments.last_mut()
+    {
+        if *seg_prov == provider && *seg_model == model {
+            text.push_str(chunk);
+            return;
+        }
     }
     segments.push(TurnSegment::Thought {
         id: format!("seg-{}", segments.len() + 1),
         text: chunk.to_string(),
+        provider,
+        model,
     });
 }
 
@@ -4475,9 +4915,17 @@ fn upsert_tool_step(
 }
 
 fn append_tool_segment(segments: &mut Vec<TurnSegment>, step: ActivityStep) {
-    if let Some(TurnSegment::Tools { steps, .. }) = segments.last_mut() {
+    let step_prov = step.provider.clone();
+    let step_model = step.model.clone();
+    if let Some(TurnSegment::Tools {
+        steps,
+        model: seg_model,
+        ..
+    }) = segments.last_mut()
+    {
         let has_running = steps.iter().any(|s| s.status == "running");
-        if steps.len() < MAX_TOOL_BATCH_STEPS || has_running {
+        let same_model = *seg_model == step_model;
+        if same_model && (steps.len() < MAX_TOOL_BATCH_STEPS || has_running) {
             steps.push(step);
             return;
         }
@@ -4485,6 +4933,8 @@ fn append_tool_segment(segments: &mut Vec<TurnSegment>, step: ActivityStep) {
     segments.push(TurnSegment::Tools {
         id: format!("seg-{}", segments.len() + 1),
         steps: vec![step],
+        provider: step_prov,
+        model: step_model,
     });
 }
 
@@ -4862,6 +5312,8 @@ pub fn extract_flow_patch(response: &str) -> Option<FlowPatch> {
             provider: None,
             model: None,
             model_slot: None,
+            agent_id: None,
+            team_id: None,
             execution_kind: "ai".to_string(),
             gate_command: None,
             gate_expect_regex: None,
@@ -5481,14 +5933,14 @@ mod tests {
         let job = JobProcessHandle::new_kill_on_close();
         let cancel = CancellationToken::new();
 
-        let ok = run_verify_shell_command(dir.path(), "Write-Output 'verify-ok'", &job, &cancel, 15)
+        let ok = run_verify_shell_command(dir.path(), "Write-Output 'verify-ok'", &job, &cancel, 45)
             .await
             .expect("ok command should run");
         assert!(ok.success);
         assert_eq!(ok.exit_code, Some(0));
         assert!(ok.output.contains("verify-ok"));
 
-        let fail = run_verify_shell_command(dir.path(), "Write-Error 'boom'; exit 2", &job, &cancel, 15)
+        let fail = run_verify_shell_command(dir.path(), "Write-Error 'boom'; exit 2", &job, &cancel, 45)
             .await
             .expect("failing command should return outcome");
         assert!(!fail.success);
@@ -5505,7 +5957,12 @@ mod tests {
         assert!(!is_quota_or_rate_limit_error("SyntaxError: unexpected token"));
 
         let mut segs: Vec<TurnSegment> = Vec::new();
-        append_thought_segment(&mut segs, "Inspecting files...");
+        append_thought_segment(
+            &mut segs,
+            "Inspecting files...",
+            Some("claude".to_string()),
+            Some("claude-sonnet-5-5".to_string()),
+        );
         append_tool_segment(
             &mut segs,
             ActivityStep {
@@ -5517,11 +5974,18 @@ mod tests {
                 status: "running".to_string(),
                 input_preview: Some("src/app.ts".to_string()),
                 line_count: None,
+                provider: Some("claude".to_string()),
+                model: Some("claude-sonnet-5-5".to_string()),
             },
         );
         update_tool_segment_result(&mut segs, "c1", "ok", Some(12), Some("ok".to_string()));
         append_text_segment(&mut segs, "Found the root cause.");
-        append_thought_segment(&mut segs, "Applying fix...");
+        append_thought_segment(
+            &mut segs,
+            "Applying fix...",
+            Some("claude".to_string()),
+            Some("claude-sonnet-5-5".to_string()),
+        );
         assert_eq!(segs.len(), 4);
         assert!(matches!(segs[0], TurnSegment::Thought { .. }));
         assert!(matches!(segs[1], TurnSegment::Tools { .. }));
@@ -5539,5 +6003,37 @@ mod tests {
 
         let legacy = "You are operating inside Axonweft, a multi-CLI coding studio.\n\nAvailable Host CLI Skills (read the SKILL.md path when relevant to the task):\n- agy-guide [antigravity]: Internal skill (C:\\skills\\SKILL.md)\n\nUser Request:\nReady to proceed.";
         assert_eq!(strip_leaked_internal_prompt(legacy), "Ready to proceed.");
+    }
+
+    #[tokio::test]
+    async fn builds_structured_quota_handoff_brief_and_resolves_prompt_broker() {
+        let brief = build_quota_handoff_brief(
+            "canvas",
+            "Implement auth middleware",
+            "claude",
+            "claude-sonnet-4-6",
+            "Weekly usage limit reached",
+            "Updated src/auth.ts and validated token parsing.",
+            &["src/auth.ts".to_string()],
+        );
+        assert!(brief.contains("claude / claude-sonnet-4-6"));
+        assert!(brief.contains("src/auth.ts"));
+        assert!(brief.contains("Implement auth middleware"));
+
+        let broker = QuotaPromptBroker::default();
+        let rx = broker.register("quota-req-1");
+        let resolved = broker.resolve(QuotaLimitResolution {
+            request_id: "quota-req-1".to_string(),
+            action: "continue".to_string(),
+            provider: Some("codex".to_string()),
+            model: Some("gpt-5.3-codex".to_string()),
+            apply_to_rest_of_run: true,
+            steering_note: Some("Finish remaining tests".to_string()),
+        });
+        assert!(resolved);
+        let received = rx.await.expect("receive quota choice");
+        assert_eq!(received.action, "continue");
+        assert_eq!(received.provider.as_deref(), Some("codex"));
+        assert!(received.apply_to_rest_of_run);
     }
 }

@@ -122,6 +122,10 @@ pub struct FlowNode {
     #[serde(default)]
     pub bound_folder: Option<String>,
     #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub team_id: Option<String>,
+    #[serde(default)]
     pub run_state: NodeRunState,
 }
 
@@ -325,6 +329,8 @@ impl FlowGraph {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -372,6 +378,8 @@ impl FlowGraph {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -412,6 +420,8 @@ impl FlowGraph {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -448,6 +458,8 @@ impl FlowGraph {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
                 FlowNode {
@@ -484,6 +496,8 @@ impl FlowGraph {
                     foreach_glob: None,
                     batch_size: None,
                     bound_folder: None,
+                    agent_id: None,
+                    team_id: None,
                     run_state: NodeRunState::Idle,
                 },
             ],
@@ -783,7 +797,7 @@ impl Default for ProjectConfig {
 }
 
 fn default_corner_radius_px() -> u8 {
-    14
+    5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -811,7 +825,7 @@ impl Default for AppearanceConfig {
             theme: "axon".to_string(),
             accent_color: "default".to_string(),
             ui_font: "space-grotesk".to_string(),
-            mono_font: "jetbrains".to_string(),
+            mono_font: "space-grotesk".to_string(),
             ui_font_size: 13,
             editor_font_size: 13,
             zoom_pct: 100,
@@ -819,7 +833,7 @@ impl Default for AppearanceConfig {
             corner_radius_px: default_corner_radius_px(),
             ui_density: "default".to_string(),
             terminal_cursor_blink: true,
-            theme_version: 3,
+            theme_version: 5,
         }
     }
 }
@@ -1117,6 +1131,10 @@ pub struct ActivityStep {
     pub input_preview: Option<String>,
     #[serde(default)]
     pub line_count: Option<usize>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1139,6 +1157,8 @@ pub struct MemoryTaskItem {
     pub status: String,
     #[serde(default)]
     pub owner_model: Option<String>,
+    #[serde(default)]
+    pub linked_files: Vec<String>,
     pub updated_at: String,
 }
 
@@ -1151,6 +1171,8 @@ pub struct MemoryDecision {
     pub rationale: String,
     #[serde(default)]
     pub author_model: Option<String>,
+    #[serde(default)]
+    pub linked_files: Vec<String>,
     pub timestamp: String,
 }
 
@@ -1185,6 +1207,8 @@ pub struct ProjectMemory {
     #[serde(default)]
     pub recent_turns: Vec<MemoryTurnDigest>,
     #[serde(default)]
+    pub tagged_files: Vec<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -1197,6 +1221,7 @@ impl Default for ProjectMemory {
             tasks: Vec::new(),
             decisions: Vec::new(),
             recent_turns: Vec::new(),
+            tagged_files: Vec::new(),
             updated_at: String::new(),
         }
     }
@@ -1272,10 +1297,18 @@ pub enum TurnSegment {
     Thought {
         id: String,
         text: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
     Tools {
         id: String,
         steps: Vec<ActivityStep>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
     Subagent {
         id: String,
@@ -1560,6 +1593,14 @@ pub struct ChatSession {
     pub tagged_workflows: Vec<String>,
     #[serde(default)]
     pub pinned_agents: Vec<String>,
+    #[serde(default)]
+    pub active_agent_id: Option<String>,
+    #[serde(default)]
+    pub active_team_id: Option<String>,
+    #[serde(default)]
+    pub selected_agent_ids: Vec<String>,
+    #[serde(default)]
+    pub selected_team_ids: Vec<String>,
     #[serde(default)]
     pub context_used: u64,
     #[serde(default)]
@@ -2264,7 +2305,78 @@ pub struct AgentPersona {
     #[serde(default)]
     pub pinned_skills: Vec<String>,
     #[serde(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
     pub built_in: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTeam {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub agent_ids: Vec<String>,
+    #[serde(default)]
+    pub shared_instructions: String,
+    #[serde(default)]
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub use_worktrees: bool,
+    #[serde(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub built_in: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaLimitPromptPayload {
+    pub request_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub node_title: Option<String>,
+    #[serde(default)]
+    pub swarm_id: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub detail: String,
+    #[serde(default)]
+    pub resets_at: Option<String>,
+    pub handoff_summary: String,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaLimitResolution {
+    pub request_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub apply_to_rest_of_run: bool,
+    #[serde(default)]
+    pub steering_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -290,6 +290,8 @@ pub fn reverse_map_workspace_to_graph(root: &Path) -> AxonResult<FlowGraph> {
             foreach_glob: None,
             batch_size: None,
             bound_folder: Some(group.clone()),
+            agent_id: None,
+            team_id: None,
             run_state: NodeRunState::Idle,
         });
     }

@@ -138,7 +138,7 @@ use crate::timeline::{
 use crate::code_index::{build_or_refresh_code_index, search_semantic_codebase as search_code_index};
 use crate::desktop::{
     capture_desktop_context as desktop_capture_context,
-    list_open_desktop_windows as desktop_list_windows, start_global_hotkey_listener,
+    list_open_desktop_windows as desktop_list_windows,
 };
 use crate::lsp::LspManager;
 use crate::projects::{
@@ -147,28 +147,31 @@ use crate::projects::{
     update_general_project as projects_update,
 };
 use crate::remote::RemoteCompanionManager;
-use crate::scheduler::{compute_next_run_at, start_mission_scheduler};
+use crate::scheduler::compute_next_run_at;
 use crate::swarm::{
-    delete_agent_persona as swarm_delete_persona, delete_swarm_run as swarm_delete_run,
-    export_swarm_to_flow_graph, hot_swap_swarm_worker_model as swarm_hot_swap,
-    launch_swarm_run as swarm_launch_run, list_agent_personas as swarm_list_personas,
+    delete_agent_persona as swarm_delete_persona, delete_custom_team as swarm_delete_team,
+    delete_swarm_run as swarm_delete_run, export_swarm_to_flow_graph,
+    hot_swap_swarm_worker_model as swarm_hot_swap, launch_swarm_run as swarm_launch_run,
+    list_agent_personas as swarm_list_personas, list_custom_teams as swarm_list_teams,
     list_swarm_runs as swarm_list_runs, load_swarm_run as swarm_load_run,
     merge_swarm_worktrees as swarm_merge_worktrees, save_agent_persona as swarm_save_persona,
-    steer_swarm_worker as swarm_steer_worker, toggle_pause_swarm_worker as swarm_toggle_pause,
-    SwarmManager,
+    save_custom_team as swarm_save_team, steer_swarm_worker as swarm_steer_worker,
+    toggle_pause_swarm_worker as swarm_toggle_pause, SwarmManager,
 };
 use crate::types::{
     AdversarialResult, AgentPersona, ApiProviderTestResult, ArchitectureViolation,
     BackgroundTaskInfo, BrowserFetchResult, ChatAttachment, ChatMessage, ChatSession,
     CodeIndexStatus, CodeSymbol, CompareArenaResult, CompareModelTarget, CompiledSpec,
-    CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult, DependencyAuditIssue,
+    CustomApiProviderConfig, CustomCliConfig, CustomCliTestResult, CustomTeam,
+    DependencyAuditIssue,
     DesktopContextSnapshot, DesktopWindowInfo, EnvCheckEntry, FileEntry, FilePreview,
     FlowContinuationState, FlowDebugState, FlowGraph, FlowNode, GeneralProject, GitBranchInfo,
     GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary, HttpPlaygroundRequest,
     HttpPlaygroundResponse, ImpactReport, JuryResult, LocalAiActionResult, LocalAiEndpointStatus,
     LspHoverInfo, LspServerStatus, McpProbeResult, McpServerConfig, MediaFilePayload,
     MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, PinnedFact, ProjectConfig,
-    ProjectMemory, ProviderDetection, ProviderQuotaUsage, RemoteCompanionConfig,
+    ProjectMemory, ProviderDetection, ProviderQuotaUsage, QuotaLimitResolution,
+    RemoteCompanionConfig,
     RemoteCompanionStatus, RunManifest, RunRecord, SchemaSafetyIssue, SearchMatch,
     SemanticCodeChunk, SkillInfo, SnapshotMeta, SqliteQueryResult, SqliteTableSummary,
     StagedUpdateInfo, SubagentRunSummary, SubagentSpec, SwarmMergeReport, SwarmRun,
@@ -951,6 +954,7 @@ async fn send_chat_turn(
     worktree_id: Option<String>,
     tagged_doc_ids: Option<Vec<String>>,
     draft_on_canvas: Option<bool>,
+    active_agent_id: Option<String>,
 ) -> AxonResult<ChatMessage> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
@@ -976,6 +980,7 @@ async fn send_chat_turn(
             worktree_id,
             tagged_doc_ids.unwrap_or_default(),
             draft_on_canvas.unwrap_or(false),
+            active_agent_id,
         )
         .await
 }
@@ -1186,6 +1191,14 @@ fn stop_active_run(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 fn respond_approval(state: State<'_, AppState>, request_id: String, approved: bool) -> bool {
     state.engine.resolve_approval(&request_id, approved)
+}
+
+#[tauri::command]
+fn resolve_quota_limit_prompt(
+    state: State<'_, AppState>,
+    resolution: QuotaLimitResolution,
+) -> bool {
+    state.engine.resolve_quota_prompt(resolution)
 }
 
 #[tauri::command]
@@ -1752,6 +1765,31 @@ fn delete_agent_persona(
 }
 
 #[tauri::command]
+fn list_custom_teams(folder_path: Option<String>) -> AxonResult<Vec<CustomTeam>> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_list_teams(p)
+}
+
+#[tauri::command]
+fn save_custom_team(
+    folder_path: Option<String>,
+    scope: String,
+    team: CustomTeam,
+) -> AxonResult<CustomTeam> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_save_team(p, &scope, team)
+}
+
+#[tauri::command]
+fn delete_custom_team(
+    folder_path: Option<String>,
+    team_id: String,
+) -> AxonResult<Vec<CustomTeam>> {
+    let p = folder_path.as_deref().map(Path::new);
+    swarm_delete_team(p, &team_id)
+}
+
+#[tauri::command]
 fn list_swarm_runs(folder_path: String) -> AxonResult<Vec<SwarmRun>> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     swarm_list_runs(&root)
@@ -1994,21 +2032,11 @@ pub fn run() {
                 }
             }
 
-            start_global_hotkey_listener(app.handle().clone());
-            start_mission_scheduler(app.handle().clone(), state.engine.clone());
-
-            if let (Ok(open_i), Ok(quick_i), Ok(quit_i)) = (
+            if let (Ok(open_i), Ok(quit_i)) = (
                 MenuItem::with_id(app, "tray_open", "Open Axonweft", true, None::<&str>),
-                MenuItem::with_id(
-                    app,
-                    "tray_quick",
-                    "Quick Ask (Alt+Shift+Space)",
-                    true,
-                    None::<&str>,
-                ),
                 MenuItem::with_id(app, "tray_quit", "Quit Axonweft", true, None::<&str>),
             ) {
-                if let Ok(menu) = Menu::with_items(app, &[&open_i, &quick_i, &quit_i]) {
+                if let Ok(menu) = Menu::with_items(app, &[&open_i, &quit_i]) {
                     let mut builder = TrayIconBuilder::with_id("axonweft-tray")
                         .menu(&menu)
                         .tooltip("Axonweft")
@@ -2019,14 +2047,6 @@ pub fn run() {
                                     let _ = w.unminimize();
                                     let _ = w.set_focus();
                                 }
-                            }
-                            "tray_quick" => {
-                                if let Some(w) = app_h.get_webview_window("main") {
-                                    let _ = w.show();
-                                    let _ = w.unminimize();
-                                    let _ = w.set_focus();
-                                }
-                                let _ = app_h.emit("axonweft:open-quick-launcher", serde_json::json!({}));
                             }
                             "tray_quit" => {
                                 app_h.exit(0);
@@ -2134,6 +2154,7 @@ pub fn run() {
             voice_transcribe_offline,
             stop_active_run,
             respond_approval,
+            resolve_quota_limit_prompt,
             terminal_spawn,
             terminal_write,
             terminal_resize,
@@ -2200,6 +2221,9 @@ pub fn run() {
             list_agent_personas,
             save_agent_persona,
             delete_agent_persona,
+            list_custom_teams,
+            save_custom_team,
+            delete_custom_team,
             list_swarm_runs,
             launch_swarm_run,
             steer_swarm_worker,

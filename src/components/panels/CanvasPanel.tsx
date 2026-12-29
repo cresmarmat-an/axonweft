@@ -17,6 +17,7 @@ import {
   Box,
   Bug,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Compass,
   Copy,
@@ -24,31 +25,37 @@ import {
   Eraser,
   FileCode2,
   Flame,
+  FolderTree,
   GitCompare,
   Layers,
   LayoutTemplate,
   Map as MapIcon,
   Maximize2,
   Minus,
+  MoreHorizontal,
   Network,
+  PanelLeft,
+  PanelLeftClose,
   Pause,
+  Pencil,
   Pin,
   Play,
   Plus,
   Redo2,
   Repeat,
+  Search,
   ShieldAlert,
   SkipForward,
   SlidersHorizontal,
   Square,
   Trash2,
   Undo2,
-  Users,
   Variable,
-  Wrench,
+  Wand2,
   X,
 } from 'lucide-react';
 import { getThemePreset } from '../../lib/appearance';
+import { buildStageStatusSummary } from '../../lib/canvasStatus';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import {
   buildPortList,
@@ -65,7 +72,6 @@ import { nodeAccentColor, ProviderIcon } from '../ui/ProviderIcon';
 import { InspectorPanel } from './InspectorPanel';
 import { LogicNodeCard, type LogicFlowNode, type LogicNodeData } from './LogicNodeCard';
 import { SpecPanel } from './SpecPanel';
-import { SwarmPanel } from './SwarmPanel';
 
 const NODE_TYPES = { logic: LogicNodeCard };
 
@@ -149,8 +155,9 @@ function CanvasInner() {
   const deleteWorkflowVariable = useWorkspaceStore((s) => s.deleteWorkflowVariable);
   const refreshNodeDrift = useWorkspaceStore((s) => s.refreshNodeDrift);
   const showToast = useWorkspaceStore((s) => s.showToast);
-  const canvasSubView = useWorkspaceStore((s) => s.canvasSubView);
-  const setCanvasSubView = useWorkspaceStore((s) => s.setCanvasSubView);
+  const agentPersonas = useWorkspaceStore((s) => s.agentPersonas);
+  const customTeams = useWorkspaceStore((s) => s.customTeams);
+  const allProviderQuotas = useWorkspaceStore((s) => s.allProviderQuotas);
   const wirePackets = useWorkspaceStore((s) => s.wirePackets);
   const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
   const architectureViolations = useWorkspaceStore((s) => s.architectureViolations);
@@ -187,9 +194,66 @@ function CanvasInner() {
   const [verifyCmdDraft, setVerifyCmdDraft] = useState('');
   const [verifyPos, setVerifyPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [workflowsDrawerOpen, setWorkflowsDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!workflowsDrawerOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setWorkflowsDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [workflowsDrawerOpen]);
+  const [canvasSearch, setCanvasSearch] = useState('');
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('axonweft:canvasInspectorWidth'));
+      if (Number.isFinite(saved) && saved >= 240 && saved <= 640) return saved;
+    } catch {
+      /* ignore storage errors */
+    }
+    return 320;
+  });
+  const [resizingInspector, setResizingInspector] = useState(false);
+  const canvasBodyRef = useRef<HTMLDivElement>(null);
   const [renamingWfId, setRenamingWfId] = useState<string | null>(null);
   const [wfNameDraft, setWfNameDraft] = useState('');
   const cancelWfRenameRef = useRef(false);
+
+  const startInspectorResize = (startX: number) => {
+    const startW = inspectorWidth;
+    const bodyWidth = canvasBodyRef.current?.getBoundingClientRect().width ?? 900;
+    const maxW = Math.max(280, Math.min(640, Math.round(bodyWidth * 0.68)));
+    setResizingInspector(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(240, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
+      setInspectorWidth(next);
+    };
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setResizingInspector(false);
+      setInspectorWidth((latest) => {
+        try {
+          localStorage.setItem('axonweft:canvasInspectorWidth', String(latest));
+        } catch {
+          /* ignore storage errors */
+        }
+        return latest;
+      });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
 
   const [createDialog, setCreateDialog] = useState<CreateDialogState | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -202,6 +266,7 @@ function CanvasInner() {
 
   const lintBtnRef = useRef<HTMLButtonElement>(null);
   const toolsBtnRef = useRef<HTMLButtonElement>(null);
+  const preflightBtnRef = useRef<HTMLButtonElement>(null);
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
   const switchModelBtnRef = useRef<HTMLButtonElement>(null);
   const verifyPopRef = useRef<HTMLDivElement>(null);
@@ -443,35 +508,53 @@ function CanvasInner() {
         srcPort?.label ?? edge.sourcePort,
         srcNode?.accentColor ?? null
       );
+      const isExecuted = Boolean(pkt) || srcNode?.runState === 'verified';
       const stroke =
         selectedEdgeId === edge.id
           ? 'var(--accent)'
           : pkt?.pinned
             ? '#a78bfa'
-            : pkt
+            : isExecuted
               ? 'var(--success)'
               : baseStroke;
+
+      const portLabel = srcPort?.label?.trim() || pkt?.artifactType?.trim() || '';
+      const edgeLabel = pkt
+        ? `${pkt.pinned ? 'Pinned ' : ''}${portLabel || 'Output'}${
+            pkt.touchedFiles.length > 0 ? ` (${pkt.touchedFiles.length}f)` : ''
+          }`
+        : portLabel
+          ? `${portLabel}${edge.maxLoops ? ` ${edge.maxLoops}x` : ''}`
+          : edge.maxLoops
+            ? `max ${edge.maxLoops}x`
+            : undefined;
+
       return {
         id: edge.id,
         source: edge.source,
         sourceHandle: edge.sourcePort,
         target: edge.target,
         targetHandle: edge.targetPort,
-        label: pkt?.pinned ? 'PINNED' : edge.maxLoops ? `max ${edge.maxLoops}x` : undefined,
+        label: edgeLabel,
         labelStyle: {
-          fill: '#eef5ff',
+          fill: isExecuted || selectedEdgeId === edge.id ? '#eef5ff' : '#95a5c2',
           fontSize: 10,
           fontFamily: 'var(--font-mono), monospace',
-          fontWeight: 500,
+          fontWeight: isExecuted ? 500 : 400,
         },
         labelBgStyle: {
           fill: '#101829',
-          fillOpacity: 0.94,
+          fillOpacity: isExecuted ? 0.94 : 0.72,
         },
         labelBgPadding: [6, 3] as [number, number],
         labelBgBorderRadius: 6,
         animated: isRunning || Boolean(pkt),
-        style: { stroke, strokeWidth: selectedEdgeId === edge.id ? 2.6 : 1.75 },
+        style: {
+          stroke,
+          strokeWidth: selectedEdgeId === edge.id ? 2.6 : isExecuted ? 2 : 1.5,
+          strokeOpacity: selectedEdgeId === edge.id || isExecuted ? 0.95 : 0.45,
+          strokeDasharray: !isExecuted && !isRunning ? '4 4' : undefined,
+        },
       };
     });
   }, [graph, isRunning, wirePackets, selectedEdgeId]);
@@ -547,169 +630,295 @@ function CanvasInner() {
     [updateGraph]
   );
 
+  const handleCanvasDrop = useCallback(
+    (ev: React.DragEvent) => {
+      const raw = ev.dataTransfer.getData('application/x-axonweft-item');
+      if (!raw) return;
+      ev.preventDefault();
+      try {
+        const item = JSON.parse(raw) as {
+          kind: 'agent' | 'team' | 'file';
+          id?: string;
+          path?: string;
+          name?: string;
+        };
+        const targetEl = (ev.target as HTMLElement | null)?.closest(
+          '.react-flow__node'
+        ) as HTMLElement | null;
+        const targetNodeId = targetEl?.getAttribute('data-id') ?? null;
+        const pos = screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+
+        if (item.kind === 'agent' && item.id) {
+          const ap = agentPersonas.find((a) => a.id === item.id);
+          if (targetNodeId) {
+            updateGraph((prev) => ({
+              ...prev,
+              nodes: prev.nodes.map((n) =>
+                n.id === targetNodeId ? { ...n, agentId: item.id } : n
+              ),
+            }));
+            showToast(`Assigned ${ap?.name ?? item.name ?? 'agent'} to node`, 'success');
+          } else {
+            addNode({
+              title: ap?.name ?? item.name ?? 'Agent Stage',
+              tag: (ap?.role ?? 'AGENT').toUpperCase().slice(0, 10),
+              contract: ap?.systemPrompt ?? '',
+              accentColor: ap?.color ?? null,
+              provider: ap?.providerId ?? null,
+              model: ap?.model ?? null,
+              agentId: item.id,
+              pos,
+            });
+            showToast(`Created Canvas node for ${ap?.name ?? item.name ?? 'agent'}`, 'success');
+          }
+        } else if (item.kind === 'team' && item.id) {
+          const tm = customTeams.find((t) => t.id === item.id);
+          if (targetNodeId) {
+            updateGraph((prev) => ({
+              ...prev,
+              nodes: prev.nodes.map((n) =>
+                n.id === targetNodeId ? { ...n, teamId: item.id } : n
+              ),
+            }));
+            showToast(`Assigned team ${tm?.name ?? item.name ?? ''} to node`, 'success');
+          } else {
+            addNode({
+              title: tm?.name ?? item.name ?? 'Team Stage',
+              tag: 'TEAM',
+              contract: tm?.sharedInstructions || tm?.description || '',
+              accentColor: tm?.color ?? null,
+              provider: tm?.defaultProvider ?? null,
+              model: tm?.defaultModel ?? null,
+              teamId: item.id,
+              pos,
+            });
+            showToast(`Created Canvas node for team ${tm?.name ?? item.name ?? ''}`, 'success');
+          }
+        } else if (item.kind === 'file' && item.path) {
+          if (targetNodeId) {
+            updateGraph((prev) => ({
+              ...prev,
+              nodes: prev.nodes.map((n) => {
+                if (n.id !== targetNodeId) return n;
+                const existing = n.files ?? [];
+                const next = existing.includes(item.path!)
+                  ? existing
+                  : [...existing, item.path!];
+                return { ...n, file: next[0] ?? null, files: next };
+              }),
+            }));
+            showToast(`Attached ${item.name ?? item.path} to node`, 'success');
+          } else {
+            addNode({
+              title: item.name ?? item.path.split('/').pop() ?? 'File Stage',
+              tag: 'FILE',
+              contract: `Inspect and update ${item.path}.`,
+              files: [item.path],
+              pos,
+            });
+            showToast(`Created Canvas node for ${item.name ?? item.path}`, 'success');
+          }
+        }
+      } catch {
+        /* ignore malformed drag payload */
+      }
+    },
+    [agentPersonas, customTeams, screenToFlowPosition, updateGraph, addNode, showToast]
+  );
+
   const lintIssues = spec?.lintIssues ?? [];
   const errorCount = lintIssues.filter((i) => i.severity === 'error').length;
-  const shortSpec = (spec?.hash ?? 'pending').replace('sha256:', '');
+  const specHashLabel = spec?.hash ?? 'not compiled yet';
   const isEmpty = (graph?.nodes.length ?? 0) === 0;
   const themePreset = getThemePreset(appearanceTheme);
+  const activeWorkflow =
+    workflows.find((w) => w.id === activeWorkflowId) ?? workflows[0] ?? null;
+
+  const stageStatus = useMemo(
+    () =>
+      buildStageStatusSummary({
+        nodes: graph?.nodes ?? [],
+        lintErrorCount: errorCount,
+        isRunning,
+      }),
+    [graph?.nodes, errorCount, isRunning]
+  );
+
+  const filteredWorkflows = useMemo(() => {
+    const q = canvasSearch.trim().toLowerCase();
+    if (!q) return workflows;
+    return workflows.filter(
+      (wf) =>
+        wf.name.toLowerCase().includes(q) ||
+        (wf.description && wf.description.toLowerCase().includes(q))
+    );
+  }, [workflows, canvasSearch]);
+
+  const resolvedStages = useMemo(() => {
+    const nodes = graph?.nodes ?? [];
+    return nodes.map((n, idx) => {
+      const execKind = (n.executionKind || 'ai').toLowerCase();
+      if (execKind === 'gate') {
+        return {
+          index: idx + 1,
+          nodeId: n.id,
+          title: n.title,
+          providerId: 'shell',
+          providerName: 'Shell Gate',
+          model: n.gateCommand || n.verifyCommand || 'Shell command',
+          quotaPct: null as number | null,
+        };
+      }
+      const agent = n.agentId ? agentPersonas.find((a) => a.id === n.agentId) : null;
+      const team = n.teamId ? customTeams.find((t) => t.id === n.teamId) : null;
+      const provId =
+        n.provider ||
+        agent?.providerId ||
+        team?.defaultProvider ||
+        activeSelection.providerId ||
+        'claude';
+      const mdl =
+        n.model ||
+        agent?.model ||
+        team?.defaultModel ||
+        activeSelection.model ||
+        'Not connected';
+      const provObj = providers.find((p) => p.id === provId);
+      const q = allProviderQuotas[provId];
+      const maxPct =
+        q?.fiveHour || q?.weekly || q?.modelWeekly
+          ? Math.round(
+              Math.max(
+                q?.fiveHour?.usedPercent ?? 0,
+                q?.weekly?.usedPercent ?? 0,
+                q?.modelWeekly?.usedPercent ?? 0
+              )
+            )
+          : null;
+      return {
+        index: idx + 1,
+        nodeId: n.id,
+        title: n.title,
+        providerId: provId,
+        providerName: provObj?.shortName ?? provId,
+        model: mdl,
+        quotaPct: maxPct,
+      };
+    });
+  }, [graph?.nodes, agentPersonas, customTeams, activeSelection, providers, allProviderQuotas]);
+
+  const nearLimitStages = useMemo(
+    () => resolvedStages.filter((s) => s.quotaPct !== null && s.quotaPct >= 85),
+    [resolvedStages]
+  );
+  const exhaustedStages = useMemo(
+    () => resolvedStages.filter((s) => s.quotaPct !== null && s.quotaPct >= 95),
+    [resolvedStages]
+  );
+
+  const healthyFallbackCandidate = useMemo(() => {
+    for (const p of connectedProviders) {
+      if (p.models.length === 0) continue;
+      const q = allProviderQuotas[p.id];
+      const maxPct = Math.max(
+        q?.fiveHour?.usedPercent ?? 0,
+        q?.weekly?.usedPercent ?? 0,
+        q?.modelWeekly?.usedPercent ?? 0
+      );
+      if (maxPct < 80) {
+        return { providerId: p.id, providerName: p.shortName, model: p.models[0] };
+      }
+    }
+    return null;
+  }, [connectedProviders, allProviderQuotas]);
 
   return (
     <div
       className="relative flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden"
       onClick={() => setContextMenu(null)}
     >
-      <div className="h-10 px-2.5 bg-white/[0.02] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap hairline-scroll py-1.5">
-          <div className="p-0.5 rounded-lg glass-well flex items-center gap-0.5 shrink-0 mr-1">
-            <button
-              type="button"
-              onClick={() => setCanvasSubView('graph')}
-              className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-                canvasSubView === 'graph'
-                  ? 'glass-pill text-[var(--foreground)] font-medium'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              <Network size={11} />
-              <span>Graph</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCanvasSubView('team')}
-              className={`h-6 px-2 rounded-md text-[11px] flex items-center gap-1 transition-all ${
-                canvasSubView === 'team'
-                  ? 'glass-pill text-[var(--foreground)] font-medium'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              <Users size={11} />
-              <span>Team</span>
-            </button>
-          </div>
-          {canvasSubView === 'graph' && workflows.map((wf) => {
-            const active = wf.id === activeWorkflowId;
-            const isRenaming = renamingWfId === wf.id;
-            return (
-              <div
-                key={wf.id}
-                onClick={() => switchWorkflow(wf.id)}
-                onDoubleClick={(ev) => {
-                  ev.stopPropagation();
+      {/* Clean Top Bar: Drawer Toggle + Selected Canvas Name | Tidy, Inspect, Run, More */}
+      <div className="h-9 px-2.5 bg-white/[0.018] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <button
+            type="button"
+            title={workflowsDrawerOpen ? 'Close Canvases Drawer' : 'Open Canvases Drawer'}
+            aria-label="Canvases"
+            onClick={() => setWorkflowsDrawerOpen((o) => !o)}
+            className={`h-7 w-7 rounded-[var(--radius-xs)] flex items-center justify-center transition-colors shrink-0 ${
+              workflowsDrawerOpen
+                ? 'glass-neu-tile-active text-[var(--accent)]'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07]'
+            }`}
+          >
+            {workflowsDrawerOpen ? (
+              <PanelLeftClose size={14} strokeWidth={1.75} />
+            ) : (
+              <PanelLeft size={14} strokeWidth={1.75} />
+            )}
+          </button>
+
+          {activeWorkflow && renamingWfId === activeWorkflow.id ? (
+            <input
+              autoFocus
+              value={wfNameDraft}
+              onFocus={(ev) => ev.currentTarget.select()}
+              onClick={(ev) => ev.stopPropagation()}
+              onChange={(ev) => setWfNameDraft(ev.target.value)}
+              onBlur={() => {
+                if (cancelWfRenameRef.current) {
                   cancelWfRenameRef.current = false;
-                  setRenamingWfId(wf.id);
-                  setWfNameDraft(wf.name);
-                }}
-                title={`${wf.name} (${wf.graph.nodes.length} nodes) - double-click to rename`}
-                className={`group/wftab h-7 pl-2.5 pr-1.5 rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-all shrink-0 max-w-[180px] ${
-                  active
-                    ? 'tab-pill-active'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
-                }`}
-              >
-                {isRenaming ? (
-                  <input
-                    autoFocus
-                    value={wfNameDraft}
-                    onFocus={(ev) => ev.currentTarget.select()}
-                    onClick={(ev) => ev.stopPropagation()}
-                    onDoubleClick={(ev) => ev.stopPropagation()}
-                    onChange={(ev) => setWfNameDraft(ev.target.value)}
-                    onBlur={() => {
-                      if (cancelWfRenameRef.current) {
-                        cancelWfRenameRef.current = false;
-                        setRenamingWfId(null);
-                        return;
-                      }
-                      if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
-                      setRenamingWfId(null);
-                    }}
-                    onKeyDown={(ev) => {
-                      ev.stopPropagation();
-                      if (ev.key === 'Enter') {
-                        ev.preventDefault();
-                        cancelWfRenameRef.current = false;
-                        if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
-                        setRenamingWfId(null);
-                      } else if (ev.key === 'Escape') {
-                        ev.preventDefault();
-                        cancelWfRenameRef.current = true;
-                        setRenamingWfId(null);
-                      }
-                    }}
-                    className="w-28 h-5 px-1.5 rounded-md glass-well text-[11px] text-[var(--foreground)] focus:outline-none"
-                  />
-                ) : (
-                  <>
-                    <span className="truncate">{wf.name}</span>
-                    <span className="font-mono text-[10px] text-[var(--muted-foreground)] tabular-nums shrink-0">
-                      {wf.graph.nodes.length}
-                    </span>
-                  </>
-                )}
-                {!isRenaming && (
-                  <button
-                    type="button"
-                    title={`Duplicate ${wf.name}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      duplicateWorkflow(wf.id);
-                    }}
-                    className="h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)] opacity-0 group-hover/wftab:opacity-100 transition-opacity shrink-0"
-                  >
-                    <Copy size={9} strokeWidth={1.75} />
-                  </button>
-                )}
-                {workflows.length > 1 && !isRenaming && (
-                  <button
-                    type="button"
-                    title={`Delete ${wf.name}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      deleteWorkflow(wf.id);
-                    }}
-                    className={`h-4 w-4 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)] transition-opacity shrink-0 ${
-                      active ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover/wftab:opacity-100'
-                    }`}
-                  >
-                    <X size={10} strokeWidth={1.75} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          {canvasSubView === 'graph' && (
+                  setRenamingWfId(null);
+                  return;
+                }
+                if (wfNameDraft.trim()) renameWorkflow(activeWorkflow.id, wfNameDraft.trim());
+                setRenamingWfId(null);
+              }}
+              onKeyDown={(ev) => {
+                ev.stopPropagation();
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  cancelWfRenameRef.current = false;
+                  if (wfNameDraft.trim()) renameWorkflow(activeWorkflow.id, wfNameDraft.trim());
+                  setRenamingWfId(null);
+                } else if (ev.key === 'Escape') {
+                  ev.preventDefault();
+                  cancelWfRenameRef.current = true;
+                  setRenamingWfId(null);
+                }
+              }}
+              className="w-44 h-6 px-2 rounded-[var(--radius-xs)] glass-well text-xs text-[var(--foreground)] focus:outline-none"
+            />
+          ) : (
             <button
               type="button"
-              title="New Workflow Canvas"
-              onClick={() => createWorkflow()}
-              className="h-6 px-2 rounded-md text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] inline-flex items-center gap-1 transition-colors shrink-0"
+              onDoubleClick={(ev) => {
+                ev.stopPropagation();
+                if (!activeWorkflow) return;
+                cancelWfRenameRef.current = false;
+                setRenamingWfId(activeWorkflow.id);
+                setWfNameDraft(activeWorkflow.name);
+              }}
+              onClick={() => setWorkflowsDrawerOpen((o) => !o)}
+              title="Click to toggle Canvases drawer, double-click to rename active canvas"
+              className="min-w-0 flex items-center gap-1.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] hover:bg-white/[0.05] transition-colors text-left"
             >
-              <Plus size={11} strokeWidth={2} />
-              <span>Flow</span>
+              <span className="text-xs font-medium text-[var(--foreground)] truncate">
+                {activeWorkflow?.name ?? 'Main Canvas'}
+              </span>
             </button>
           )}
         </div>
 
-        {canvasSubView === 'graph' && (
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            title="Undo (Ctrl+Z)"
-            disabled={undoStackLen === 0}
-            onClick={undo}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors disabled:opacity-30"
-          >
-            <Undo2 size={13} strokeWidth={1.75} />
-          </button>
-          <button
-            type="button"
-            title="Redo (Ctrl+Y)"
-            disabled={redoStackLen === 0}
-            onClick={redo}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors disabled:opacity-30"
-          >
-            <Redo2 size={13} strokeWidth={1.75} />
-          </button>
+        {/* Slim right toolbar: Tidy, Inspect, Run/Stop, More */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {runProgressLabel && (
+            <span className="hidden md:flex h-6 px-2 rounded-[var(--radius-xs)] text-[11px] font-mono text-[var(--foreground)] glass-well items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+              <span className="truncate max-w-[130px]">{runProgressLabel}</span>
+            </span>
+          )}
+
           <button
             type="button"
             title="Auto-Layout Flow"
@@ -723,145 +932,26 @@ function CanvasInner() {
                 tidyGraph();
               }
             }}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors disabled:opacity-30"
+            className="h-6 px-2 rounded-[var(--radius-xs)] glass-pill text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1 transition-colors disabled:opacity-30"
           >
-            <LayoutTemplate size={13} strokeWidth={1.75} />
-          </button>
-          <button
-            ref={toolsBtnRef}
-            type="button"
-            title="Canvas Tools"
-            onClick={() => setToolsOpen((o) => !o)}
-            className={`h-6 px-2 rounded-lg text-xs flex items-center gap-1 transition-all ${
-              toolsOpen || heatmapEnabled
-                ? 'glass-neu-tile-active text-[var(--accent)] font-medium'
-                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <Wrench size={11} strokeWidth={1.75} />
-            <span className="hidden lg:inline">Tools</span>
-          </button>
-          <button
-            type="button"
-            title="Check architecture import boundaries against Canvas wires"
-            disabled={isEmpty}
-            onClick={async () => {
-              const v = await checkArchitectureBoundaries();
-              if (v.length > 0) setArchDrawerOpen(true);
-            }}
-            className={`h-6 px-2 rounded-lg text-xs flex items-center gap-1 transition-all disabled:opacity-35 ${
-              architectureViolations.length > 0
-                ? 'bg-error/20 text-[var(--error)] font-medium'
-                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <ShieldAlert size={11} strokeWidth={1.75} />
-            <span className="hidden xl:inline">
-              {architectureViolations.length > 0
-                ? `${architectureViolations.length} Rules`
-                : 'Rules'}
-            </span>
-          </button>
-          <button
-            type="button"
-            title="Clear Canvas (Start Clean)"
-            disabled={isEmpty}
-            onClick={clearCanvas}
-            className="h-6 w-6 rounded-md flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--card)] transition-colors disabled:opacity-30"
-          >
-            <Eraser size={13} strokeWidth={1.75} />
+            <LayoutTemplate size={12} strokeWidth={1.75} />
+            <span className="cq-canvas-wide">Tidy</span>
           </button>
 
-          <div className="h-3.5 w-px bg-[var(--card-border)] mx-0.5" />
-
-          <button
-            ref={lintBtnRef}
-            type="button"
-            title="Pre-Flight Spec Lint"
-            onClick={() => setLintOpen((o) => !o)}
-            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1.5 transition-colors ${
-              errorCount > 0
-                ? 'text-[var(--error)] hover:bg-[var(--card)]'
-                : lintIssues.length > 0
-                  ? 'text-[var(--warning)] hover:bg-[var(--card)]'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
-            }`}
-          >
-            {errorCount > 0 || lintIssues.length > 0 ? (
-              <AlertCircle size={12} strokeWidth={1.75} />
-            ) : (
-              <CheckCircle2 size={12} strokeWidth={1.75} className="text-[var(--success)]" />
-            )}
-            <span className="tabular-nums">{lintIssues.length} Lint</span>
-          </button>
-
-          {runProgressLabel && (
-            <span className="h-6 px-2 rounded-md text-xs font-mono text-[var(--foreground)] bg-[var(--card)] border border-[var(--card-border)] flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
-              <span className="truncate max-w-[140px]">{runProgressLabel}</span>
-            </span>
-          )}
-
           <button
             type="button"
-            title="Toggle Node Inspector Drawer"
+            title="Toggle Node Inspector & Compiled Spec Drawer"
             onClick={() =>
-              setCanvasDrawerTab(canvasDrawerTab === 'inspector' ? null : 'inspector')
+              setCanvasDrawerTab(canvasDrawerTab ? null : 'inspector')
             }
-            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
-              canvasDrawerTab === 'inspector'
+            className={`h-6 px-2 rounded-[var(--radius-xs)] text-xs inline-flex items-center gap-1 transition-all ${
+              canvasDrawerTab
                 ? 'glass-neu-tile-active font-medium'
                 : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
             <SlidersHorizontal size={11} strokeWidth={1.75} />
-            <span className="hidden xl:inline">Inspect</span>
-          </button>
-
-          <button
-            type="button"
-            title="Toggle Compiled Spec Drawer"
-            onClick={() => setCanvasDrawerTab(canvasDrawerTab === 'spec' ? null : 'spec')}
-            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
-              canvasDrawerTab === 'spec'
-                ? 'glass-neu-tile-active font-medium'
-                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <FileCode2 size={11} strokeWidth={1.75} />
-            <span className="hidden xl:inline">Spec</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isRunning || isEmpty}
-            title="Audit Flow (Read-only Plan)"
-            onClick={() => void runFlow(true)}
-            className="h-6 px-2.5 rounded-lg text-xs text-[var(--foreground)] glass-pill flex items-center gap-1 disabled:opacity-35"
-          >
-            <Compass size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
-            <span>Plan</span>
-          </button>
-
-          <button
-            ref={verifyBtnRef}
-            type="button"
-            title="Configure Bounded Verify-Until-Pass Loop"
-            onClick={() => setVerifyOpen((o) => !o)}
-            className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-all ${
-              verifyLoopEnabled
-                ? 'glass-pill text-[var(--success)] shadow-[0_0_16px_-6px_var(--success)]'
-                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <Repeat
-              size={11}
-              strokeWidth={1.75}
-              className={verifyLoopEnabled ? 'text-[var(--success)]' : 'text-[var(--muted-foreground)]'}
-            />
-            <span className="tabular-nums">
-              {verifyLoopEnabled ? `Verify ${verifyMaxIterations}x` : 'Verify'}
-            </span>
+            <span className="cq-canvas-wide">Inspect</span>
           </button>
 
           {isRunning ? (
@@ -870,7 +960,7 @@ function CanvasInner() {
                 type="button"
                 title={flowDebugState.paused ? 'Continue execution' : 'Pause at next stage'}
                 onClick={() => void controlFlowDebug(flowDebugState.paused ? 'continue' : 'pause')}
-                className="h-6 px-2 rounded-lg text-xs glass-pill text-[var(--foreground)] flex items-center gap-1"
+                className="h-6 px-2 rounded-[var(--radius-xs)] text-xs glass-pill text-[var(--foreground)] inline-flex items-center gap-1"
               >
                 {flowDebugState.paused ? <Play size={10} /> : <Pause size={10} />}
                 <span>{flowDebugState.paused ? 'Continue' : 'Pause'}</span>
@@ -879,7 +969,7 @@ function CanvasInner() {
                 type="button"
                 title="Step one node"
                 onClick={() => void controlFlowDebug('step')}
-                className="h-6 px-2 rounded-lg text-xs glass-pill text-[var(--accent)] flex items-center gap-1"
+                className="h-6 px-2 rounded-[var(--radius-xs)] text-xs glass-pill text-[var(--accent)] inline-flex items-center gap-1"
               >
                 <SkipForward size={11} />
                 <span>Step</span>
@@ -888,46 +978,69 @@ function CanvasInner() {
                 type="button"
                 title="Stop Active Run"
                 onClick={() => void stopRun()}
-                className="h-6 px-2.5 rounded-lg text-xs font-medium bg-error/20 shadow-[0_0_16px_-4px_var(--error)] text-[var(--error)] hover:bg-error/30 flex items-center gap-1 transition-colors"
+                className="h-6 px-2.5 rounded-[var(--radius-xs)] text-xs font-medium bg-error/20 shadow-[0_0_16px_-4px_var(--error)] text-[var(--error)] hover:bg-error/30 inline-flex items-center gap-1 transition-colors"
               >
                 <Square size={10} strokeWidth={2} />
                 <span>Stop</span>
               </button>
             </>
           ) : (
-            <>
+            <div className="inline-flex items-center rounded-[var(--radius-xs)] overflow-hidden shrink-0">
               <button
                 type="button"
                 disabled={isEmpty}
-                title="Run only changed stages (reuse verified cache)"
-                onClick={() => void runFlow(false, null, false, true)}
-                className="h-6 px-2.5 rounded-lg text-xs glass-pill text-[var(--foreground)] flex items-center gap-1 disabled:opacity-35"
-              >
-                <SkipForward size={11} strokeWidth={1.85} />
-                <span className="hidden xl:inline">Changed</span>
-              </button>
-              <button
-                type="button"
-                disabled={isEmpty}
-                title="Run all stages"
-                onClick={() => void runFlow(false, null, false, false)}
-                className="h-6 px-3 rounded-lg text-xs font-medium glass-gem flex items-center gap-1 disabled:opacity-35"
+                title={
+                  exhaustedStages.length > 0
+                    ? 'A targeted provider is near quota limit - click to review pre-flight routes'
+                    : 'Run workflow stages'
+                }
+                onClick={() => {
+                  if (exhaustedStages.length > 0) {
+                    setPreflightOpen(true);
+                  } else {
+                    void runFlow(false, null, false, false);
+                  }
+                }}
+                className="h-6 pl-2.5 pr-2 text-xs font-medium glass-gem inline-flex items-center gap-1 disabled:opacity-35 rounded-l-[var(--radius-xs)]"
               >
                 <Play size={11} strokeWidth={2} />
                 <span>Run</span>
               </button>
-            </>
+              <button
+                ref={preflightBtnRef}
+                type="button"
+                disabled={isEmpty}
+                title="Pre-flight stage routing & quota check"
+                onClick={() => setPreflightOpen((o) => !o)}
+                className="relative h-6 w-5 glass-gem border-l border-black/20 flex items-center justify-center disabled:opacity-35 rounded-r-[var(--radius-xs)]"
+              >
+                <ChevronDown size={10} strokeWidth={2.2} />
+                {nearLimitStages.length > 0 && (
+                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--warning)]" />
+                )}
+              </button>
+            </div>
           )}
-        </div>
-        )}
-      </div>
 
-      {canvasSubView === 'team' ? (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <SwarmPanel />
+          <button
+            ref={toolsBtnRef}
+            type="button"
+            title="More Canvas Tools (Plan, Verify, Rules, Lint, Variables, Undo/Redo)"
+            onClick={() => setToolsOpen((o) => !o)}
+            className={`h-6 w-6 rounded-[var(--radius-xs)] flex items-center justify-center transition-all ${
+              toolsOpen || heatmapEnabled || errorCount > 0 || architectureViolations.length > 0
+                ? 'glass-neu-tile-active text-[var(--accent)]'
+                : 'glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <MoreHorizontal size={13} strokeWidth={1.85} />
+          </button>
+
+          {/* Hidden anchor refs kept for Verify and Lint popovers triggered from More */}
+          <button ref={verifyBtnRef} type="button" className="hidden" aria-hidden="true" />
+          <button ref={lintBtnRef} type="button" className="hidden" aria-hidden="true" />
         </div>
-      ) : (
-        <>
+      </div>
 
       {(varsOpen || (graph?.variables?.length ?? 0) > 0) && (
         <div className="px-3 py-1.5 bg-white/[0.02] flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
@@ -1139,9 +1252,195 @@ function CanvasInner() {
         );
       })()}
 
-      <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
+      <div ref={canvasBodyRef} className="relative flex-1 min-h-0 flex flex-row overflow-hidden">
+        {/* Non-Space-Taking Floating Canvases Drawer Overlay */}
+        {workflowsDrawerOpen && (
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setWorkflowsDrawerOpen(false)}
+              className="absolute inset-0 z-[28] bg-black/12"
+            />
+            <aside className="absolute top-0 bottom-0 left-0 z-[30] w-[228px] max-w-[82%] glass-floating-drawer flex flex-col overflow-hidden animate-drawer-in">
+            <div className="px-2.5 pt-2.5 pb-2 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--muted-foreground)] px-1">
+                Canvases
+              </span>
+              <button
+                type="button"
+                title="New Canvas"
+                onClick={() => createWorkflow()}
+                className="h-6 px-2 rounded-[var(--radius-xs)] glass-pill text-[11px] font-medium text-[var(--foreground)] inline-flex items-center gap-1 shrink-0"
+              >
+                <Plus size={11} strokeWidth={2} />
+                <span>New</span>
+              </button>
+            </div>
+
+            <div className="px-2.5 pb-2 shrink-0">
+              <div className="relative">
+                <Search
+                  size={12}
+                  strokeWidth={1.75}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={canvasSearch}
+                  onChange={(ev) => setCanvasSearch(ev.target.value)}
+                  placeholder="Search canvases..."
+                  className="w-full h-7 pl-7 pr-2.5 rounded-[var(--radius-sm)] glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll px-2 pb-2 space-y-1">
+              {filteredWorkflows.length === 0 ? (
+                <div className="px-2 py-6 text-center text-[11px] text-[var(--muted-foreground)]">
+                  No matching canvases.
+                </div>
+              ) : (
+                filteredWorkflows.map((wf) => {
+                  const active = wf.id === activeWorkflowId;
+                  const isRenaming = renamingWfId === wf.id;
+                  return (
+                    <div
+                      key={wf.id}
+                      onClick={() => switchWorkflow(wf.id)}
+                      onDoubleClick={(ev) => {
+                        ev.stopPropagation();
+                        cancelWfRenameRef.current = false;
+                        setRenamingWfId(wf.id);
+                        setWfNameDraft(wf.name);
+                      }}
+                      title={`${wf.name} (double-click to rename)`}
+                      className={`group/wfrow h-9 px-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-all ${
+                        active
+                          ? 'glass-pill text-[var(--foreground)] font-medium'
+                          : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.045]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <Network
+                          size={12}
+                          strokeWidth={1.75}
+                          className={active ? 'text-[var(--accent)] shrink-0' : 'opacity-60 shrink-0'}
+                        />
+                        {isRenaming ? (
+                          <input
+                            autoFocus
+                            value={wfNameDraft}
+                            onFocus={(ev) => ev.currentTarget.select()}
+                            onClick={(ev) => ev.stopPropagation()}
+                            onDoubleClick={(ev) => ev.stopPropagation()}
+                            onChange={(ev) => setWfNameDraft(ev.target.value)}
+                            onBlur={() => {
+                              if (cancelWfRenameRef.current) {
+                                cancelWfRenameRef.current = false;
+                                setRenamingWfId(null);
+                                return;
+                              }
+                              if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
+                              setRenamingWfId(null);
+                            }}
+                            onKeyDown={(ev) => {
+                              ev.stopPropagation();
+                              if (ev.key === 'Enter') {
+                                ev.preventDefault();
+                                cancelWfRenameRef.current = false;
+                                if (wfNameDraft.trim()) renameWorkflow(wf.id, wfNameDraft.trim());
+                                setRenamingWfId(null);
+                              } else if (ev.key === 'Escape') {
+                                ev.preventDefault();
+                                cancelWfRenameRef.current = true;
+                                setRenamingWfId(null);
+                              }
+                            }}
+                            className="w-full h-5 px-1.5 rounded glass-well text-[11px] text-[var(--foreground)] focus:outline-none"
+                          />
+                        ) : (
+                          <span className="text-xs truncate">{wf.name}</span>
+                        )}
+                      </div>
+
+                      {!isRenaming && (
+                        <div className="hidden group-hover/wfrow:flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            title={`Rename ${wf.name}`}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              cancelWfRenameRef.current = false;
+                              setRenamingWfId(wf.id);
+                              setWfNameDraft(wf.name);
+                            }}
+                            className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                          >
+                            <Pencil size={10} strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            title={`Duplicate ${wf.name}`}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              duplicateWorkflow(wf.id);
+                            }}
+                            className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]"
+                          >
+                            <Copy size={10} strokeWidth={1.75} />
+                          </button>
+                          {workflows.length > 1 && (
+                            <button
+                              type="button"
+                              title={`Delete ${wf.name}`}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                deleteWorkflow(wf.id);
+                              }}
+                              className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)] hover:bg-[var(--background)]"
+                            >
+                              <Trash2 size={10} strokeWidth={1.75} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-2 shrink-0 space-y-1 bg-white/[0.015]">
+              <button
+                type="button"
+                onClick={() => setPromptGenOpen(true)}
+                className="w-full h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--foreground)] inline-flex items-center gap-1.5"
+              >
+                <Wand2 size={11} className="text-[var(--accent)] shrink-0" />
+                <span className="truncate">Generate from Goal...</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void reverseMapRepoToCanvas()}
+                className="w-full h-7 px-2.5 rounded-[var(--radius-sm)] glass-well text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <FolderTree size={11} className="shrink-0" />
+                <span className="truncate">Map Existing Codebase</span>
+              </button>
+            </div>
+          </aside>
+          </>
+        )}
+
         <div
           className={`relative flex-1 min-w-0 min-h-0 ${spacePanning ? 'cursor-grab' : ''}`}
+          onDragOver={(ev) => {
+            if (ev.dataTransfer.types.includes('application/x-axonweft-item')) {
+              ev.preventDefault();
+              ev.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDrop={handleCanvasDrop}
         onDoubleClick={(ev) => {
           const target = ev.target as HTMLElement;
           if (target.closest('.react-flow__node')) return;
@@ -1187,14 +1486,16 @@ function CanvasInner() {
           multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
           panOnDrag={spacePanning ? [0, 1] : [1]}
           zoomOnDoubleClick={false}
-          minZoom={0.45}
+          minZoom={0.22}
           maxZoom={1.6}
           fitView
+          fitViewOptions={{ padding: 0.18, maxZoom: 0.94 }}
         >
           {showMinimap && !isEmpty && (
             <MiniMap
               pannable
               zoomable
+              style={{ bottom: 52, width: 132, height: 84 }}
               nodeColor={(n) => {
                 const data = n.data as LogicNodeData | undefined;
                 return data
@@ -1208,27 +1509,58 @@ function CanvasInner() {
 
         {isEmpty && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 z-10">
-            <div className="pointer-events-auto max-w-sm rounded-2xl glass-panel p-5 text-center space-y-3">
-              <div className="text-xs font-medium text-[var(--foreground)]">Clean Canvas</div>
-              <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
-                Click Add Node, double-click anywhere, or right-click to create a customizable node
-                with any number of input and output plugs.
-              </p>
-              <div className="flex items-center justify-center gap-2 pt-1">
+            <div className="pointer-events-auto w-full max-w-md rounded-2xl glass-panel p-5 space-y-3.5">
+              <div className="text-center space-y-1">
+                <div className="text-xs font-semibold text-[var(--foreground)]">
+                  Start an Agent Architecture
+                </div>
+                <p className="text-[11.5px] text-[var(--muted-foreground)] leading-relaxed">
+                  Draft a multi-stage workflow from a goal, map your existing codebase, or wire stages manually.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPromptGenOpen(true)}
+                  className="p-3 rounded-[var(--radius-md)] glass-card glass-card-interactive text-left space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]">
+                    <Wand2 size={13} className="text-[var(--accent)] shrink-0" />
+                    <span>Generate from Goal</span>
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
+                    Turn a feature prompt into verified stages and test gates.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void reverseMapRepoToCanvas()}
+                  className="p-3 rounded-[var(--radius-md)] glass-card glass-card-interactive text-left space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]">
+                    <FolderTree size={13} className="text-[var(--success)] shrink-0" />
+                    <span>Map Codebase</span>
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
+                    Inspect modules and auto-build architecture boundaries.
+                  </div>
+                </button>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-0.5">
                 <button
                   type="button"
                   onClick={() => openCreateDialog({ x: 120, y: 144 })}
-                  className="h-7 px-3.5 rounded-xl glass-gem text-xs font-medium flex items-center gap-1"
+                  className="h-7 px-3 rounded-[var(--radius-sm)] glass-pill text-xs font-medium text-[var(--foreground)] inline-flex items-center gap-1"
                 >
                   <Plus size={12} strokeWidth={2} />
-                  <span>Add Node</span>
+                  <span>Add Blank Stage</span>
                 </button>
                 <button
                   type="button"
                   onClick={loadStarterFlow}
-                  className="h-7 px-3.5 rounded-xl glass-pill text-xs text-[var(--foreground)]"
+                  className="h-7 px-3 rounded-[var(--radius-sm)] glass-well text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
                 >
-                  Starter Template
+                  Starter Pipeline
                 </button>
               </div>
             </div>
@@ -1412,18 +1744,18 @@ function CanvasInner() {
           </div>
         )}
 
-        <div className="pointer-events-none absolute bottom-3.5 inset-x-0 flex justify-center z-20 px-3">
-          <div className="pointer-events-auto inline-flex items-center gap-1 p-1.5 rounded-2xl glass-popover">
+        <div className="pointer-events-none absolute bottom-3 inset-x-0 flex justify-center z-20 px-2">
+          <div className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-[var(--radius-md)] glass-popover max-w-full">
             <button
               type="button"
               onClick={() => openCreateDialog()}
-              className="h-7 px-3 rounded-xl glass-pill text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5"
+              className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-xs font-medium text-[var(--foreground)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
-              <Plus size={13} strokeWidth={1.75} />
+              <Plus size={12} strokeWidth={2} />
               <span>Add Node</span>
             </button>
 
-            <div className="h-4 w-px bg-[var(--card-border)] mx-0.5" />
+            <div className="h-4 w-px bg-white/[0.08] mx-0.5 shrink-0" />
 
             <button
               type="button"
@@ -1432,11 +1764,11 @@ function CanvasInner() {
                 void zoomOut();
                 window.setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 180);
               }}
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+              className="h-7 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors shrink-0"
             >
-              <Minus size={13} strokeWidth={1.75} />
+              <Minus size={12} strokeWidth={1.75} />
             </button>
-            <span className="px-1.5 font-mono tabular-nums text-xs text-[var(--muted-foreground)]">
+            <span className="px-1 font-mono tabular-nums text-[11px] text-[var(--muted-foreground)] shrink-0">
               {zoomPct}%
             </span>
             <button
@@ -1446,18 +1778,18 @@ function CanvasInner() {
                 void zoomIn();
                 window.setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 180);
               }}
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+              className="h-7 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors shrink-0"
             >
-              <Plus size={13} strokeWidth={1.75} />
+              <Plus size={12} strokeWidth={1.75} />
             </button>
             <button
               type="button"
               title="Reset Zoom / Fit Flow"
               onClick={() => {
-                void fitView({ padding: 0.18 });
+                void fitView({ padding: 0.26, maxZoom: 0.94 });
                 window.setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 180);
               }}
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+              className="h-7 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition-colors shrink-0"
             >
               <Maximize2 size={12} strokeWidth={1.75} />
             </button>
@@ -1465,41 +1797,88 @@ function CanvasInner() {
               type="button"
               title="Toggle Minimap"
               onClick={toggleMinimap}
-              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors ${
+              className={`h-7 w-6 rounded-[var(--radius-xs)] flex items-center justify-center transition-colors shrink-0 ${
                 showMinimap
                   ? 'bg-[var(--card)] text-[var(--foreground)]'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
               }`}
             >
-              <MapIcon size={13} strokeWidth={1.75} />
+              <MapIcon size={12} strokeWidth={1.75} />
             </button>
 
-            <div className="hidden sm:block h-4 w-px bg-[var(--card-border)] mx-0.5" />
+            <div className="cq-canvas-wide h-4 w-px bg-white/[0.08] mx-0.5 shrink-0" />
 
             <button
               type="button"
-              title="Open Compiled Spec"
+              title={`Open Compiled Spec (spec ${specHashLabel})`}
               onClick={() => openPanel('spec')}
-              className="hidden sm:flex h-7 px-2 rounded-lg text-xs font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] items-center gap-1 transition-colors"
+              className={`cq-canvas-wide h-7 px-2 rounded-[var(--radius-xs)] text-[11.5px] font-mono items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 hover:bg-[var(--card)] ${
+                stageStatus.tone === 'error'
+                  ? 'text-[var(--error)]'
+                  : stageStatus.tone === 'warning'
+                    ? 'text-[var(--warning)]'
+                    : stageStatus.tone === 'running'
+                      ? 'text-[var(--accent)]'
+                      : stageStatus.tone === 'success'
+                        ? 'text-[var(--success)]'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
             >
-              <FileCode2 size={12} strokeWidth={1.75} />
-              <span className="tabular-nums">{shortSpec}</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  stageStatus.tone === 'error'
+                    ? 'bg-[var(--error)]'
+                    : stageStatus.tone === 'warning'
+                      ? 'bg-[var(--warning)]'
+                      : stageStatus.tone === 'running'
+                        ? 'bg-[var(--accent)] animate-pulse'
+                        : stageStatus.tone === 'success'
+                          ? 'bg-[var(--success)]'
+                          : 'bg-muted-foreground/60'
+                }`}
+              />
+              <span className="tabular-nums">{stageStatus.label}</span>
             </button>
           </div>
         </div>
         </div>
 
         {canvasDrawerTab && (
-          <aside className="w-[320px] max-w-[44%] shrink-0 glass-dock-pane shadow-[-5px_0_14px_-6px_rgba(0,1,10,0.44)] flex flex-col overflow-hidden">
-            <div className="h-9 px-2.5 bg-white/[0.02] flex items-center justify-between gap-1 shrink-0">
-              <div className="flex items-center gap-1">
+          <aside
+            style={{ width: `${inspectorWidth}px` }}
+            className={`absolute top-0 bottom-0 right-0 z-[29] max-w-[85%] min-w-[248px] glass-floating-drawer-right flex flex-col overflow-hidden animate-drawer-right-in ${
+              resizingInspector ? '' : 'transition-[width] duration-75'
+            }`}
+          >
+            {/* Left-Edge Drag Handle to Widen / Narrow Inspector Drawer */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="Drag to resize Inspector width (double-click to reset)"
+              onMouseDown={(ev) => {
+                ev.preventDefault();
+                startInspectorResize(ev.clientX);
+              }}
+              onDoubleClick={() => {
+                setInspectorWidth(320);
+                try {
+                  localStorage.setItem('axonweft:canvasInspectorWidth', '320');
+                } catch {
+                  /* ignore storage errors */
+                }
+              }}
+              className="grid-sash-v"
+              style={{ left: 0, top: 0, height: '100%' }}
+            />
+            <div className="h-9 px-3 bg-white/[0.018] shadow-[0_2px_8px_-5px_rgba(0,1,10,0.45)] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1 min-w-0">
                 <button
                   type="button"
                   onClick={() => setCanvasDrawerTab('inspector')}
-                  className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
+                  className={`h-7 px-2.5 rounded-[var(--radius-xs)] text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
                     canvasDrawerTab === 'inspector'
-                      ? 'glass-neu-tile-active font-medium'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
+                      ? 'glass-pill text-[var(--foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
                   }`}
                 >
                   <SlidersHorizontal size={11} strokeWidth={1.75} />
@@ -1508,10 +1887,10 @@ function CanvasInner() {
                 <button
                   type="button"
                   onClick={() => setCanvasDrawerTab('spec')}
-                  className={`h-6 px-2.5 rounded-lg text-xs flex items-center gap-1 transition-all ${
+                  className={`h-7 px-2.5 rounded-[var(--radius-xs)] text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
                     canvasDrawerTab === 'spec'
-                      ? 'glass-neu-tile-active font-medium'
-                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
+                      ? 'glass-pill text-[var(--foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.05]'
                   }`}
                 >
                   <FileCode2 size={11} strokeWidth={1.75} />
@@ -1522,7 +1901,7 @@ function CanvasInner() {
                 type="button"
                 title="Close drawer"
                 onClick={() => setCanvasDrawerTab(null)}
-                className="h-6 w-6 rounded-lg flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]"
+                className="h-6 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0"
               >
                 <X size={12} strokeWidth={1.75} />
               </button>
@@ -1533,15 +1912,231 @@ function CanvasInner() {
           </aside>
         )}
       </div>
-        </>
+
+      {preflightOpen &&
+        createPortal(
+          <div
+            onClick={() => setPreflightOpen(false)}
+            className="fixed inset-0 z-[180] bg-transparent"
+          >
+            <div
+              onClick={(ev) => ev.stopPropagation()}
+              style={(() => {
+                const rect = preflightBtnRef.current?.getBoundingClientRect();
+                const popWidth = 332;
+                const left = rect
+                  ? Math.max(12, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12))
+                  : Math.max(12, window.innerWidth - popWidth - 24);
+                const top = rect
+                  ? Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 320))
+                  : 88;
+                return { top, left };
+              })()}
+              className="fixed z-[185] w-[332px] max-w-[92vw] rounded-2xl glass-popover p-3.5 space-y-2.5 text-xs animate-popover-in"
+            >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--foreground)]">
+                Pre-Flight Stage Routing
+              </span>
+              <span className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                {resolvedStages.length} {resolvedStages.length === 1 ? 'stage' : 'stages'}
+              </span>
+            </div>
+
+            {nearLimitStages.length > 0 && (
+              <div className="px-2.5 py-2 rounded-xl bg-warning/15 text-[11px] text-[var(--warning)] space-y-1.5">
+                <div>
+                  {nearLimitStages.length}{' '}
+                  {nearLimitStages.length === 1 ? 'stage targets' : 'stages target'} a provider
+                  above 85% quota.
+                </div>
+                {healthyFallbackCandidate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nearIds = new Set(nearLimitStages.map((s) => s.nodeId));
+                      updateGraph(
+                        (prev) => ({
+                          ...prev,
+                          nodes: prev.nodes.map((n) =>
+                            nearIds.has(n.id)
+                              ? {
+                                  ...n,
+                                  provider: healthyFallbackCandidate.providerId,
+                                  model: healthyFallbackCandidate.model,
+                                }
+                              : n
+                          ),
+                        }),
+                        true
+                      );
+                      showToast(
+                        `Switched near-limit stages to ${healthyFallbackCandidate.providerName} / ${healthyFallbackCandidate.model}`,
+                        'success'
+                      );
+                    }}
+                    className="h-6 px-2.5 rounded-lg glass-pill text-[10.5px] font-medium text-[var(--foreground)]"
+                  >
+                    Switch near-limit stages to {healthyFallbackCandidate.providerName} /{' '}
+                    {healthyFallbackCandidate.model}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="max-h-52 overflow-y-auto hairline-scroll space-y-1">
+              {resolvedStages.map((st) => (
+                <div
+                  key={st.nodeId}
+                  className="px-2.5 py-1.5 rounded-lg glass-well flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-medium text-[var(--foreground)] truncate">
+                      {st.index}. {st.title}
+                    </div>
+                    <div className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--muted-foreground)] truncate max-w-full">
+                      {st.providerId !== 'shell' && (
+                        <ProviderIcon providerId={st.providerId} size={10} />
+                      )}
+                      <span className="truncate">
+                        {st.providerName} / {st.model}
+                      </span>
+                    </div>
+                  </div>
+                  {st.quotaPct !== null && (
+                    <span
+                      className={`font-mono text-[10px] tabular-nums shrink-0 ${
+                        st.quotaPct >= 95
+                          ? 'text-[var(--error)]'
+                          : st.quotaPct >= 85
+                            ? 'text-[var(--warning)]'
+                            : 'text-[var(--success)]'
+                      }`}
+                    >
+                      {st.quotaPct}%
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setPreflightOpen(false)}
+                className="h-7 px-2.5 rounded-lg glass-pill text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreflightOpen(false);
+                  void runFlow(false, null, false, false);
+                }}
+                className="h-7 px-3 rounded-lg glass-gem text-[11px] font-medium inline-flex items-center gap-1"
+              >
+                <Play size={10} strokeWidth={2} />
+                <span>{exhaustedStages.length > 0 ? 'Run Anyway' : 'Run Workflow'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       <PopoverMenu
         open={toolsOpen}
         anchorRef={toolsBtnRef}
         onClose={() => setToolsOpen(false)}
-        minWidth={256}
+        minWidth={268}
         sections={[
+          {
+            title: 'Execution & Checks',
+            items: [
+              {
+                id: 'run-plan',
+                label: 'Audit Flow (Read-only Plan)',
+                icon: <Compass size={12} />,
+                disabled: isRunning || isEmpty,
+                onSelect: () => void runFlow(true),
+              },
+              {
+                id: 'run-changed',
+                label: 'Run Changed Stages Only',
+                icon: <SkipForward size={12} />,
+                disabled: isRunning || isEmpty,
+                onSelect: () => void runFlow(false, null, false, true),
+              },
+              {
+                id: 'verify-loop',
+                label: verifyLoopEnabled
+                  ? `Verify-Until-Pass Loop (${verifyMaxIterations}x On)`
+                  : 'Configure Verify-Until-Pass Loop...',
+                icon: <Repeat size={12} />,
+                active: verifyLoopEnabled,
+                onSelect: () => setVerifyOpen(true),
+              },
+              {
+                id: 'check-rules',
+                label:
+                  architectureViolations.length > 0
+                    ? `Architecture Rules (${architectureViolations.length} issues)`
+                    : 'Check Architecture Boundaries',
+                icon: <ShieldAlert size={12} />,
+                disabled: isEmpty,
+                onSelect: async () => {
+                  const v = await checkArchitectureBoundaries();
+                  if (v.length > 0) setArchDrawerOpen(true);
+                },
+              },
+              {
+                id: 'spec-lint',
+                label: `Pre-Flight Spec Lint (${lintIssues.length})`,
+                icon:
+                  errorCount > 0 || lintIssues.length > 0 ? (
+                    <AlertCircle size={12} />
+                  ) : (
+                    <CheckCircle2 size={12} />
+                  ),
+                onSelect: () => setLintOpen(true),
+              },
+              {
+                id: 'open-spec-drawer',
+                label: 'Open Compiled Spec Drawer',
+                icon: <FileCode2 size={12} />,
+                onSelect: () => setCanvasDrawerTab('spec'),
+              },
+            ],
+          },
+          {
+            title: 'Edit & History',
+            items: [
+              {
+                id: 'undo-graph',
+                label: 'Undo',
+                hint: 'Ctrl+Z',
+                icon: <Undo2 size={12} />,
+                disabled: undoStackLen === 0,
+                onSelect: undo,
+              },
+              {
+                id: 'redo-graph',
+                label: 'Redo',
+                hint: 'Ctrl+Y',
+                icon: <Redo2 size={12} />,
+                disabled: redoStackLen === 0,
+                onSelect: redo,
+              },
+              {
+                id: 'clear-canvas',
+                label: 'Clear Canvas',
+                icon: <Eraser size={12} />,
+                disabled: isEmpty,
+                onSelect: clearCanvas,
+              },
+            ],
+          },
           {
             title: 'AI & Codebase Architecture',
             items: [

@@ -46,6 +46,8 @@ export function InspectorPanel() {
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedNodeIds = useWorkspaceStore((s) => s.selectedNodeIds);
   const providers = useWorkspaceStore((s) => s.providers);
+  const agentPersonas = useWorkspaceStore((s) => s.agentPersonas);
+  const customTeams = useWorkspaceStore((s) => s.customTeams);
   const config = useWorkspaceStore((s) => s.config);
   const updateGraph = useWorkspaceStore((s) => s.updateGraph);
   const setNodePorts = useWorkspaceStore((s) => s.setNodePorts);
@@ -140,9 +142,9 @@ export function InspectorPanel() {
   ];
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto hairline-scroll p-3.5 space-y-4 bg-transparent">
-      <div className="grid grid-cols-[1fr_84px] gap-2">
-        <div className="space-y-1">
+    <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden hairline-scroll p-3.5 space-y-4 bg-transparent">
+      <div className="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+        <div className="space-y-1 min-w-0">
           <label className="text-xs text-[var(--muted-foreground)]">Title</label>
           <input
             type="text"
@@ -151,7 +153,7 @@ export function InspectorPanel() {
             className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
           />
         </div>
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <label className="text-xs text-[var(--muted-foreground)]">Tag</label>
           <input
             type="text"
@@ -527,20 +529,37 @@ export function InspectorPanel() {
         </div>
       )}
 
-      <div className="space-y-1">
-        <label className="text-xs text-[var(--muted-foreground)]">Role Slot (Model-Agnostic)</label>
-        <select
-          value={node.modelSlot ?? ''}
-          onChange={(ev) => updateField({ modelSlot: ev.target.value || null })}
-          className="w-full h-8 px-2.5 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
-        >
-          <option value="">None (use direct model below)</option>
-          <option value="@slot:architect">@slot:architect</option>
-          <option value="@slot:coder">@slot:coder</option>
-          <option value="@slot:fast">@slot:fast</option>
-          <option value="@slot:reviewer">@slot:reviewer</option>
-          <option value="@slot:local">@slot:local</option>
-        </select>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <label className="text-xs text-[var(--muted-foreground)]">Custom Agent</label>
+          <select
+            value={node.agentId ?? ''}
+            onChange={(ev) => updateField({ agentId: ev.target.value || null })}
+            className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+          >
+            <option value="">None</option>
+            {agentPersonas.map((ap) => (
+              <option key={ap.id} value={ap.id}>
+                {ap.name} ({ap.role})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-[var(--muted-foreground)]">Custom Team</label>
+          <select
+            value={node.teamId ?? ''}
+            onChange={(ev) => updateField({ teamId: ev.target.value || null })}
+            className="w-full h-8 px-2.5 rounded-xl glass-well text-xs text-[var(--foreground)] focus:outline-none"
+          >
+            <option value="">None</option>
+            {customTeams.map((tm) => (
+              <option key={tm.id} value={tm.id}>
+                {tm.name} ({tm.agentIds.length})
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div className="space-y-1">

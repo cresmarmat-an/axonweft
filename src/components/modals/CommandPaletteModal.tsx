@@ -3,7 +3,7 @@ import { FileCode2, Search, Terminal } from 'lucide-react';
 import { THEME_PRESETS } from '../../lib/appearance';
 import { fileBasename } from '../../lib/mediaFiles';
 import { tauriApi } from '../../lib/tauriApi';
-import { CORE_PANEL_ORDER, PANEL_LABELS, useLayoutStore } from '../../store/layoutStore';
+import { PANEL_LABELS, SIDEBAR_PANEL_ORDER, useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { CodeSymbol } from '../../types/domain';
 
@@ -60,6 +60,7 @@ export function CommandPaletteModal() {
   const graph = useWorkspaceStore((s) => s.graph);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
+  const closeWorkspaceFolder = useWorkspaceStore((s) => s.closeWorkspaceFolder);
   const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
   const toggleSessionFileTag = useWorkspaceStore((s) => s.toggleSessionFileTag);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
@@ -86,7 +87,6 @@ export function CommandPaletteModal() {
   const resetAppZoom = useWorkspaceStore((s) => s.resetAppZoom);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const createWorkflow = useWorkspaceStore((s) => s.createWorkflow);
-  const setArenaOpen = useWorkspaceStore((s) => s.setArenaOpen);
   const reverseMapRepoToCanvas = useWorkspaceStore((s) => s.reverseMapRepoToCanvas);
   const globalConfig = useWorkspaceStore((s) => s.globalConfig);
   const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
@@ -96,6 +96,7 @@ export function CommandPaletteModal() {
   const togglePanel = useLayoutStore((s) => s.togglePanel);
   const openPanel = useLayoutStore((s) => s.openPanel);
   const applyPreset = useLayoutStore((s) => s.applyPreset);
+  const resetGridWeights = useLayoutStore((s) => s.resetGridWeights);
   const savedProfiles = useLayoutStore((s) => s.savedProfiles);
   const applyNamedProfile = useLayoutStore((s) => s.applyNamedProfile);
   const saveNamedProfile = useLayoutStore((s) => s.saveNamedProfile);
@@ -103,7 +104,39 @@ export function CommandPaletteModal() {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const [symbols, setSymbols] = useState<CodeSymbol[]>([]);
+  const [anchorRect, setAnchorRect] = useState<{ top: number; left: number; width: number }>({
+    top: 5,
+    left: 470,
+    width: 500,
+  });
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const measureAnchor = () => {
+      const searchEl = document.getElementById('axonweft-titlebar-search');
+      if (searchEl) {
+        const r = searchEl.getBoundingClientRect();
+        if (r.width >= 180) {
+          setAnchorRect({
+            top: Math.max(4, Math.round(r.top)),
+            left: Math.max(8, Math.round(r.left)),
+            width: Math.min(Math.round(r.width), window.innerWidth - 16),
+          });
+          return;
+        }
+      }
+      const fallbackWidth = Math.min(500, window.innerWidth - 32);
+      setAnchorRect({
+        top: 5,
+        left: Math.max(16, Math.round((window.innerWidth - fallbackWidth) / 2)),
+        width: fallbackWidth,
+      });
+    };
+    measureAnchor();
+    window.addEventListener('resize', measureAnchor);
+    return () => window.removeEventListener('resize', measureAnchor);
+  }, [open, rootPath]);
 
   useEffect(() => {
     if (open) {
@@ -210,67 +243,43 @@ export function CommandPaletteModal() {
 
     const base: PaletteItem[] = [
       {
-        id: 'quick-ask',
+        id: 'open-folder',
         kind: 'command',
-        label: 'Quick Ask (Floating Companion Bar)',
-        hint: 'Alt+Shift+Space',
-        run: () => useWorkspaceStore.getState().setQuickLauncherOpen(true),
+        label: 'Open Project Folder...',
+        hint: 'Ctrl+O',
+        run: () => void openFolderPicker(),
       },
-      {
-        id: 'live-voice',
-        kind: 'command',
-        label: 'Live Voice (Hands-Free AI Voice)',
-        hint: 'Voice',
-        run: () => useWorkspaceStore.getState().setLiveVoiceOpen(true),
-      },
-      {
-        id: 'mode-chat',
-        kind: 'command',
-        label: 'Mode: Chat',
-        hint: 'Mode',
-        run: () => useLayoutStore.getState().setWorkspaceMode('chat'),
-      },
-      {
-        id: 'mode-build',
-        kind: 'command',
-        label: 'Mode: Code (Files + Editor + Terminal)',
-        hint: 'Mode',
-        run: () => useLayoutStore.getState().setWorkspaceMode('build'),
-      },
-      {
-        id: 'mode-swarm',
-        kind: 'command',
-        label: 'Mode: Team (Custom Agent Swarm)',
-        hint: 'Swarm',
-        run: () => useLayoutStore.getState().setWorkspaceMode('swarm'),
-      },
-      {
-        id: 'mode-canvas',
-        kind: 'command',
-        label: 'Mode: Flows (Visual Workflow Canvas)',
-        hint: 'Flows',
-        run: () => useLayoutStore.getState().setWorkspaceMode('canvas'),
-      },
-      {
-        id: 'mode-review',
-        kind: 'command',
-        label: 'Mode: Review Inbox (Changes & Approvals)',
-        hint: 'Review',
-        run: () => useLayoutStore.getState().setWorkspaceMode('review'),
-      },
+      ...(rootPath
+        ? [
+            {
+              id: 'close-folder-start',
+              kind: 'command' as const,
+              label: 'Close Folder',
+              hint: 'Workspace',
+              run: () => closeWorkspaceFolder(),
+            },
+            {
+              id: 'preset-grid-2x2',
+              kind: 'command' as const,
+              label: 'Layout: 4-Zone Studio (Left / Center / Bottom / Right)',
+              hint: 'Layout',
+              run: () => applyPreset('grid2x2'),
+            },
+            {
+              id: 'reset-grid-weights',
+              kind: 'command' as const,
+              label: 'Layout: Reset Zone Proportions',
+              hint: 'Layout',
+              run: () => resetGridWeights(),
+            },
+          ]
+        : []),
       {
         id: 'refresh-code-index',
         kind: 'command',
         label: 'Refresh Smart Local Code Index',
         hint: 'Index',
         run: () => void useWorkspaceStore.getState().refreshCodeIndex(),
-      },
-      {
-        id: 'open-folder',
-        kind: 'command',
-        label: 'Open Project Folder...',
-        hint: 'Ctrl+O',
-        run: () => void openFolderPicker(),
       },
       {
         id: 'settings-providers',
@@ -556,27 +565,6 @@ export function CommandPaletteModal() {
           run: () => setPaletteOpen(true, 'symbols'),
         },
         {
-          id: 'open-compare-arena',
-          kind: 'command',
-          label: 'Arena: Multi-Model Compare Arena (Isolated Worktrees)',
-          hint: 'Arena',
-          run: () => setArenaOpen(true, 'compare'),
-        },
-        {
-          id: 'open-consensus-jury',
-          kind: 'command',
-          label: 'Arena: Convene Consensus Jury',
-          hint: 'Jury',
-          run: () => setArenaOpen(true, 'jury'),
-        },
-        {
-          id: 'open-adversarial-loop',
-          kind: 'command',
-          label: 'Arena: Adversarial Builder vs Breaker',
-          hint: 'Swords',
-          run: () => setArenaOpen(true, 'adversarial'),
-        },
-        {
           id: 'reverse-map-repo',
           kind: 'command',
           label: 'Workflow: Reverse-Map Codebase to Canvas',
@@ -633,7 +621,7 @@ export function CommandPaletteModal() {
         }
       );
 
-      for (const pid of CORE_PANEL_ORDER) {
+      for (const pid of SIDEBAR_PANEL_ORDER) {
         base.push({
           id: `toggle-panel-${pid}`,
           kind: 'command',
@@ -671,6 +659,7 @@ export function CommandPaletteModal() {
     graph,
     effectiveQuery,
     openFolderPicker,
+    closeWorkspaceFolder,
     openMediaOrFile,
     toggleSessionFileTag,
     openSettings,
@@ -697,6 +686,7 @@ export function CommandPaletteModal() {
     createWorkflow,
     toggleMinimap,
     applyPreset,
+    resetGridWeights,
     togglePanel,
     selectNode,
     openPanel,
@@ -707,18 +697,25 @@ export function CommandPaletteModal() {
   if (!open) return null;
 
   return (
-    <div
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget) setPaletteOpen(false);
-      }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-start justify-center pt-[12vh] p-4"
-    >
-      <div className="w-full max-w-xl rounded-2xl glass-modal overflow-hidden">
-        <div className="px-4 py-3 bg-white/[0.025] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.55)] flex items-center gap-2.5">
+    <>
+      <div
+        aria-hidden="true"
+        onClick={() => setPaletteOpen(false)}
+        className="fixed inset-0 z-[72] bg-black/22 animate-backdrop-in"
+      />
+      <div
+        style={{
+          top: `${anchorRect.top}px`,
+          left: `${anchorRect.left}px`,
+          width: `${anchorRect.width}px`,
+        }}
+        className="fixed z-[75] rounded-[var(--radius-md)] glass-modal overflow-hidden animate-palette-drop"
+      >
+        <div className="min-h-[29px] px-3.5 py-1.5 bg-white/[0.03] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.55)] flex items-center gap-2.5">
           {isCommandQuery ? (
-            <Terminal size={14} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+            <Terminal size={13} strokeWidth={1.8} className="text-[var(--accent)] shrink-0" />
           ) : (
-            <Search size={14} strokeWidth={1.75} className="text-[var(--accent)] shrink-0" />
+            <Search size={13} strokeWidth={1.8} className="text-[var(--accent)] shrink-0" />
           )}
           <input
             ref={inputRef}
@@ -827,6 +824,6 @@ export function CommandPaletteModal() {
           </div>
         )}
       </div>
-    </div>
+    </>
   );
 }

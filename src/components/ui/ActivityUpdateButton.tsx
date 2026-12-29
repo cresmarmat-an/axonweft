@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowDownCircle, ArrowDownToLine, Loader2 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
 /*
@@ -55,29 +55,25 @@ export function ActivityUpdateButton() {
       title={title}
       disabled={isChecking || isInstalling}
       onClick={handleClick}
-      className={`relative h-7 w-7 rounded-lg flex items-center justify-center transition-all disabled:opacity-75 shrink-0 ${
+      className={`relative h-9 w-9 rounded-xl flex items-center justify-center rail-tile-motion disabled:opacity-75 shrink-0 ${
         isReady
-          ? 'glass-neu-tile-active text-[var(--success)] shadow-[0_0_10px_-3px_var(--success)]'
+          ? 'glass-neu-tile-active text-[var(--success)] shadow-[0_0_12px_-3px_var(--success)]'
           : isAvailable
             ? 'glass-neu-tile-active text-[var(--accent)]'
             : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08]'
       }`}
     >
-      {isInstalling ? (
-        <Loader2 size={13} strokeWidth={1.9} className="animate-spin text-[var(--accent)]" />
+      {isChecking || isInstalling ? (
+        <Loader2 size={16} strokeWidth={1.9} className="animate-spin text-[var(--accent)]" />
       ) : isAvailable || isReady ? (
-        <ArrowDownToLine size={13} strokeWidth={2} />
+        <ArrowDownToLine size={16} strokeWidth={2} />
       ) : (
-        <RefreshCw
-          size={13}
-          strokeWidth={1.75}
-          className={isChecking ? 'animate-spin text-[var(--accent)]' : ''}
-        />
+        <ArrowDownCircle size={16} strokeWidth={1.75} />
       )}
 
       {(isAvailable || isReady) && (
         <span
-          className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
+          className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
             isReady ? 'bg-[var(--success)]' : 'bg-[var(--accent)]'
           }`}
         />

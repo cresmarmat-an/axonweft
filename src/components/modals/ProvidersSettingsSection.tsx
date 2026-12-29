@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -745,13 +746,59 @@ export function ProvidersSettingsSection({
   ).length;
 
   return (
-    <div className="space-y-4">
-      {/* Unified Quick Actions & Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl glass-well overflow-x-auto whitespace-nowrap hairline-scroll">
+    <div className="space-y-5">
+      {/* Spacious Two-Tier Header: Actions on Top, Clean Category Filter Pills Below */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-[var(--foreground)]">
+              Connected AI Providers
+            </span>
+            <span className="px-2 py-0.5 rounded-[var(--radius-xs)] glass-well font-mono text-[10.5px] text-[var(--success)] tabular-nums">
+              {readyCount} ready
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={detecting}
+              onClick={() => void Promise.all([refreshProviders(), refreshLocalEndpoints()])}
+              className="h-8 px-3 rounded-[var(--radius-sm)] glass-pill text-xs text-[var(--foreground)] inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw size={12} strokeWidth={1.75} className={detecting ? 'animate-spin' : ''} />
+              <span>{detecting ? 'Detecting...' : 'Detect All'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (showCliWizard ? setShowCliWizard(false) : openNewCliWizard())}
+              className={`h-8 px-3 rounded-[var(--radius-sm)] text-xs inline-flex items-center gap-1.5 transition-all ${
+                showCliWizard
+                  ? 'glass-neu-tile-open text-[var(--accent)]'
+                  : 'glass-pill text-[var(--foreground)]'
+              }`}
+            >
+              <Terminal size={12} strokeWidth={1.85} />
+              <span>Custom CLI</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (showApiWizard ? setShowApiWizard(false) : openNewApiWizard())}
+              className="h-8 px-3.5 rounded-[var(--radius-sm)] glass-gem text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Plus size={13} strokeWidth={2.2} />
+              <span>Connect API</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          onWheel={handleHorizontalWheel}
+          className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap no-scrollbar py-0.5"
+        >
           {(
             [
-              { id: 'all', label: `All (${providers.length})` },
+              { id: 'all', label: 'All' },
               { id: 'cli', label: 'CLIs' },
               { id: 'local', label: 'Local AI' },
               { id: 'api', label: 'API Keys' },
@@ -764,48 +811,16 @@ export function ProvidersSettingsSection({
                 key={item.id}
                 type="button"
                 onClick={() => setCategory(item.id)}
-                className={`h-7 px-3 rounded-lg text-xs transition-all shrink-0 ${
+                className={`h-8 px-3.5 rounded-[var(--radius-sm)] text-xs transition-all shrink-0 ${
                   active
-                    ? 'tab-pill-active'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'glass-pill text-[var(--foreground)] font-medium'
+                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.06]'
                 }`}
               >
                 {item.label}
               </button>
             );
           })}
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            disabled={detecting}
-            onClick={() => void Promise.all([refreshProviders(), refreshLocalEndpoints()])}
-            className="h-8 px-3 rounded-xl glass-pill text-xs text-[var(--foreground)] inline-flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <RefreshCw size={12} strokeWidth={1.75} className={detecting ? 'animate-spin' : ''} />
-            <span>{detecting ? 'Detecting...' : 'Detect All'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => (showCliWizard ? setShowCliWizard(false) : openNewCliWizard())}
-            className={`h-8 px-3 rounded-xl text-xs inline-flex items-center gap-1.5 transition-all ${
-              showCliWizard
-                ? 'glass-neu-tile-open text-[var(--accent)]'
-                : 'glass-pill text-[var(--foreground)]'
-            }`}
-          >
-            <Terminal size={12} strokeWidth={1.85} />
-            <span>Custom CLI</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => (showApiWizard ? setShowApiWizard(false) : openNewApiWizard())}
-            className="h-8 px-3.5 rounded-xl glass-gem text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Plus size={13} strokeWidth={2.2} />
-            <span>Connect API</span>
-          </button>
         </div>
       </div>
 

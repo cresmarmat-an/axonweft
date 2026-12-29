@@ -18,16 +18,16 @@ export const EDITOR_FONT_MIN = 11;
 export const EDITOR_FONT_MAX = 18;
 export const CORNER_RADIUS_MIN = 0;
 export const CORNER_RADIUS_MAX = 24;
-export const CORNER_RADIUS_DEFAULT = 14;
+export const CORNER_RADIUS_DEFAULT = 5;
 
 const STORAGE_KEY = 'axonweft:appearance';
-export const CURRENT_THEME_VERSION = 3;
+export const CURRENT_THEME_VERSION = 5;
 
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
   theme: 'axon',
   accentColor: 'default',
   uiFont: 'space-grotesk',
-  monoFont: 'jetbrains',
+  monoFont: 'space-grotesk',
   uiFontSize: 13,
   editorFontSize: 13,
   zoomPct: 100,
@@ -609,7 +609,7 @@ export const ACCENT_PRESETS: AccentPreset[] = [
   },
 ];
 
-export const UI_FONT_PRESETS: { id: UiFontId; label: string; stack: string }[] = [
+export const FONT_PRESETS: { id: UiFontId; label: string; stack: string }[] = [
   {
     id: 'space-grotesk',
     label: 'Space Grotesk (Default)',
@@ -626,26 +626,13 @@ export const UI_FONT_PRESETS: { id: UiFontId; label: string; stack: string }[] =
     stack: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
   },
   {
-    id: 'system',
-    label: 'System Sans',
-    stack: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-  },
-  {
     id: 'ibm-plex',
     label: 'IBM Plex Sans',
     stack: "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif",
   },
   {
-    id: 'mono-ui',
-    label: 'Monospace UI',
-    stack: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
-  },
-];
-
-export const MONO_FONT_PRESETS: { id: MonoFontId; label: string; stack: string }[] = [
-  {
     id: 'jetbrains',
-    label: 'JetBrains Mono (Default)',
+    label: 'JetBrains Mono',
     stack: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
   },
   {
@@ -654,21 +641,25 @@ export const MONO_FONT_PRESETS: { id: MonoFontId; label: string; stack: string }
     stack: "'Cascadia Code', 'Cascadia Mono', Consolas, monospace",
   },
   {
-    id: 'consolas',
-    label: 'Consolas',
-    stack: "Consolas, 'Lucida Console', monospace",
-  },
-  {
     id: 'fira',
     label: 'Fira Code',
     stack: "'Fira Code', 'Cascadia Code', Consolas, monospace",
   },
   {
-    id: 'system-mono',
-    label: 'System Monospace',
-    stack: 'ui-monospace, SFMono-Regular, Consolas, monospace',
+    id: 'consolas',
+    label: 'Consolas',
+    stack: "Consolas, 'Lucida Console', monospace",
+  },
+  {
+    id: 'system',
+    label: 'System Default',
+    stack: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
   },
 ];
+
+/* Both UI and Code & Terminal selectors share the exact same font preset list. */
+export const UI_FONT_PRESETS = FONT_PRESETS;
+export const MONO_FONT_PRESETS = FONT_PRESETS;
 
 export const RADIUS_PRESETS: {
   id: RadiusPreset;
@@ -680,9 +671,9 @@ export const RADIUS_PRESETS: {
   xl: string;
   xxl: string;
 }[] = [
-  { id: 'sharp', label: 'Sharp', px: 4, sm: '2px', md: '3px', lg: '4px', xl: '4px', xxl: '6px' },
-  { id: 'default', label: 'Modern', px: 14, sm: '6px', md: '9px', lg: '12px', xl: '14px', xxl: '18px' },
-  { id: 'rounded', label: 'Soft', px: 20, sm: '8px', md: '13px', lg: '17px', xl: '20px', xxl: '25px' },
+  { id: 'sharp', label: 'Sharp', px: 2, sm: '1px', md: '1px', lg: '2px', xl: '2px', xxl: '3px' },
+  { id: 'default', label: 'Default (5px)', px: 5, sm: '2px', md: '3px', lg: '4px', xl: '5px', xxl: '6px' },
+  { id: 'rounded', label: 'Soft', px: 16, sm: '7px', md: '10px', lg: '14px', xl: '16px', xxl: '20px' },
 ];
 
 export const DENSITY_PRESETS: {
@@ -726,14 +717,14 @@ export function computeRadiusTokens(cornerRadiusPx: number): {
 }
 
 function presetToCornerPx(preset: RadiusPreset): number {
-  if (preset === 'sharp') return 4;
-  if (preset === 'rounded') return 20;
+  if (preset === 'sharp') return 2;
+  if (preset === 'rounded') return 16;
   return CORNER_RADIUS_DEFAULT;
 }
 
 function cornerPxToPreset(px: number): RadiusPreset {
-  if (px <= 5) return 'sharp';
-  if (px >= 18) return 'rounded';
+  if (px <= 3) return 'sharp';
+  if (px >= 14) return 'rounded';
   return 'default';
 }
 
@@ -757,11 +748,28 @@ export function normalizeAppearance(raw?: Partial<AppearanceConfig> | null): App
     resolvedTheme = 'axon';
   }
 
-  let resolvedUiFont: UiFontId = uiFontValid
-    ? (raw!.uiFont as UiFontId)
-    : DEFAULT_APPEARANCE.uiFont;
-  if (raw && rawVersion < CURRENT_THEME_VERSION && resolvedUiFont === 'inter') {
+  let resolvedUiFont: UiFontId =
+    raw?.uiFont === 'mono-ui'
+      ? 'jetbrains'
+      : raw?.uiFont === 'system-mono'
+        ? 'system'
+        : uiFontValid
+          ? (raw!.uiFont as UiFontId)
+          : DEFAULT_APPEARANCE.uiFont;
+  if (raw && rawVersion < 3 && resolvedUiFont === 'inter') {
     resolvedUiFont = 'space-grotesk';
+  }
+
+  let resolvedMonoFont: MonoFontId =
+    raw?.monoFont === 'mono-ui'
+      ? 'jetbrains'
+      : raw?.monoFont === 'system-mono'
+        ? 'system'
+        : monoFontValid
+          ? (raw!.monoFont as MonoFontId)
+          : DEFAULT_APPEARANCE.monoFont;
+  if (raw && rawVersion < 5 && resolvedMonoFont === 'jetbrains') {
+    resolvedMonoFont = 'space-grotesk';
   }
 
   const fallbackPreset: RadiusPreset = radiusValid
@@ -769,9 +777,12 @@ export function normalizeAppearance(raw?: Partial<AppearanceConfig> | null): App
     : DEFAULT_APPEARANCE.borderRadius;
   const hasNumericCorner =
     typeof raw?.cornerRadiusPx === 'number' && Number.isFinite(raw.cornerRadiusPx);
-  const resolvedCornerPx = hasNumericCorner
+  let resolvedCornerPx = hasNumericCorner
     ? clampInt(raw!.cornerRadiusPx, CORNER_RADIUS_MIN, CORNER_RADIUS_MAX, CORNER_RADIUS_DEFAULT)
     : presetToCornerPx(fallbackPreset);
+  if (raw && rawVersion < 4 && resolvedCornerPx === 14) {
+    resolvedCornerPx = CORNER_RADIUS_DEFAULT;
+  }
   const resolvedBorderRadius: RadiusPreset = hasNumericCorner
     ? cornerPxToPreset(resolvedCornerPx)
     : fallbackPreset;
@@ -780,7 +791,7 @@ export function normalizeAppearance(raw?: Partial<AppearanceConfig> | null): App
     theme: resolvedTheme,
     accentColor: resolvedAccent,
     uiFont: resolvedUiFont,
-    monoFont: monoFontValid ? (raw!.monoFont as MonoFontId) : DEFAULT_APPEARANCE.monoFont,
+    monoFont: resolvedMonoFont,
     uiFontSize: clampInt(raw?.uiFontSize, UI_FONT_MIN, UI_FONT_MAX, DEFAULT_APPEARANCE.uiFontSize),
     editorFontSize: clampInt(
       raw?.editorFontSize,
