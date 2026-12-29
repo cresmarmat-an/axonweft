@@ -35,6 +35,7 @@ pub mod usage;
 pub mod voice;
 pub mod worktree;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -85,8 +86,10 @@ use crate::mcp_bridge::{
     probe_mcp_server as bridge_probe_mcp_server, start_harness_bridge, HarnessBridgeHandle,
 };
 use crate::memory::{
-    delete_pinned_doc, list_pinned_docs, load_or_init_project_memory, load_personal_memory,
-    pin_doc_url, save_personal_memory, save_project_memory,
+    delete_pinned_doc, list_pinned_docs, load_memory_graph_layout as memory_load_graph_layout,
+    load_or_init_project_memory, load_personal_memory, pin_doc_url,
+    save_memory_graph_layout as memory_save_graph_layout, save_personal_memory,
+    save_project_memory,
 };
 use crate::orchestrator::{
     local_fim_autocomplete, run_adversarial_loop, run_autonomous_mission, run_compare_arena,
@@ -169,7 +172,8 @@ use crate::types::{
     GitPrInfo, GitWorkspaceStatus, GlobalConfig, GraphDiffSummary, HttpPlaygroundRequest,
     HttpPlaygroundResponse, ImpactReport, JuryResult, LocalAiActionResult, LocalAiEndpointStatus,
     LspHoverInfo, LspServerStatus, McpProbeResult, McpServerConfig, MediaFilePayload,
-    MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, PinnedFact, ProjectConfig,
+    MemoryNodePosition, MissionRecord, NodeDriftBadge, PersonalMemory, PinnedDoc, PinnedFact,
+    ProjectConfig,
     ProjectMemory, ProviderDetection, ProviderQuotaUsage, QuotaLimitResolution,
     RemoteCompanionConfig,
     RemoteCompanionStatus, RunManifest, RunRecord, SchemaSafetyIssue, SearchMatch,
@@ -996,6 +1000,7 @@ async fn spawn_subagent_turn(
     role: String,
     task: String,
     file_scope: Option<Vec<String>>,
+    agent_id: Option<String>,
 ) -> AxonResult<SubagentRunSummary> {
     let root = canonicalize_root(Path::new(&folder_path))?;
     require_trusted(&state, &root)?;
@@ -1011,6 +1016,7 @@ async fn spawn_subagent_turn(
                 role,
                 task,
                 file_scope: file_scope.unwrap_or_default(),
+                agent_id,
             },
         )
         .await
@@ -1324,6 +1330,23 @@ fn find_related_workspace_files(
 #[tauri::command]
 fn get_personal_memory() -> AxonResult<PersonalMemory> {
     load_personal_memory()
+}
+
+#[tauri::command]
+fn load_memory_graph_layout(
+    folder_path: String,
+) -> AxonResult<BTreeMap<String, MemoryNodePosition>> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    memory_load_graph_layout(&root)
+}
+
+#[tauri::command]
+fn save_memory_graph_layout(
+    folder_path: String,
+    positions: BTreeMap<String, MemoryNodePosition>,
+) -> AxonResult<()> {
+    let root = canonicalize_root(Path::new(&folder_path))?;
+    memory_save_graph_layout(&root, &positions)
 }
 
 #[tauri::command]
@@ -2174,6 +2197,8 @@ pub fn run() {
             find_related_workspace_files,
             get_personal_memory,
             update_personal_memory,
+            load_memory_graph_layout,
+            save_memory_graph_layout,
             get_pinned_docs,
             add_pinned_doc,
             remove_pinned_doc,

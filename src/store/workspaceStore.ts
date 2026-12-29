@@ -438,7 +438,8 @@ interface WorkspaceStore {
     model: string,
     role: string,
     task: string,
-    fileScope?: string[]
+    fileScope?: string[],
+    agentId?: string | null
   ) => Promise<void>;
 
   pickChatAttachments: () => Promise<void>;
@@ -1091,7 +1092,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.4.1',
+  appVersion: '0.4.2',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1219,7 +1220,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.1') : Promise.resolve('0.4.1'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.2') : Promise.resolve('0.4.2'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -3989,23 +3990,36 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  launchSubagentDirect: async (provider, model, role, task, fileScope = []) => {
+  launchSubagentDirect: async (
+    provider,
+    model,
+    role,
+    task,
+    fileScope = [],
+    agentId = null
+  ) => {
     const state = get();
     const cleanTask = task.trim();
     if (!state.rootPath || !cleanTask) return;
     if (
       !get().requireTrust(() =>
-        void get().launchSubagentDirect(provider, model, role, cleanTask, fileScope)
+        void get().launchSubagentDirect(provider, model, role, cleanTask, fileScope, agentId)
       )
     ) {
       return;
     }
     const targetSessionId = state.activeChatSessionId;
+    const matchedPersona = agentId
+      ? state.agentPersonas.find((a) => a.id === agentId || a.name === agentId) ?? null
+      : null;
+    const targetLabel = matchedPersona
+      ? `${matchedPersona.name} (${model || provider})`
+      : `${provider}:${model}`;
     const userMsg: ChatMessage = {
       id: `local-sub-${Date.now()}`,
       timestamp: new Date().toISOString(),
       role: 'user',
-      text: `/agent ${provider}:${model} (${role}) ${cleanTask}`,
+      text: `/agent ${targetLabel} (${role}) ${cleanTask}`,
       activitySteps: [],
       segments: [],
     };
@@ -4021,11 +4035,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         chat: active?.messages ?? s.chat,
         runningChatSessionId: targetSessionId,
         isRunning: true,
-        runProgressLabel: `Subagent (${provider}:${model})`,
+        runProgressLabel: `Side Task (${targetLabel})`,
         streamingTurn: {
           provider,
           model,
-          statusLabel: `Launching ${role} subagent on ${provider} / ${model}...`,
+          statusLabel: `Running ${role} side task with ${targetLabel}...`,
           thinkingText: '',
           text: '',
           steps: [],
@@ -4043,13 +4057,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         role,
         task: cleanTask,
         fileScope,
+        agentId,
       });
+      const metaPrefix = summary.agentName
+        ? `${summary.agentName} (${summary.role})`
+        : `Side Task (${summary.role})`;
       const assistantMsg: ChatMessage = {
         id: `sub-msg-${Date.now()}`,
         timestamp: new Date().toISOString(),
         role: 'assistant',
         text: summary.outputExcerpt || summary.summary,
-        meta: `Subagent (${summary.role}) | ${summary.provider} / ${summary.model}`,
+        meta: `${metaPrefix} | ${summary.provider} / ${summary.model}`,
         activitySteps: [],
         segments: [
           { kind: 'subagent', id: `subseg-${summary.id}`, agent: summary },
@@ -4595,7 +4613,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
           ? 'an unexpected power outage or exit'
           : targetMsg.interrupted.kind;
       const resumePrompt = switchedCli
-        ? `Continue seamlessly from where ${targetMsg.interrupted.provider} (${targetMsg.interrupted.model}) paused due to ${reasonLabel}. Inspect current workspace state if needed, do not repeat already-completed edits, and finish the remaining work.`
+        ? `Continue directly from where ${targetMsg.interrupted.provider} (${targetMsg.interrupted.model}) paused due to ${reasonLabel}. Inspect current workspace state if needed, do not repeat already-completed edits, and finish the remaining work.`
         : targetMsg.interrupted.kind === 'power_loss'
           ? 'The previous turn was interrupted by a sudden power outage or unexpected exit. Inspect the current workspace files and shared project memory, skip already-completed edits, and finish the remaining work cleanly.'
           : 'Continue from where you stopped without repeating completed steps.';

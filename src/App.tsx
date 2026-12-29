@@ -30,6 +30,11 @@ export function App() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const initialized = useWorkspaceStore((s) => s.initialized);
   const updateState = useWorkspaceStore((s) => s.updateState);
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
+  const trustModalOpen = useWorkspaceStore((s) => s.trustModalOpen);
+  const quotaLimitPrompt = useWorkspaceStore((s) => s.quotaLimitPrompt);
+  const shortcutsOpen = useWorkspaceStore((s) => s.shortcutsOpen);
+  const fullDiffPayload = useWorkspaceStore((s) => s.fullDiffPayload);
   const initializeApp = useWorkspaceStore((s) => s.initializeApp);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const tickAutoUpdateCountdown = useWorkspaceStore((s) => s.tickAutoUpdateCountdown);
@@ -45,6 +50,15 @@ export function App() {
   const handleBrowserTabUpdate = useWorkspaceStore((s) => s.handleBrowserTabUpdate);
   const queueTerminalCommand = useWorkspaceStore((s) => s.queueTerminalCommand);
   const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
+  const refreshGitStatus = useWorkspaceStore((s) => s.refreshGitStatus);
+  const refreshProjectMemory = useWorkspaceStore((s) => s.refreshProjectMemory);
+  const refreshPinnedFacts = useWorkspaceStore((s) => s.refreshPinnedFacts);
+  const refreshPinnedDocs = useWorkspaceStore((s) => s.refreshPinnedDocs);
+  const refreshAgentPersonas = useWorkspaceStore((s) => s.refreshAgentPersonas);
+  const refreshCustomTeams = useWorkspaceStore((s) => s.refreshCustomTeams);
+  const refreshSkills = useWorkspaceStore((s) => s.refreshSkills);
+  const refreshProviders = useWorkspaceStore((s) => s.refreshProviders);
+  const refreshCodeIndex = useWorkspaceStore((s) => s.refreshCodeIndex);
   const setProjectMemory = useWorkspaceStore((s) => s.setProjectMemory);
   const setFlowContinuation = useWorkspaceStore((s) => s.setFlowContinuation);
   const addRunManifest = useWorkspaceStore((s) => s.addRunManifest);
@@ -115,9 +129,28 @@ export function App() {
         queueTerminalCommand(p.command);
       })
     );
+    let codeIndexTimer: number | null = null;
     bind(
       tauriApi.onFilesChanged(() => {
         void refreshFiles();
+        void refreshGitStatus();
+        void refreshPinnedFacts();
+        if (codeIndexTimer !== null) window.clearTimeout(codeIndexTimer);
+        codeIndexTimer = window.setTimeout(() => {
+          codeIndexTimer = null;
+          void refreshCodeIndex();
+        }, 1200);
+      })
+    );
+    bind(
+      tauriApi.onWorkspaceStateChanged(() => {
+        void refreshProjectMemory();
+        void refreshPinnedFacts();
+        void refreshPinnedDocs();
+        void refreshAgentPersonas();
+        void refreshCustomTeams();
+        void refreshSkills();
+        window.dispatchEvent(new CustomEvent('axonweft-memory-layout-changed'));
       })
     );
     bind(
@@ -153,6 +186,7 @@ export function App() {
 
     return () => {
       active = false;
+      if (codeIndexTimer !== null) window.clearTimeout(codeIndexTimer);
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -170,6 +204,14 @@ export function App() {
     queueTerminalCommand,
     openPanel,
     refreshFiles,
+    refreshGitStatus,
+    refreshProjectMemory,
+    refreshPinnedFacts,
+    refreshPinnedDocs,
+    refreshAgentPersonas,
+    refreshCustomTeams,
+    refreshSkills,
+    refreshCodeIndex,
     setProjectMemory,
     setFlowContinuation,
     addRunManifest,
@@ -201,28 +243,42 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [initialized, checkForUpdates]);
 
-  /* Automatically refresh AI provider usage quotas on focus and every 60 seconds. */
+  /* Automatically sync quotas, files, git, providers, and skills on focus and interval. */
   useEffect(() => {
     if (!rootPath) return;
+    let lastFocusSyncAt = 0;
+    const syncLiveWorkspace = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 15_000) return;
+      lastFocusSyncAt = now;
+      void refreshFiles();
+      void refreshGitStatus();
+      void refreshAllProviderQuotas();
+      void refreshSkills();
+      void refreshProviders();
+    };
     const poll = () => {
       if (document.visibilityState === 'visible') {
         void refreshAllProviderQuotas();
       }
     };
     const timer = window.setInterval(poll, 60 * 1000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshAllProviderQuotas();
-      }
-    };
-    window.addEventListener('focus', poll);
-    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncLiveWorkspace);
+    document.addEventListener('visibilitychange', syncLiveWorkspace);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', poll);
-      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncLiveWorkspace);
+      document.removeEventListener('visibilitychange', syncLiveWorkspace);
     };
-  }, [rootPath, refreshAllProviderQuotas]);
+  }, [
+    rootPath,
+    refreshFiles,
+    refreshGitStatus,
+    refreshAllProviderQuotas,
+    refreshSkills,
+    refreshProviders,
+  ]);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -371,20 +427,38 @@ export function App() {
     }
   }, []);
 
+  const hasFullScreenModal = Boolean(
+    settingsOpen ||
+      (trustModalOpen && rootPath) ||
+      quotaLimitPrompt !== null ||
+      shortcutsOpen ||
+      fullDiffPayload !== null
+  );
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden glass-stage text-[var(--foreground)]">
-      <TitleBar />
-      <UpdateBanner />
-      <TrustBanner />
-      {rootPath ? (
-        <DockWorkspace
-          renderPanel={renderPanel}
-          onOpenSettings={() => openSettings('providers')}
-        />
-      ) : (
-        <StartScreen />
-      )}
-      {rootPath && <StatusBar />}
+      <div
+        data-axonweft-shell="true"
+        data-modal-blurred={hasFullScreenModal ? 'true' : 'false'}
+        className={`flex-1 min-h-0 flex flex-col overflow-hidden transition-[filter] duration-300 ease-out ${
+          hasFullScreenModal
+            ? 'blur-[16px] brightness-[0.68] saturate-[1.12] pointer-events-none select-none'
+            : ''
+        }`}
+      >
+        <TitleBar />
+        <UpdateBanner />
+        <TrustBanner />
+        {rootPath ? (
+          <DockWorkspace
+            renderPanel={renderPanel}
+            onOpenSettings={() => openSettings('providers')}
+          />
+        ) : (
+          <StartScreen />
+        )}
+        {rootPath && <StatusBar />}
+      </div>
 
       <TrustModal />
       <SettingsModal />

@@ -42,7 +42,7 @@ export function TrustModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) setTrustModalOpen(false);
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[90] bg-black/42 backdrop-blur-md flex items-center justify-center p-4"
     >
       <div className="w-full max-w-md rounded-2xl glass-modal overflow-hidden">
         <div className="px-5 py-3.5 bg-white/[0.02] flex items-center justify-between">

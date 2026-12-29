@@ -495,6 +495,13 @@ async fn dispatch_bridge_tool(
                 })
                 .unwrap_or_default();
 
+            let agent_id = args
+                .get("agentId")
+                .or_else(|| args.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
             let spec = SubagentSpec {
                 id: String::new(),
                 provider,
@@ -502,6 +509,7 @@ async fn dispatch_bridge_tool(
                 role,
                 task,
                 file_scope,
+                agent_id,
             };
             match engine.run_subagent(app.clone(), root, spec).await {
                 Ok(summary) => BridgeRpcResponse {
@@ -569,6 +577,12 @@ async fn dispatch_bridge_tool(
                             .collect()
                     })
                     .unwrap_or_default();
+                let agent_id = item
+                    .get("agentId")
+                    .or_else(|| item.get("agent_id"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 if !task.is_empty() {
                     specs.push(SubagentSpec {
                         id: String::new(),
@@ -577,6 +591,7 @@ async fn dispatch_bridge_tool(
                         role,
                         task,
                         file_scope,
+                        agent_id,
                     });
                 }
             }

@@ -69,7 +69,7 @@ export function ShortcutsModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) setShortcutsOpen(false);
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[90] bg-black/42 backdrop-blur-md flex items-center justify-center p-4"
     >
       <div className="w-full max-w-xl rounded-2xl glass-modal overflow-hidden">
         <div className="h-12 px-5 bg-white/[0.02] flex items-center justify-between">

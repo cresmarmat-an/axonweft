@@ -478,17 +478,58 @@ impl ExecutionEngine {
         let is_read_only = matches!(role.as_str(), "explore" | "plan" | "review");
         let global = load_global_config()?;
         let config = load_project_config(&root).unwrap_or_default();
-        let (provider_id, model) = if spec.provider.trim().is_empty()
-            || spec.provider.trim() == "gemini"
-            || spec.provider.trim().starts_with("@slot:")
+        let matched_persona = spec
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|aid| {
+                let personas = crate::swarm::list_agent_personas(Some(&root)).unwrap_or_default();
+                personas.into_iter().find(|p| {
+                    p.id.eq_ignore_ascii_case(aid) || p.name.eq_ignore_ascii_case(aid)
+                })
+            });
+        let persona_name = matched_persona.as_ref().map(|p| p.name.clone());
+        let persona_system_prompt = matched_persona
+            .as_ref()
+            .map(|p| p.system_prompt.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let raw_provider = spec.provider.trim();
+        let raw_model = spec.model.trim();
+        let (provider_id, model) = if raw_provider.is_empty()
+            || raw_provider.eq_ignore_ascii_case("inherit")
+            || raw_provider == "gemini"
+            || raw_provider.starts_with("@slot:")
         {
-            let mut slot_hint = role.as_str();
-            if let Some(stripped) = spec.provider.trim().strip_prefix("@slot:") {
-                slot_hint = stripped;
+            if let Some(ref p) = matched_persona {
+                let p_prov = p.provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let p_mod = p.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                if let Some(pp) = p_prov {
+                    (pp.to_string(), p_mod.unwrap_or(raw_model).to_string())
+                } else {
+                    let mut slot_hint = role.as_str();
+                    if let Some(stripped) = raw_provider.strip_prefix("@slot:") {
+                        slot_hint = stripped;
+                    }
+                    let (rp, rm) = resolve_effective_provider_and_model(
+                        &global,
+                        &config,
+                        None,
+                        None,
+                        Some(slot_hint),
+                    );
+                    (rp, p_mod.map(String::from).unwrap_or(rm))
+                }
+            } else {
+                let mut slot_hint = role.as_str();
+                if let Some(stripped) = raw_provider.strip_prefix("@slot:") {
+                    slot_hint = stripped;
+                }
+                resolve_effective_provider_and_model(&global, &config, None, None, Some(slot_hint))
             }
-            resolve_effective_provider_and_model(&global, &config, None, None, Some(slot_hint))
         } else {
-            (spec.provider.trim().to_string(), spec.model.trim().to_string())
+            (raw_provider.to_string(), raw_model.to_string())
         };
         ensure_provider_allowed_by_privacy(&global, &provider_id)?;
         let memory = load_or_init_project_memory(&root).unwrap_or_default();
@@ -498,18 +539,25 @@ impl ExecutionEngine {
             .unwrap_or_default();
 
         let scope_note = if is_read_only {
-            "You are running as a READ-ONLY subagent. Inspect files, search, analyze, and report concise findings. Do NOT modify workspace files.".to_string()
+            "You are running as a READ-ONLY side agent. Inspect files, search, analyze, and report concise findings. Do NOT modify workspace files.".to_string()
         } else if spec.file_scope.is_empty() {
-            "You are running as a CODING subagent inside the project workspace. Implement the requested task cleanly and verify your changes.".to_string()
+            "You are running as a CODING side agent inside the project workspace. Implement the requested task cleanly and verify your changes.".to_string()
         } else {
             format!(
-                "You are running as a CODING subagent with exclusive write scope limited to: {}. Only edit files inside this scope.",
+                "You are running as a CODING side agent with exclusive write scope limited to: {}. Only edit files inside this scope.",
                 spec.file_scope.join(", ")
             )
         };
+        let persona_header = match &matched_persona {
+            Some(p) => format!(
+                "Custom Agent Profile: {} ({})\n",
+                p.name, p.role
+            ),
+            None => String::new(),
+        };
 
         let raw_subagent_prompt = format!(
-            "You are an Axonweft subagent (id: {}, role: {role}) collaborating with a lead agent in this workspace.\n{scope_note}\nReturn a clear, concise summary of your findings, edits, and verification results.\n\n{personal_block}{memory_block}## Delegated Task\n{task_text}",
+            "You are an Axonweft side agent (id: {}, role: {role}) assisting a main session in this workspace.\n{persona_header}{scope_note}\nReturn a clear, concise summary of your findings, edits, and verification results.\n\n{personal_block}{memory_block}## Delegated Task\n{task_text}",
             spec.id
         );
         let mut scrubber = ScrubContext::default();
@@ -526,10 +574,14 @@ impl ExecutionEngine {
             role: role.clone(),
             task: task_text.clone(),
             status: "running".to_string(),
-            summary: format!("Running {role} task on {provider_id}..."),
+            summary: match &persona_name {
+                Some(name) => format!("Running {role} task with {name} on {provider_id}..."),
+                None => format!("Running {role} task on {provider_id}..."),
+            },
             output_excerpt: String::new(),
             touched_files: Vec::new(),
             duration_ms: None,
+            agent_name: persona_name.clone(),
         };
         self.emit_subagent_event(&app, &running_summary);
 
@@ -560,7 +612,7 @@ impl ExecutionEngine {
             workspace_root: root.clone(),
             provider_id: provider_id.clone(),
             model: model.clone(),
-            system_prompt: None,
+            system_prompt: persona_system_prompt,
             prompt: subagent_prompt,
             attachments: Vec::new(),
             effort: config.effort,
@@ -663,6 +715,7 @@ impl ExecutionEngine {
                     output_excerpt: effective.chars().take(6000).collect(),
                     touched_files: touched_files.clone(),
                     duration_ms,
+                    agent_name: persona_name.clone(),
                 }
             }
             Err(err) => SubagentRunSummary {
@@ -680,6 +733,7 @@ impl ExecutionEngine {
                 },
                 touched_files: touched_files.clone(),
                 duration_ms,
+                agent_name: persona_name.clone(),
             },
         };
 
@@ -720,7 +774,7 @@ impl ExecutionEngine {
             MemoryTurnDigest {
                 id: String::new(),
                 timestamp: Utc::now().to_rfc3339(),
-                session_title: "Subagent".to_string(),
+                session_title: persona_name.unwrap_or_else(|| "Side Task".to_string()),
                 provider: provider_id,
                 model: display_model,
                 role: format!("subagent:{role}"),
@@ -768,6 +822,7 @@ impl ExecutionEngine {
                         output_excerpt: err.to_string(),
                         touched_files: Vec::new(),
                         duration_ms: None,
+                        agent_name: spec.agent_id,
                     },
                 }
             }
@@ -1830,7 +1885,7 @@ impl ExecutionEngine {
     /*
         Execute the active FlowGraph in either Single-Shot Spec mode or
         Stage-by-Stage DAG mode, persisting crash/quota continuation state
-        atomically after each stage so interrupted workflows resume seamlessly.
+        atomically after each stage so interrupted workflows resume cleanly.
     */
     #[allow(clippy::too_many_arguments)]
     pub async fn run_flow(
@@ -2082,7 +2137,7 @@ impl ExecutionEngine {
                     }
                     let continuation_header = if resume_continuation && !plan_only {
                         format!(
-                            "CONTINUATION MODE: A previous workflow execution was interrupted ({}). Inspect the current workspace files and shared project memory first, do NOT redo already-completed work, and seamlessly finish all remaining deliverables from this specification.\n\n",
+                            "CONTINUATION MODE: A previous workflow execution was interrupted ({}). Inspect the current workspace files and shared project memory first, do NOT redo already-completed work, and finish all remaining deliverables from this specification.\n\n",
                             prior_interruption_detail
                                 .as_deref()
                                 .unwrap_or("quota limit or interruption")

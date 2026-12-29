@@ -276,6 +276,101 @@ export function computeMemoryGraphFit(
 }
 
 /*
+    Anchor the selected node's inspector card dynamically beside the selected
+    graph card in container pixel coordinates, preferring the right side,
+    flipping left near the right edge, and falling back below or above on tight
+    viewports while staying clear of any open left drawer.
+*/
+export function computeCardAttachedPopoverPosition(params: {
+  nodeX: number;
+  nodeY: number;
+  nodeWidth: number;
+  nodeHeight: number;
+  zoom: number;
+  panX: number;
+  panY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  popoverWidth: number;
+  popoverHeight: number;
+  leftObstruction?: number;
+}): { left: number; top: number; placement: 'right' | 'left' | 'below' | 'above' } {
+  const {
+    nodeX,
+    nodeY,
+    nodeWidth,
+    nodeHeight,
+    zoom,
+    panX,
+    panY,
+    viewportWidth,
+    viewportHeight,
+    popoverWidth,
+    popoverHeight,
+    leftObstruction = 0,
+  } = params;
+
+  const pad = 12;
+  const gap = 14;
+  const minLeft = Math.max(pad, leftObstruction + pad);
+  const maxLeft = Math.max(minLeft, viewportWidth - popoverWidth - pad);
+  const minTop = pad;
+  const maxTop = Math.max(minTop, viewportHeight - popoverHeight - pad);
+
+  const cx = viewportWidth / 2 + panX + nodeX * zoom;
+  const cy = viewportHeight / 2 + panY + nodeY * zoom;
+  const halfW = (nodeWidth * zoom) / 2;
+  const halfH = (nodeHeight * zoom) / 2;
+
+  const cardLeft = cx - halfW;
+  const cardRight = cx + halfW;
+  const cardTop = cy - halfH;
+  const cardBottom = cy + halfH;
+
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const alignedTop = clamp(cy - popoverHeight * 0.34, minTop, maxTop);
+
+  if (cardRight + gap + popoverWidth <= viewportWidth - pad) {
+    return {
+      left: Math.round(clamp(cardRight + gap, minLeft, maxLeft)),
+      top: Math.round(alignedTop),
+      placement: 'right',
+    };
+  }
+
+  if (cardLeft - gap - popoverWidth >= minLeft) {
+    return {
+      left: Math.round(clamp(cardLeft - gap - popoverWidth, minLeft, maxLeft)),
+      top: Math.round(alignedTop),
+      placement: 'left',
+    };
+  }
+
+  const centeredLeft = clamp(cx - popoverWidth / 2, minLeft, maxLeft);
+  if (cardBottom + gap + popoverHeight <= viewportHeight - pad) {
+    return {
+      left: Math.round(centeredLeft),
+      top: Math.round(clamp(cardBottom + gap, minTop, maxTop)),
+      placement: 'below',
+    };
+  }
+
+  if (cardTop - gap - popoverHeight >= minTop) {
+    return {
+      left: Math.round(centeredLeft),
+      top: Math.round(clamp(cardTop - gap - popoverHeight, minTop, maxTop)),
+      placement: 'above',
+    };
+  }
+
+  return {
+    left: Math.round(centeredLeft),
+    top: Math.round(alignedTop),
+    placement: cardRight <= viewportWidth / 2 ? 'right' : 'left',
+  };
+}
+
+/*
     Build a deterministic, collision-free knowledge graph interconnecting project
     memories, tagged files & images, AI models, custom agents, chat edits,
     Canvas workflow stages, and Team runs with full edit provenance.

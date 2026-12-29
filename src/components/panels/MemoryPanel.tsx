@@ -8,9 +8,15 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Database,
   ExternalLink,
+  File,
+  FileArchive,
   FileCode2,
+  FileSpreadsheet,
   FileText,
+  Film,
+  FolderOpen,
   GitBranch,
   Globe,
   History,
@@ -19,12 +25,13 @@ import {
   Loader2,
   Maximize2,
   Minus,
+  Music,
   Network,
   PanelLeft,
   PanelLeftClose,
   Paperclip,
   Plus,
-  RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -37,16 +44,17 @@ import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { base64ToBlobUrl, classifyFileKind, fileBasename, fileExtension } from '../../lib/mediaFiles';
 import {
   buildMemoryKnowledgeGraph,
+  computeCardAttachedPopoverPosition,
   computeEdgeBorderPoints,
   computeMemoryGraphFit,
   MEMORY_KIND_META,
   type MemoryGraphNode,
   type MemoryNodeKind,
 } from '../../lib/memoryGraph';
-import { formatIpcError, tauriApi } from '../../lib/tauriApi';
+import { formatIpcError, pickAnyFilesDialog, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import type { MediaFileKind, MediaFilePayload } from '../../types/domain';
+import type { MediaFileKind, MediaFilePayload, MemoryNodePosition } from '../../types/domain';
 import { ProviderIcon } from '../ui/ProviderIcon';
 import { AxonweftLogoMark } from '../ui/StudioArtwork';
 
@@ -64,7 +72,7 @@ type AddMemoryKind = 'tag_file' | 'decision' | 'rule' | 'fact' | 'task' | 'overv
 
 const TABLE_FILTERS: { id: MemoryTableFilter; label: string }[] = [
   { id: 'memories', label: 'Memories' },
-  { id: 'file', label: 'Files & Images' },
+  { id: 'file', label: 'Files & Assets' },
   { id: 'actors', label: 'Models & Agents' },
   { id: 'decision', label: 'Decisions' },
   { id: 'rules_facts', label: 'Rules & Facts' },
@@ -87,13 +95,71 @@ const KIND_ORDER: Record<MemoryNodeKind, number> = {
 };
 
 const ADD_KIND_HELP: Record<AddMemoryKind, string> = {
-  tag_file: 'Pin actual code files, diagrams, or images into the Memory Graph so every AI model and agent can see them.',
-  decision: 'Save an architectural or design choice, why it was made, and the exact files or images it affects.',
+  tag_file:
+    'Pin any file, image, video, audio, PDF, dataset, archive, or code file into the Memory Graph, or drag files directly from Files onto any card.',
+  decision: 'Save an architectural or design choice, why it was made, and the exact files or assets it affects.',
   rule: 'Add a coding rule or convention automatically included in every prompt for this project.',
   fact: 'Pin an important fact tied to specific files or assets. Axonweft flags it for review if those files change.',
   task: 'Add a shared checklist item linked to target files so AI models and agents track it across sessions.',
   overview: 'Write a short summary of this repository so every AI model starts with shared context.',
 };
+
+const CODE_EXTENSIONS = new Set([
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'rs',
+  'py',
+  'go',
+  'java',
+  'kt',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'cs',
+  'rb',
+  'php',
+  'swift',
+  'lua',
+  'luau',
+  'sh',
+  'ps1',
+  'bat',
+  'css',
+  'scss',
+  'sass',
+  'less',
+  'html',
+  'vue',
+  'svelte',
+  'zig',
+]);
+
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar']);
+const SHEET_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'ods', 'parquet']);
+const DB_EXTENSIONS = new Set(['sql', 'sqlite', 'sqlite3', 'db', 'duckdb']);
+
+function normalizeFileForWorkspace(rawPath: string, rootPath: string | null): string {
+  const clean = rawPath.trim().replace(/\\/g, '/');
+  if (!rootPath) return clean;
+  const cleanRoot = rootPath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (cleanRoot && clean.toLowerCase().startsWith(`${cleanRoot.toLowerCase()}/`)) {
+    return clean.slice(cleanRoot.length + 1);
+  }
+  return clean;
+}
+
+function classifyPickerBucket(filePath: string): 'media' | 'docs_data' | 'code' {
+  const kind = classifyFileKind(filePath);
+  if (kind === 'image' || kind === 'video' || kind === 'audio') return 'media';
+  const ext = fileExtension(filePath);
+  if (CODE_EXTENSIONS.has(ext)) return 'code';
+  return 'docs_data';
+}
 
 function matchesTableFilter(node: MemoryGraphNode, filter: MemoryTableFilter): boolean {
   if (filter === 'all') return true;
@@ -112,6 +178,24 @@ function fileExtStyle(ext?: string, fileKind?: MediaFileKind): { badge: string; 
   if (fileKind === 'image') {
     return { badge: (e || 'IMG').toUpperCase().slice(0, 4), color: '#f472b6', bg: 'rgba(244, 114, 182, 0.16)' };
   }
+  if (fileKind === 'video') {
+    return { badge: (e || 'VID').toUpperCase().slice(0, 4), color: '#c084fc', bg: 'rgba(192, 132, 252, 0.16)' };
+  }
+  if (fileKind === 'audio') {
+    return { badge: (e || 'AUD').toUpperCase().slice(0, 4), color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.16)' };
+  }
+  if (fileKind === 'pdf' || e === 'pdf') {
+    return { badge: 'PDF', color: '#f87171', bg: 'rgba(248, 113, 113, 0.16)' };
+  }
+  if (SHEET_EXTENSIONS.has(e)) {
+    return { badge: e.toUpperCase().slice(0, 4), color: '#4ade80', bg: 'rgba(74, 222, 128, 0.16)' };
+  }
+  if (ARCHIVE_EXTENSIONS.has(e)) {
+    return { badge: e.toUpperCase().slice(0, 4), color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.16)' };
+  }
+  if (DB_EXTENSIONS.has(e)) {
+    return { badge: e === 'sqlite3' ? 'SQL3' : e.toUpperCase().slice(0, 4), color: '#818cf8', bg: 'rgba(129, 140, 248, 0.16)' };
+  }
   if (e === 'rs') return { badge: 'RS', color: '#fb923c', bg: 'rgba(251, 146, 60, 0.16)' };
   if (e === 'ts' || e === 'tsx') {
     return { badge: e.toUpperCase(), color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)' };
@@ -125,11 +209,33 @@ function fileExtStyle(ext?: string, fileKind?: MediaFileKind): { badge: string; 
   if (e === 'md' || e === 'mdx') {
     return { badge: 'MD', color: '#34d399', bg: 'rgba(52, 211, 153, 0.16)' };
   }
-  if (e === 'sql') return { badge: 'SQL', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.16)' };
   if (e === 'json' || e === 'toml' || e === 'yaml' || e === 'yml') {
     return { badge: e.toUpperCase().slice(0, 4), color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.16)' };
   }
-  return { badge: (e || 'FILE').toUpperCase().slice(0, 4), color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.16)' };
+  return { badge: (e || 'FILE').toUpperCase().slice(0, 4), color: '#93c5fd', bg: 'rgba(147, 197, 253, 0.16)' };
+}
+
+function FileTypeIcon({
+  ext,
+  fileKind,
+  size = 12,
+}: {
+  ext?: string;
+  fileKind?: MediaFileKind;
+  size?: number;
+}) {
+  const e = (ext || '').toLowerCase();
+  if (fileKind === 'image') return <ImageIcon size={size} strokeWidth={1.85} />;
+  if (fileKind === 'video') return <Film size={size} strokeWidth={1.85} />;
+  if (fileKind === 'audio') return <Music size={size} strokeWidth={1.85} />;
+  if (fileKind === 'markdown' || fileKind === 'pdf' || e === 'doc' || e === 'docx' || e === 'txt') {
+    return <FileText size={size} strokeWidth={1.85} />;
+  }
+  if (SHEET_EXTENSIONS.has(e)) return <FileSpreadsheet size={size} strokeWidth={1.85} />;
+  if (ARCHIVE_EXTENSIONS.has(e)) return <FileArchive size={size} strokeWidth={1.85} />;
+  if (DB_EXTENSIONS.has(e)) return <Database size={size} strokeWidth={1.85} />;
+  if (CODE_EXTENSIONS.has(e)) return <FileCode2 size={size} strokeWidth={1.85} />;
+  return <File size={size} strokeWidth={1.85} />;
 }
 
 function MemoryNodeGlyph({
@@ -180,11 +286,7 @@ function MemoryNodeGlyph({
         style={{ backgroundColor: style.bg, color: style.color }}
         className="w-5 h-5 rounded-[5px] inline-flex items-center justify-center shrink-0"
       >
-        {node.meta?.fileKind === 'markdown' || node.meta?.fileKind === 'pdf' ? (
-          <FileText size={12} strokeWidth={1.85} />
-        ) : (
-          <FileCode2 size={12} strokeWidth={1.85} />
-        )}
+        <FileTypeIcon ext={node.meta?.fileExt} fileKind={node.meta?.fileKind} size={12} />
       </span>
     );
   }
@@ -220,17 +322,21 @@ function WorkspaceFileMultiPicker({
   allPaths,
   selectedPaths,
   imageUrls,
+  rootPath,
   onToggle,
-  placeholder = 'Tag workspace files or images...',
+  onBrowseDisk,
+  placeholder = 'Search any workspace file or asset...',
 }: {
   allPaths: string[];
   selectedPaths: string[];
   imageUrls: Record<string, string>;
+  rootPath: string | null;
   onToggle: (path: string) => void;
+  onBrowseDisk?: (paths: string[]) => void;
   placeholder?: string;
 }) {
   const [query, setQuery] = useState('');
-  const [kindTab, setKindTab] = useState<'all' | 'image' | 'code'>('all');
+  const [kindTab, setKindTab] = useState<'all' | 'media' | 'docs_data' | 'code'>('all');
 
   const selectedSet = useMemo(
     () => new Set(selectedPaths.map((p) => p.toLowerCase())),
@@ -241,14 +347,24 @@ function WorkspaceFileMultiPicker({
     const q = query.trim().toLowerCase();
     return allPaths
       .filter((fp) => {
-        const k = classifyFileKind(fp);
-        if (kindTab === 'image' && k !== 'image') return false;
-        if (kindTab === 'code' && k === 'image') return false;
+        if (kindTab !== 'all' && classifyPickerBucket(fp) !== kindTab) return false;
         if (!q) return true;
         return fp.toLowerCase().includes(q);
       })
-      .slice(0, 40);
+      .slice(0, 48);
   }, [allPaths, query, kindTab]);
+
+  const handleBrowse = async () => {
+    if (!onBrowseDisk) return;
+    try {
+      const picked = await pickAnyFilesDialog('Tag Any File into Project Memory');
+      if (picked.length === 0) return;
+      const normalized = picked.map((p) => normalizeFileForWorkspace(p, rootPath));
+      onBrowseDisk(normalized);
+    } catch {
+      // Ignore canceled OS file picker dialog.
+    }
+  };
 
   return (
     <div className="space-y-2">
@@ -256,6 +372,7 @@ function WorkspaceFileMultiPicker({
         <div className="flex flex-wrap gap-1.5">
           {selectedPaths.map((fp) => {
             const k = classifyFileKind(fp);
+            const ext = fileExtension(fp);
             const img = imageUrls[fp.toLowerCase()];
             return (
               <span
@@ -264,10 +381,10 @@ function WorkspaceFileMultiPicker({
               >
                 {k === 'image' && img ? (
                   <img src={img} alt={fp} className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0" />
-                ) : k === 'image' ? (
-                  <ImageIcon size={10} className="text-pink-300 shrink-0" />
                 ) : (
-                  <FileCode2 size={10} className="text-sky-300 shrink-0" />
+                  <span className="text-sky-300 shrink-0 flex items-center">
+                    <FileTypeIcon ext={ext} fileKind={k} size={10} />
+                  </span>
                 )}
                 <span className="truncate font-mono">{fileBasename(fp)}</span>
                 <button
@@ -297,28 +414,44 @@ function WorkspaceFileMultiPicker({
             className="w-full h-8 pl-7 pr-2.5 rounded-[var(--radius-sm)] glass-well text-[11.5px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
           />
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'image', label: 'Images' },
-              { id: 'code', label: 'Code' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setKindTab(tab.id)}
-              className={`h-7 px-2 rounded-[var(--radius-xs)] text-[10.5px] transition-all ${
-                kindTab === tab.id
-                  ? 'glass-pill text-[var(--foreground)] font-medium'
-                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {onBrowseDisk && (
+          <button
+            type="button"
+            title="Pick any file from disk (PDF, video, audio, CSV, zip, image, code, etc.)"
+            onClick={() => void handleBrowse()}
+            className="h-8 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--foreground)] inline-flex items-center gap-1.5 shrink-0"
+          >
+            <FolderOpen size={11} className="text-[var(--accent)]" />
+            <span>Browse Disk...</span>
+          </button>
+        )}
+      </div>
+
+      <div
+        onWheel={handleHorizontalWheel}
+        className="flex items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar"
+      >
+        {(
+          [
+            { id: 'all', label: 'All' },
+            { id: 'media', label: 'Media' },
+            { id: 'docs_data', label: 'Docs & Data' },
+            { id: 'code', label: 'Code' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setKindTab(tab.id)}
+            className={`h-6 px-2.5 rounded-[var(--radius-xs)] text-[10.5px] shrink-0 transition-all ${
+              kindTab === tab.id
+                ? 'glass-pill text-[var(--foreground)] font-medium'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       <div className="max-h-40 overflow-y-auto hairline-scroll rounded-[var(--radius-sm)] bg-black/25 p-1 space-y-0.5">
@@ -411,7 +544,6 @@ export function MemoryPanel() {
   const toggleSessionDocTag = useWorkspaceStore((s) => s.toggleSessionDocTag);
   const showToast = useWorkspaceStore((s) => s.showToast);
   const saveProjectMemory = useWorkspaceStore((s) => s.saveProjectMemory);
-  const refreshProjectMemory = useWorkspaceStore((s) => s.refreshProjectMemory);
   const addMemoryTask = useWorkspaceStore((s) => s.addMemoryTask);
   const toggleMemoryTaskDone = useWorkspaceStore((s) => s.toggleMemoryTaskDone);
   const deleteMemoryTask = useWorkspaceStore((s) => s.deleteMemoryTask);
@@ -427,15 +559,21 @@ export function MemoryPanel() {
   const [tableQuery, setTableQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<MemoryTableFilter>('memories');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [addDrawerOpen, setAddDrawerOpen] = useState(false);
   const [inspectorTagPickerOpen, setInspectorTagPickerOpen] = useState(false);
   const [addKind, setAddKind] = useState<AddMemoryKind>('tag_file');
   const [loadedMedia, setLoadedMedia] = useState<Record<string, MediaFilePayload>>({});
+  const [dropTargetNodeId, setDropTargetNodeId] = useState<string | null>(null);
+  const [canvasDropActive, setCanvasDropActive] = useState(false);
 
   // Full-bleed graph viewport measurement and pan/zoom/node-drag state
   const graphBoxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const [inspectorSize, setInspectorSize] = useState<{ width: number; height: number }>({
+    width: 336,
+    height: 290,
+  });
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 920,
     height: 620,
@@ -444,7 +582,9 @@ export function MemoryPanel() {
   const [zoom, setZoom] = useState(0.76);
   const [panAnimating, setPanAnimating] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-  const [nodeOverrides, setNodeOverrides] = useState<Record<string, { x: number; y: number }>>({});
+  const [nodeOverrides, setNodeOverrides] = useState<Record<string, MemoryNodePosition>>({});
+  const nodeOverridesRef = useRef<Record<string, MemoryNodePosition>>({});
+  const layoutSaveTimerRef = useRef<number | null>(null);
   const userMovedCameraRef = useRef(false);
   const dragStateRef = useRef<
     | {
@@ -493,6 +633,56 @@ export function MemoryPanel() {
     void refreshPinnedDocs();
     void refreshPinnedFacts();
   }, [refreshPersonalMemory, refreshPinnedDocs, refreshPinnedFacts, rootPath]);
+
+  useEffect(() => {
+    nodeOverridesRef.current = nodeOverrides;
+  }, [nodeOverrides]);
+
+  const schedulePersistLayout = useCallback(
+    (nextOverrides: Record<string, MemoryNodePosition>) => {
+      if (!rootPath) return;
+      if (layoutSaveTimerRef.current !== null) {
+        window.clearTimeout(layoutSaveTimerRef.current);
+      }
+      layoutSaveTimerRef.current = window.setTimeout(() => {
+        layoutSaveTimerRef.current = null;
+        void tauriApi.saveMemoryGraphLayout(rootPath, nextOverrides).catch(() => {});
+      }, 220);
+    },
+    [rootPath]
+  );
+
+  // Load persisted custom node coordinates from .axonweft/memory/graph_layout.json
+  useEffect(() => {
+    if (!rootPath) {
+      setNodeOverrides({});
+      return;
+    }
+    let cancelled = false;
+    const loadLayout = () => {
+      void tauriApi
+        .loadMemoryGraphLayout(rootPath)
+        .then((saved) => {
+          if (!cancelled && saved && typeof saved === 'object') {
+            setNodeOverrides(saved);
+          }
+        })
+        .catch(() => {});
+    };
+    loadLayout();
+    const onExternalLayout = () => {
+      if (!dragStateRef.current) loadLayout();
+    };
+    window.addEventListener('axonweft-memory-layout-changed', onExternalLayout);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('axonweft-memory-layout-changed', onExternalLayout);
+      if (layoutSaveTimerRef.current !== null) {
+        window.clearTimeout(layoutSaveTimerRef.current);
+        layoutSaveTimerRef.current = null;
+      }
+    };
+  }, [rootPath]);
 
   useEffect(() => {
     if (!personalMemory) return;
@@ -749,14 +939,26 @@ export function MemoryPanel() {
 
   const resetGraphView = useCallback(() => {
     userMovedCameraRef.current = false;
-    setNodeOverrides({});
     setSelectedNodeId(null);
+    const fit = computeMemoryGraphFit(nodesWithPos, viewport.width, viewport.height);
+    setPanAnimating(true);
+    setZoom(fit.zoom);
+    setPan({ x: fit.panX, y: fit.panY });
+    window.setTimeout(() => setPanAnimating(false), 380);
+  }, [nodesWithPos, viewport.width, viewport.height]);
+
+  const clearCustomLayout = useCallback(() => {
+    userMovedCameraRef.current = false;
+    setNodeOverrides({});
+    if (rootPath) {
+      void tauriApi.saveMemoryGraphLayout(rootPath, {}).catch(() => {});
+    }
     const fit = computeMemoryGraphFit(knowledgeGraph.nodes, viewport.width, viewport.height);
     setPanAnimating(true);
     setZoom(fit.zoom);
     setPan({ x: fit.panX, y: fit.panY });
     window.setTimeout(() => setPanAnimating(false), 380);
-  }, [knowledgeGraph.nodes, viewport.width, viewport.height]);
+  }, [knowledgeGraph.nodes, viewport.width, viewport.height, rootPath]);
 
   const handleSvgPointerDown = (ev: React.PointerEvent<SVGSVGElement>) => {
     if (ev.button === 1) {
@@ -828,8 +1030,12 @@ export function MemoryPanel() {
   };
 
   const handleSvgPointerUp = () => {
+    const drag = dragStateRef.current;
     dragStateRef.current = null;
     setIsPanning(false);
+    if (drag?.mode === 'node' && drag.moved) {
+      schedulePersistLayout(nodeOverridesRef.current);
+    }
   };
 
   const handleGraphWheel = (ev: React.WheelEvent<SVGSVGElement>) => {
@@ -838,8 +1044,101 @@ export function MemoryPanel() {
     setZoom((z) => Math.max(0.32, Math.min(2.2, Number((z * factor).toFixed(3)))));
   };
 
+  const isAttachableKind = (kind?: string | null): boolean =>
+    kind === 'hub' || kind === 'decision' || kind === 'fact' || kind === 'task';
+
+  const hasFileDragPayload = (dt: DataTransfer): boolean =>
+    dt.types.includes('application/x-axonweft-item') || dt.types.includes('Files');
+
+  const handleGraphDragOver = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!hasFileDragPayload(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    setCanvasDropActive(true);
+    const hit = (ev.target as HTMLElement | null)?.closest('[data-mem-node]');
+    const hitId = hit?.getAttribute('data-mem-node') ?? null;
+    const hitKind = hit?.getAttribute('data-mem-kind') ?? null;
+    setDropTargetNodeId(hitId && isAttachableKind(hitKind) ? hitId : null);
+  };
+
+  const handleGraphDragLeave = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+      setCanvasDropActive(false);
+      setDropTargetNodeId(null);
+    }
+  };
+
+  const handleGraphDrop = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!hasFileDragPayload(ev.dataTransfer)) return;
+    ev.preventDefault();
+    setCanvasDropActive(false);
+    const currentDropTarget = dropTargetNodeId;
+    setDropTargetNodeId(null);
+
+    const droppedPaths: string[] = [];
+    const rawItem = ev.dataTransfer.getData('application/x-axonweft-item');
+    if (rawItem) {
+      try {
+        const parsed = JSON.parse(rawItem) as { kind?: string; path?: string };
+        if (parsed.kind === 'file' && parsed.path) {
+          droppedPaths.push(normalizeFileForWorkspace(parsed.path, rootPath));
+        }
+      } catch {
+        // Ignore malformed custom drag payload.
+      }
+    }
+    if (droppedPaths.length === 0 && ev.dataTransfer.files.length > 0) {
+      for (const file of Array.from(ev.dataTransfer.files)) {
+        const maybePath = (file as File & { path?: string }).path || file.name;
+        if (maybePath) droppedPaths.push(normalizeFileForWorkspace(maybePath, rootPath));
+      }
+    }
+    if (droppedPaths.length === 0) return;
+
+    const hitEl = (ev.target as HTMLElement | null)?.closest('[data-mem-node]');
+    const hitId = hitEl?.getAttribute('data-mem-node') ?? currentDropTarget;
+    const hitKind = hitEl?.getAttribute('data-mem-kind') ?? (hitId ? nodeMap.get(hitId)?.kind : null);
+
+    if (hitId && isAttachableKind(hitKind)) {
+      const targetNode = nodeMap.get(hitId);
+      for (const fp of droppedPaths) {
+        void attachFileToMemoryNode(hitId, fp);
+      }
+      setSelectedNodeId(hitId);
+      const label = droppedPaths.length === 1 ? fileBasename(droppedPaths[0]) : `${droppedPaths.length} files`;
+      showToast(`Linked ${label} to ${targetNode?.label ?? 'Memory'}`, 'success');
+      return;
+    }
+
+    const box = graphBoxRef.current?.getBoundingClientRect();
+    const baseWorldX = box
+      ? Math.round(((ev.clientX - box.left - viewport.width / 2 - pan.x) / zoom) * 10) / 10
+      : 0;
+    const baseWorldY = box
+      ? Math.round(((ev.clientY - box.top - viewport.height / 2 - pan.y) / zoom) * 10) / 10
+      : 0;
+
+    const nextOverrides: Record<string, MemoryNodePosition> = { ...nodeOverridesRef.current };
+    let lastNodeId: string | null = null;
+    droppedPaths.forEach((fp, idx) => {
+      void attachFileToMemoryNode('hub:project', fp);
+      const fid = `file:${fp.toLowerCase()}`;
+      nextOverrides[fid] = {
+        x: Math.round((baseWorldX + idx * 32) * 10) / 10,
+        y: Math.round((baseWorldY + idx * 24) * 10) / 10,
+      };
+      lastNodeId = fid;
+    });
+    userMovedCameraRef.current = true;
+    setNodeOverrides(nextOverrides);
+    schedulePersistLayout(nextOverrides);
+    if (lastNodeId) setSelectedNodeId(lastNodeId);
+    const label = droppedPaths.length === 1 ? fileBasename(droppedPaths[0]) : `${droppedPaths.length} files`;
+    showToast(`Tagged ${label} on Memory Graph`, 'success');
+  };
+
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
-  const activeFocusId = hoveredNodeId ?? selectedNodeId;
+  const activeFocusId = selectedNodeId;
   const focusNeighbors = useMemo(() => {
     if (!activeFocusId) return null;
     const set = new Set<string>([activeFocusId]);
@@ -848,6 +1147,49 @@ export function MemoryPanel() {
     }
     return set;
   }, [activeFocusId, adjacency]);
+
+  useEffect(() => {
+    const el = inspectorRef.current;
+    if (!el || !selectedNode || addDrawerOpen) return;
+    const syncInspector = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 40 && rect.height > 40) {
+        setInspectorSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+      }
+    };
+    syncInspector();
+    const ro = new ResizeObserver(syncInspector);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [selectedNode?.id, addDrawerOpen, inspectorTagPickerOpen]);
+
+  const inspectorPos = useMemo(() => {
+    if (!selectedNode) return null;
+    return computeCardAttachedPopoverPosition({
+      nodeX: selectedNode.x,
+      nodeY: selectedNode.y,
+      nodeWidth: selectedNode.width,
+      nodeHeight: selectedNode.height,
+      zoom,
+      panX: pan.x,
+      panY: pan.y,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
+      popoverWidth: Math.min(inspectorSize.width, Math.max(240, viewport.width - 24)),
+      popoverHeight: Math.min(inspectorSize.height, Math.max(180, viewport.height - 24)),
+      leftObstruction: tableDrawerOpen ? 324 : 0,
+    });
+  }, [
+    selectedNode,
+    zoom,
+    pan.x,
+    pan.y,
+    viewport.width,
+    viewport.height,
+    inspectorSize.width,
+    inspectorSize.height,
+    tableDrawerOpen,
+  ]);
 
   if (!memory) {
     return (
@@ -1026,20 +1368,6 @@ export function MemoryPanel() {
               <span>Add</span>
             </button>
           )}
-          <button
-            type="button"
-            title="Reload memory from disk"
-            aria-label="Reload memory"
-            onClick={() => {
-              void refreshProjectMemory();
-              void refreshPersonalMemory();
-              void refreshPinnedDocs();
-              void refreshPinnedFacts();
-            }}
-            className="h-7 w-7 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.07] shrink-0"
-          >
-            <RefreshCw size={12} strokeWidth={1.75} />
-          </button>
         </div>
       </div>
 
@@ -1224,7 +1552,14 @@ export function MemoryPanel() {
         /* Full-Bleed Visual Graph Canvas with Non-Space-Taking Floating Drawers */
         <div
           ref={graphBoxRef}
-          className="relative flex-1 min-h-0 w-full overflow-hidden bg-black/[0.24] select-none"
+          onDragOver={handleGraphDragOver}
+          onDragLeave={handleGraphDragLeave}
+          onDrop={handleGraphDrop}
+          className={`relative flex-1 min-h-0 w-full overflow-hidden bg-black/[0.24] select-none transition-shadow ${
+            canvasDropActive && !dropTargetNodeId
+              ? 'shadow-[inset_0_0_0_2px_var(--accent)]'
+              : ''
+          }`}
         >
           <svg
             ref={svgRef}
@@ -1271,6 +1606,7 @@ export function MemoryPanel() {
                     y1={pts.y1}
                     x2={pts.x2}
                     y2={pts.y2}
+                    className={isHighlighted && selectedNodeId ? 'memory-wire-active' : undefined}
                     stroke={
                       isHighlighted
                         ? edge.relation === 'edited'
@@ -1327,7 +1663,7 @@ export function MemoryPanel() {
               {/* Rich Visual Cards (Actual Images, Code Cards, Provider Icons, Agent Badges) */}
               {nodesWithPos.map((node) => {
                 const isSelected = selectedNodeId === node.id;
-                const isHovered = hoveredNodeId === node.id;
+                const isDropTarget = dropTargetNodeId === node.id;
                 const isInFocus = focusNeighbors ? focusNeighbors.has(node.id) : true;
                 const isMatched = matchedNodeIds ? matchedNodeIds.has(node.id) : true;
                 const dimmed =
@@ -1343,13 +1679,15 @@ export function MemoryPanel() {
                     ? fileExtStyle(node.meta?.fileExt, node.meta?.fileKind)
                     : null;
 
-                const cardBg = isSelected
-                  ? 'linear-gradient(180deg, rgba(24, 42, 68, 0.98) 0%, rgba(12, 24, 44, 0.98) 100%)'
-                  : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
-                const cardShadow = isSelected
-                  ? `0 0 0 1.6px ${node.color}, 0 10px 26px rgba(0, 2, 12, 0.72)`
-                  : isHovered
-                    ? `0 0 0 1.2px ${node.color}99, 0 8px 20px rgba(0, 2, 12, 0.65)`
+                const cardBg = isDropTarget
+                  ? 'linear-gradient(180deg, rgba(24, 52, 86, 0.98) 0%, rgba(12, 30, 56, 0.98) 100%)'
+                  : isSelected
+                    ? 'linear-gradient(180deg, rgba(24, 42, 68, 0.98) 0%, rgba(12, 24, 44, 0.98) 100%)'
+                    : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
+                const cardShadow = isDropTarget
+                  ? '0 0 0 2px var(--accent), 0 12px 30px rgba(0, 2, 12, 0.78)'
+                  : isSelected
+                    ? `0 0 0 1.6px ${node.color}, 0 10px 26px rgba(0, 2, 12, 0.72)`
                     : 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 2, 12, 0.52)';
 
                 return (
@@ -1366,8 +1704,6 @@ export function MemoryPanel() {
                         void openMediaOrFile(node.meta.filePath, false);
                       }
                     }}
-                    onMouseEnter={() => setHoveredNodeId(node.id)}
-                    onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
                     className="cursor-pointer"
                     style={{ opacity: dimmed ? 0.16 : 1, transition: 'opacity 220ms ease' }}
                   >
@@ -1592,31 +1928,23 @@ export function MemoryPanel() {
             >
               <Maximize2 size={11} />
             </button>
+            {Object.keys(nodeOverrides).length > 0 && (
+              <button
+                type="button"
+                title="Reset saved custom card positions"
+                onClick={clearCustomLayout}
+                className="h-6 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--accent)] hover:bg-white/[0.08]"
+              >
+                <RotateCcw size={11} />
+              </button>
+            )}
           </div>
 
-          {/* Bottom-Left Compact Legend (hides automatically when left drawer is open) */}
-          {!tableDrawerOpen && (
-            <div className="absolute bottom-3 left-3 z-[6] hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-[var(--radius-md)] glass-well text-[10.5px] text-[var(--muted-foreground)] pointer-events-none">
-              <span className="inline-flex items-center gap-1">
-                <GitBranch size={11} className="text-amber-400" />
-                <span>Decision</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <ImageIcon size={11} className="text-pink-300" />
-                <span>Image</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <FileCode2 size={11} className="text-sky-300" />
-                <span>Code</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <ProviderIcon providerId="claude" size={11} />
-                <span>Model</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Bot size={11} className="text-pink-400" />
-                <span>Agent</span>
-              </span>
+          {canvasDropActive && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[16] px-3 py-1 rounded-[var(--radius-md)] glass-popover text-[11px] font-medium text-[var(--accent)]">
+              {dropTargetNodeId
+                ? `Drop to link file to ${nodeMap.get(dropTargetNodeId)?.label ?? 'card'}`
+                : 'Drop on canvas to tag file here, or onto any card to link'}
             </div>
           )}
 
@@ -1699,13 +2027,11 @@ export function MemoryPanel() {
                       <button
                         key={node.id}
                         type="button"
-                        onMouseEnter={() => setHoveredNodeId(node.id)}
-                        onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
                         onClick={() => focusNodeInGraph(node, true)}
-                        className={`w-full px-2 py-2 rounded-[var(--radius-sm)] grid grid-cols-[1fr_56px_30px] items-start gap-2 text-left transition-all ${
+                        className={`w-full px-2 py-2 rounded-[var(--radius-sm)] grid grid-cols-[1fr_56px_30px] items-start gap-2 text-left transition-colors ${
                           selected
                             ? 'glass-pill text-[var(--foreground)]'
-                            : 'text-foreground/85 hover:bg-white/[0.05]'
+                            : 'text-foreground/85'
                         }`}
                       >
                         <div className="flex items-start gap-2 min-w-0">
@@ -1749,11 +2075,20 @@ export function MemoryPanel() {
             </aside>
           )}
 
-          {/* Compact Closeable Floating Inspector Card (Never Shrinks Graph Height) */}
-          {selectedNode && !addDrawerOpen && (
+          {/* Dynamic Card-Following Floating Inspector (Anchors Beside Selected Card) */}
+          {selectedNode && inspectorPos && !addDrawerOpen && (
             <div
+              ref={inspectorRef}
               data-memory-inspector="true"
-              className="absolute bottom-3 right-3 z-[15] w-[336px] max-w-[calc(100%-24px)] max-h-[calc(100%-64px)] overflow-y-auto hairline-scroll rounded-[var(--radius-md)] glass-popover p-3.5 text-xs space-y-2.5 animate-popover-in"
+              data-inspector-placement={inspectorPos.placement}
+              style={{
+                left: inspectorPos.left,
+                top: inspectorPos.top,
+                transition: panAnimating
+                  ? 'left 340ms cubic-bezier(0.16, 1, 0.3, 1), top 340ms cubic-bezier(0.16, 1, 0.3, 1)'
+                  : 'none',
+              }}
+              className="absolute z-[15] w-[336px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] overflow-y-auto hairline-scroll rounded-[var(--radius-md)] glass-popover p-3.5 text-xs space-y-2.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 space-y-1">
@@ -1868,6 +2203,12 @@ export function MemoryPanel() {
                     allPaths={workspaceFilePaths}
                     selectedPaths={selectedAttachedPaths}
                     imageUrls={imageUrls}
+                    rootPath={rootPath}
+                    onBrowseDisk={(paths) => {
+                      for (const fp of paths) {
+                        void attachFileToMemoryNode(selectedNode.id, fp);
+                      }
+                    }}
                     onToggle={(fp) => {
                       const exists = selectedAttachedPaths.some(
                         (p) => p.toLowerCase() === fp.toLowerCase()
@@ -2111,8 +2452,14 @@ export function MemoryPanel() {
                     allPaths={workspaceFilePaths}
                     selectedPaths={memory.taggedFiles ?? []}
                     imageUrls={imageUrls}
+                    rootPath={rootPath}
+                    onBrowseDisk={(paths) => {
+                      for (const fp of paths) {
+                        void attachFileToMemoryNode('hub:project', fp);
+                      }
+                    }}
                     onToggle={(fp) => void toggleMemoryTaggedFile(fp)}
-                    placeholder="Filter images, code files, docs..."
+                    placeholder="Filter any file, image, video, PDF, CSV, code..."
                   />
                 )}
 
@@ -2139,12 +2486,16 @@ export function MemoryPanel() {
                     </div>
                     <div className="space-y-1">
                       <label className="text-[11px] text-[var(--muted-foreground)]">
-                        Tag Related Files or Images
+                        Tag Related Files or Assets
                       </label>
                       <WorkspaceFileMultiPicker
                         allPaths={workspaceFilePaths}
                         selectedPaths={decisionLinkedFiles}
                         imageUrls={imageUrls}
+                        rootPath={rootPath}
+                        onBrowseDisk={(paths) =>
+                          setDecisionLinkedFiles((prev) => Array.from(new Set([...prev, ...paths])))
+                        }
                         onToggle={(fp) => toggleDraftFile(setDecisionLinkedFiles, fp)}
                       />
                     </div>
@@ -2198,12 +2549,16 @@ export function MemoryPanel() {
                     </div>
                     <div className="space-y-1">
                       <label className="text-[11px] text-[var(--muted-foreground)]">
-                        Guarded Files or Images
+                        Guarded Files or Assets
                       </label>
                       <WorkspaceFileMultiPicker
                         allPaths={workspaceFilePaths}
                         selectedPaths={factLinkedFiles}
                         imageUrls={imageUrls}
+                        rootPath={rootPath}
+                        onBrowseDisk={(paths) =>
+                          setFactLinkedFiles((prev) => Array.from(new Set([...prev, ...paths])))
+                        }
                         onToggle={(fp) => toggleDraftFile(setFactLinkedFiles, fp)}
                       />
                     </div>
@@ -2240,12 +2595,16 @@ export function MemoryPanel() {
                     </div>
                     <div className="space-y-1">
                       <label className="text-[11px] text-[var(--muted-foreground)]">
-                        Target Files or Images (Optional)
+                        Target Files or Assets (Optional)
                       </label>
                       <WorkspaceFileMultiPicker
                         allPaths={workspaceFilePaths}
                         selectedPaths={taskLinkedFiles}
                         imageUrls={imageUrls}
+                        rootPath={rootPath}
+                        onBrowseDisk={(paths) =>
+                          setTaskLinkedFiles((prev) => Array.from(new Set([...prev, ...paths])))
+                        }
                         onToggle={(fp) => toggleDraftFile(setTaskLinkedFiles, fp)}
                       />
                     </div>

@@ -42,7 +42,7 @@ export function FullDiffModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) setFullDiffPayload(null);
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-6"
+      className="fixed inset-0 z-[90] bg-black/42 backdrop-blur-md flex items-center justify-center p-6"
     >
       <div className="w-full max-w-5xl max-h-[84vh] rounded-2xl glass-modal flex flex-col overflow-hidden">
         <div className="px-5 py-3 bg-white/[0.025] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.55)] flex flex-wrap items-center justify-between gap-3">

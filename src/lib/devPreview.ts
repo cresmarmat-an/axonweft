@@ -127,7 +127,7 @@ export function maybeHydrateDevPreview() {
   if (mode === 'start') {
     useWorkspaceStore.setState({
       initialized: true,
-      appVersion: '0.4.1',
+      appVersion: '0.4.2',
       globalConfig: baseGlobal,
       providers,
       rootPath: null,
@@ -808,7 +808,7 @@ export function App() {
 
   useWorkspaceStore.setState({
     initialized: true,
-    appVersion: '0.4.1',
+    appVersion: '0.4.2',
     globalConfig: baseGlobal,
     providers,
     agentPersonas: demoPersonas,

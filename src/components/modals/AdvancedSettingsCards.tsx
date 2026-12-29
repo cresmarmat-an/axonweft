@@ -7,7 +7,6 @@ import {
   Lock,
   Mic,
   Puzzle,
-  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -107,13 +106,9 @@ export function RoutingAndHardwareSection() {
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => void tauriApi.getSystemHardwareInfo().then(setHardware).catch(() => {})}
-            className="h-7 px-2.5 rounded-lg glass-pill text-[11px] flex items-center gap-1"
-          >
-            <RefreshCw size={11} /> Detect
-          </button>
+          <span className="text-[10.5px] font-mono text-[var(--muted-foreground)] shrink-0">
+            Auto-detected
+          </span>
         </div>
 
         {pullStatus && (
@@ -309,7 +304,19 @@ export function WorkspaceIndexSection() {
   const codeIndexStatus = useWorkspaceStore((s) => s.codeIndexStatus);
   const refreshLspStatus = useWorkspaceStore((s) => s.refreshLspStatus);
   const refreshCodeIndex = useWorkspaceStore((s) => s.refreshCodeIndex);
-  const [indexing, setIndexing] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!rootPath) return;
+    let active = true;
+    setSyncing(true);
+    void Promise.all([refreshCodeIndex(), refreshLspStatus()]).finally(() => {
+      if (active) setSyncing(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [rootPath, refreshCodeIndex, refreshLspStatus]);
 
   return (
     <div className="rounded-2xl glass-card p-4 space-y-3 text-xs">
@@ -318,29 +325,10 @@ export function WorkspaceIndexSection() {
           <Database size={13} className="text-[var(--accent)]" />
           <span>Local Code Index &amp; Language Servers</span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={!rootPath || indexing}
-            onClick={async () => {
-              setIndexing(true);
-              await refreshCodeIndex();
-              setIndexing(false);
-            }}
-            className="h-7 px-2.5 rounded-lg glass-pill text-[11px] flex items-center gap-1 disabled:opacity-45"
-          >
-            {indexing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
-            <span>Re-Index</span>
-          </button>
-          <button
-            type="button"
-            disabled={!rootPath}
-            onClick={() => void refreshLspStatus()}
-            className="h-7 px-2.5 rounded-lg glass-pill text-[11px] disabled:opacity-45"
-          >
-            Check LSP
-          </button>
-        </div>
+        <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--muted-foreground)]">
+          {syncing && <Loader2 size={10} className="animate-spin text-[var(--accent)]" />}
+          <span>{syncing ? 'Syncing...' : 'Auto-synced'}</span>
+        </span>
       </div>
 
       {codeIndexStatus && (

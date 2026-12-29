@@ -191,6 +191,16 @@ export function SettingsModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, closeSettings]);
 
+  // Automatically sync discovered skills and check updates when opening Skills & App.
+  useEffect(() => {
+    if (!open || tab !== 'extensions') return;
+    void refreshSkills();
+    const status = useWorkspaceStore.getState().updateState.status;
+    if (status === 'idle' || status === 'up-to-date' || status === 'error') {
+      void checkForUpdates({ silent: true });
+    }
+  }, [open, tab, refreshSkills, checkForUpdates]);
+
   if (!open) return null;
 
   const handleExportLogs = async () => {
@@ -202,10 +212,6 @@ export function SettingsModal() {
     } catch (err) {
       showToast(formatIpcError(err), 'error');
     }
-  };
-
-  const handleCheckUpdates = async () => {
-    await checkForUpdates({ silent: false });
   };
 
   const activeFlagPreview = () => {
@@ -228,7 +234,7 @@ export function SettingsModal() {
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) closeSettings();
       }}
-      className="fixed inset-0 z-50 bg-[var(--backdrop)] backdrop-blur-[10px] flex items-center justify-center p-4 animate-backdrop-in"
+      className="fixed inset-0 z-[90] bg-black/42 backdrop-blur-md flex items-center justify-center p-4 animate-backdrop-in"
     >
       <div className="w-full max-w-5xl h-[720px] max-h-[90vh] rounded-2xl glass-modal flex flex-col overflow-hidden animate-modal-in">
         <div className="h-12 px-5 shadow-[0_3px_10px_-6px_rgba(0,2,12,0.46)] bg-white/[0.02] flex items-center justify-between gap-3 shrink-0">
@@ -1195,14 +1201,6 @@ export function SettingsModal() {
                         <option value="project">Project</option>
                         <option value="global">Global</option>
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => void refreshSkills()}
-                        title="Rescan Skills"
-                        className="h-8 w-8 rounded-xl glass-pill flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                      >
-                        <RefreshCw size={12} strokeWidth={1.75} />
-                      </button>
                     </div>
                   </div>
 
@@ -1415,24 +1413,12 @@ export function SettingsModal() {
                         <option value="stable">Stable</option>
                         <option value="beta">Beta</option>
                       </select>
-                      <button
-                        type="button"
-                        disabled={
-                          updateState.status === 'checking' ||
-                          updateState.status === 'downloading' ||
-                          updateState.status === 'verifying' ||
-                          updateState.status === 'installing'
-                        }
-                        onClick={() => void handleCheckUpdates()}
-                        className="h-8 px-3 rounded-xl glass-pill text-[var(--foreground)] inline-flex items-center gap-1.5 disabled:opacity-45"
-                      >
-                        {updateState.status === 'checking' ? (
-                          <Loader2 size={12} strokeWidth={2} className="animate-spin" />
-                        ) : (
-                          <RefreshCw size={12} strokeWidth={1.75} />
-                        )}
-                        <span>Check Updates</span>
-                      </button>
+                      {updateState.status === 'checking' && (
+                        <span className="h-8 px-2.5 rounded-xl glass-well text-[11px] text-[var(--muted-foreground)] inline-flex items-center gap-1.5">
+                          <Loader2 size={11} strokeWidth={2} className="animate-spin text-[var(--accent)]" />
+                          <span>Checking updates...</span>
+                        </span>
+                      )}
 
                       {updateState.status === 'available' && updateState.latestVersion && (
                         <button

@@ -146,6 +146,7 @@ export function StatusBar() {
 
   useEffect(() => {
     if (!usageOpen) return;
+    void refreshAllProviderQuotas();
     useWorkspaceStore.getState().pushOverlayBlock();
     const anchor = usageStripRef.current;
     if (anchor) {
@@ -462,27 +463,15 @@ export function StatusBar() {
             className="fixed z-[85] rounded-[var(--radius-lg)] glass-popover p-3.5 space-y-3 text-xs animate-popover-in"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-[var(--foreground)]">
-                  AI Usage Quotas
-                </span>
-                <span className="text-[10px] font-mono text-[var(--muted-foreground)]">
-                  Auto-syncs
-                </span>
-              </div>
-              <button
-                type="button"
-                title="Sync all provider quotas now"
-                disabled={loadingQuota}
-                onClick={() => void refreshAllProviderQuotas()}
-                className="h-6 w-6 rounded-[var(--radius-xs)] glass-pill text-[var(--muted-foreground)] hover:text-[var(--foreground)] inline-flex items-center justify-center disabled:opacity-40"
-              >
-                <RefreshCw
-                  size={10}
-                  strokeWidth={1.85}
-                  className={loadingQuota ? 'animate-spin' : ''}
-                />
-              </button>
+              <span className="font-semibold text-[var(--foreground)]">
+                AI Usage Quotas
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-[var(--muted-foreground)]">
+                {loadingQuota && (
+                  <Loader2 size={10} strokeWidth={2} className="animate-spin text-[var(--accent)]" />
+                )}
+                <span>Auto-syncs</span>
+              </span>
             </div>
 
             <div className="max-h-[290px] overflow-y-auto hairline-scroll space-y-2 pr-0.5">

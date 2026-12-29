@@ -1227,6 +1227,13 @@ impl Default for ProjectMemory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryNodePosition {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentSpec {
@@ -1239,6 +1246,8 @@ pub struct SubagentSpec {
     pub task: String,
     #[serde(default)]
     pub file_scope: Vec<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 fn default_subagent_role() -> String {
@@ -1261,6 +1270,8 @@ pub struct SubagentRunSummary {
     pub touched_files: Vec<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

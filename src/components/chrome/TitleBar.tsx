@@ -150,7 +150,7 @@ export function TitleBar() {
         title="Search files & commands (Ctrl+P)"
         aria-label="Search"
         onClick={() => setPaletteOpen(true, 'files')}
-        className={`w-full h-[29px] px-3.5 rounded-[var(--radius-md)] glass-well hover:bg-white/[0.06] flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-all ${
+        className={`w-full h-[29px] px-3.5 rounded-[var(--radius-md)] glass-pill bg-white/[0.075] hover:bg-white/[0.115] flex items-center justify-between gap-2 text-xs text-foreground/80 hover:text-[var(--foreground)] transition-all ${
           paletteOpen ? 'opacity-0 pointer-events-none' : ''
         }`}
       >

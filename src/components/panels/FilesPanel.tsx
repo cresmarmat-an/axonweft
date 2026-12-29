@@ -23,7 +23,6 @@ import {
   Paperclip,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Trash2,
   Undo2,
@@ -864,15 +863,6 @@ export function FilesPanel() {
             )}
           </button>
         </div>
-
-        <button
-          type="button"
-          title={tab === 'changes' ? 'Refresh Git Status' : 'Refresh Files & Git'}
-          onClick={() => void (tab === 'changes' ? refreshGitStatus() : refreshFiles())}
-          className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] shrink-0"
-        >
-          <RefreshCw size={11} strokeWidth={1.75} />
-        </button>
       </div>
 
       {tab === 'search' ? (
@@ -1167,9 +1157,18 @@ export function FilesPanel() {
               <div className="h-[40%] min-h-[100px] overflow-y-auto hairline-scroll p-1.5 space-y-0.5">
                 {gitStatus.changes.map((c) => {
                   const active = selectedGitDiff?.path === c.path;
+                  const changeName = c.path.split('/').pop() ?? c.path;
                   return (
                     <div
                       key={c.path}
+                      draggable
+                      onDragStart={(ev) => {
+                        ev.dataTransfer.setData(
+                          'application/x-axonweft-item',
+                          JSON.stringify({ kind: 'file', path: c.path, name: changeName })
+                        );
+                        ev.dataTransfer.effectAllowed = 'copy';
+                      }}
                       className={`group w-full px-2 py-1 rounded-md text-xs flex items-center gap-2 transition-colors ${
                         active
                           ? 'bg-[var(--card)] text-[var(--foreground)] font-medium'
@@ -1429,6 +1428,14 @@ export function FilesPanel() {
                   return (
                     <div
                       key={node.path}
+                      draggable
+                      onDragStart={(ev) => {
+                        ev.dataTransfer.setData(
+                          'application/x-axonweft-item',
+                          JSON.stringify({ kind: 'file', path: node.path, name: node.name })
+                        );
+                        ev.dataTransfer.effectAllowed = 'copy';
+                      }}
                       style={{ paddingLeft: `${20 + depth * 12}px`, height: '26px' }}
                       onContextMenu={(ev) => openMenuAt(ev, node)}
                       className={`group w-full pr-1 rounded-md text-xs flex items-center gap-1 ${
@@ -1659,17 +1666,6 @@ export function FilesPanel() {
                     <ChevronsDownUp size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
                   )}
                   <span>{allCollapsed ? 'Expand All Folders' : 'Collapse All Folders'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContextMenu(null);
-                    void refreshFiles();
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-[var(--sidebar)] text-[var(--foreground)] flex items-center gap-2"
-                >
-                  <RefreshCw size={12} strokeWidth={1.75} className="text-[var(--muted-foreground)]" />
-                  <span>Refresh Explorer</span>
                 </button>
               </>
             )}

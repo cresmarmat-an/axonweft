@@ -681,32 +681,95 @@ impl Default for WorkspaceWatcher {
     }
 }
 
+fn classify_watched_path(path: &Path) -> (bool, bool) {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    if parts.is_empty() {
+        return (false, false);
+    }
+
+    if let Some(last) = parts.last() {
+        if last.ends_with(".tmp") || last.ends_with(".lock") {
+            return (false, false);
+        }
+    }
+
+    if parts
+        .iter()
+        .any(|p| matches!(*p, "node_modules" | "target" | "dist"))
+    {
+        return (false, false);
+    }
+
+    if let Some(idx) = parts.iter().position(|p| *p == ".axonweft") {
+        // Ignore high-churn SQLite WAL/journal temp files while syncing JSON/MD state live.
+        let tail = parts.get(idx + 1).copied().unwrap_or("");
+        if tail.ends_with("-wal") || tail.ends_with("-shm") || tail.ends_with("-journal") {
+            return (false, false);
+        }
+        return (false, true);
+    }
+
+    if let Some(idx) = parts.iter().position(|p| *p == ".git") {
+        let next = parts.get(idx + 1).copied().unwrap_or("");
+        if matches!(next, "objects" | "logs" | "hooks" | "info") {
+            return (false, false);
+        }
+        let is_git_state = matches!(
+            next,
+            "HEAD"
+                | "index"
+                | "packed-refs"
+                | "MERGE_HEAD"
+                | "REBASE_HEAD"
+                | "CHERRY_PICK_HEAD"
+                | "COMMIT_EDITMSG"
+                | "refs"
+        );
+        return (is_git_state, false);
+    }
+
+    (true, false)
+}
+
 impl WorkspaceWatcher {
     pub fn watch(&self, app: AppHandle, root: &Path) -> AxonResult<()> {
         let canonical = canonicalize_root(root)?;
-        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(10));
+        let last_files_emit = Mutex::new(Instant::now() - Duration::from_secs(10));
+        let last_state_emit = Mutex::new(Instant::now() - Duration::from_secs(10));
         let root_str = canonical.to_string_lossy().to_string();
 
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             let Ok(event) = res else {
                 return;
             };
-            let is_ignored_internal = !event.paths.is_empty()
-                && event.paths.iter().all(|p| {
-                    p.components().any(|c| {
-                        matches!(
-                            c.as_os_str().to_str(),
-                            Some(".git" | ".axonweft" | "node_modules" | "target" | "dist")
-                        )
-                    })
-                });
-            if is_ignored_internal {
-                return;
+            let mut has_workspace_or_git = false;
+            let mut has_axonweft_state = false;
+            for p in &event.paths {
+                let (fs_hit, state_hit) = classify_watched_path(p);
+                if fs_hit {
+                    has_workspace_or_git = true;
+                }
+                if state_hit {
+                    has_axonweft_state = true;
+                }
             }
-            if let Ok(mut guard) = last_emit.lock() {
-                if guard.elapsed() >= Duration::from_millis(WATCH_DEBOUNCE_MS) {
-                    *guard = Instant::now();
-                    let _ = app.emit("workspace://files-changed", &root_str);
+            if has_workspace_or_git {
+                if let Ok(mut guard) = last_files_emit.lock() {
+                    if guard.elapsed() >= Duration::from_millis(WATCH_DEBOUNCE_MS) {
+                        *guard = Instant::now();
+                        let _ = app.emit("workspace://files-changed", &root_str);
+                    }
+                }
+            }
+            if has_axonweft_state {
+                if let Ok(mut guard) = last_state_emit.lock() {
+                    if guard.elapsed() >= Duration::from_millis(WATCH_DEBOUNCE_MS) {
+                        *guard = Instant::now();
+                        let _ = app.emit("workspace://state-changed", &root_str);
+                    }
                 }
             }
         })

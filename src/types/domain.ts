@@ -480,6 +480,11 @@ export interface ProjectMemory {
   updatedAt: string;
 }
 
+export interface MemoryNodePosition {
+  x: number;
+  y: number;
+}
+
 export type SubagentRole = 'explore' | 'plan' | 'code' | 'review';
 
 export interface SubagentRunSummary {
@@ -493,6 +498,7 @@ export interface SubagentRunSummary {
   outputExcerpt: string;
   touchedFiles: string[];
   durationMs?: number | null;
+  agentName?: string | null;
 }
 
 export type MediaFileKind = 'markdown' | 'pdf' | 'image' | 'video' | 'audio' | 'text' | 'binary';

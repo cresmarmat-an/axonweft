@@ -12,7 +12,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Server,
   SlidersHorizontal,
   Terminal,
@@ -302,7 +301,6 @@ export function ProvidersSettingsSection({
 
   const [category, setCategory] = useState<ProviderCategory>('all');
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
   /* Local AI state */
   const [localEndpoints, setLocalEndpoints] = useState<LocalAiEndpointStatus[]>([]);
@@ -395,6 +393,7 @@ export function ProvidersSettingsSection({
     }
     let active = true;
     setLoadingLocal(true);
+    void refreshProviders();
     void tauriApi
       .discoverLocalAi()
       .then((list) => {
@@ -407,7 +406,7 @@ export function ProvidersSettingsSection({
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshProviders]);
 
   const refreshLocalEndpoints = async () => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
@@ -445,15 +444,6 @@ export function ProvidersSettingsSection({
       showToast(formatIpcError(err), 'error');
     } finally {
       setStartingLocalId(null);
-    }
-  };
-
-  const handleRefreshSingle = async (providerId: string) => {
-    setRefreshingId(providerId);
-    try {
-      await refreshSingleProvider(providerId);
-    } finally {
-      setRefreshingId(null);
     }
   };
 
@@ -757,18 +747,15 @@ export function ProvidersSettingsSection({
             <span className="px-2 py-0.5 rounded-[var(--radius-xs)] glass-well font-mono text-[10.5px] text-[var(--success)] tabular-nums">
               {readyCount} ready
             </span>
+            {detecting && (
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--muted-foreground)]">
+                <Loader2 size={10} strokeWidth={2} className="animate-spin text-[var(--accent)]" />
+                <span>Syncing</span>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={detecting}
-              onClick={() => void Promise.all([refreshProviders(), refreshLocalEndpoints()])}
-              className="h-8 px-3 rounded-[var(--radius-sm)] glass-pill text-xs text-[var(--foreground)] inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <RefreshCw size={12} strokeWidth={1.75} className={detecting ? 'animate-spin' : ''} />
-              <span>{detecting ? 'Detecting...' : 'Detect All'}</span>
-            </button>
             <button
               type="button"
               onClick={() => (showCliWizard ? setShowCliWizard(false) : openNewCliWizard())}
@@ -1251,15 +1238,12 @@ export function ProvidersSettingsSection({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={loadingLocal}
-              onClick={() => void Promise.all([refreshLocalEndpoints(), refreshSingleProvider('local_ai')])}
-              className="h-7 px-3 rounded-lg glass-pill text-xs text-[var(--foreground)] flex items-center gap-1.5 shrink-0"
-            >
-              <RefreshCw size={11} strokeWidth={1.75} className={loadingLocal ? 'animate-spin' : ''} />
-              <span>Scan Local</span>
-            </button>
+            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-mono text-[var(--muted-foreground)] shrink-0">
+              {loadingLocal && (
+                <Loader2 size={10} strokeWidth={2} className="animate-spin text-[var(--accent)]" />
+              )}
+              <span>{loadingLocal ? 'Scanning...' : 'Auto-detected'}</span>
+            </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -1416,14 +1400,13 @@ export function ProvidersSettingsSection({
             </span>
           </div>
           <div className="text-[11px] text-[var(--muted-foreground)]">
-            Click Refresh on any provider to retry just that connection
+            Live status auto-syncs
           </div>
         </div>
 
         {filteredProviders.map((p) => {
           const expanded = expandedProvider === p.id;
           const ready = p.installed && p.authenticated && p.models.length > 0;
-          const isRefreshing = refreshingId === p.id;
           const customApiCfg = (globalConfig?.customApiProviders ?? []).find((a) => a.id === p.id);
           const customCliCfg = (globalConfig?.customClis ?? []).find((c) => c.id === p.id);
 
@@ -1473,20 +1456,6 @@ export function ProvidersSettingsSection({
                       <span>Sign In</span>
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    disabled={isRefreshing || detecting}
-                    title={`Retry / refresh ${p.name}`}
-                    onClick={() => void handleRefreshSingle(p.id)}
-                    className="h-7 w-7 rounded-lg glass-pill flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-45"
-                  >
-                    <RefreshCw
-                      size={11}
-                      strokeWidth={1.85}
-                      className={isRefreshing ? 'animate-spin text-[var(--accent)]' : ''}
-                    />
-                  </button>
 
                   <button
                     type="button"
@@ -1671,16 +1640,15 @@ export function ProvidersSettingsSection({
                                 },
                               });
                             }}
+                            onBlur={() => void refreshSingleProvider(p.id)}
+                            onKeyDown={(ev) => {
+                              if (ev.key === 'Enter') {
+                                void refreshSingleProvider(p.id);
+                              }
+                            }}
                             placeholder={p.binaryPath ?? `Auto-detect ${p.id} on PATH`}
                             className="flex-1 h-8 px-3 rounded-xl glass-well font-mono text-xs text-[var(--foreground)] focus:outline-none"
                           />
-                          <button
-                            type="button"
-                            onClick={() => void handleRefreshSingle(p.id)}
-                            className="h-8 px-3 rounded-xl glass-pill text-xs text-[var(--foreground)]"
-                          >
-                            Detect
-                          </button>
                         </div>
                       )}
 

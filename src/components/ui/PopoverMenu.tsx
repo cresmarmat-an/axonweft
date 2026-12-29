@@ -151,7 +151,7 @@ export function PopoverMenu({
         top: coords ? `${coords.top}px` : '-9999px',
         minWidth: `${minWidth}px`,
       }}
-      className="fixed z-[80] max-w-[340px] rounded-2xl glass-popover overflow-hidden animate-popover-in"
+      className="fixed z-[110] max-w-[340px] rounded-2xl glass-popover overflow-hidden animate-popover-in"
     >
       {searchable && (
         <div className="px-3 py-2 flex items-center gap-2 bg-white/[0.03]">

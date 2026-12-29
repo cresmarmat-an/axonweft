@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use chrono::Utc;
@@ -6,8 +7,8 @@ use crate::error::AxonResult;
 use crate::security::{app_config_dir, canonicalize_root};
 use crate::storage::{atomic_write_bytes, axonweft_dir, ensure_axonweft_dir};
 use crate::types::{
-    MemoryDecision, MemoryTaskItem, MemoryTurnDigest, PersonalMemory, PinnedDoc, PlanTaskEntry,
-    ProjectMemory, CURRENT_SCHEMA_VERSION,
+    MemoryDecision, MemoryNodePosition, MemoryTaskItem, MemoryTurnDigest, PersonalMemory,
+    PinnedDoc, PlanTaskEntry, ProjectMemory, CURRENT_SCHEMA_VERSION,
 };
 
 const PERSONAL_MEMORY_FILE: &str = "personal_memory.json";
@@ -16,6 +17,8 @@ const DOCS_DIR: &str = "docs";
 const MEMORY_DIR: &str = "memory";
 const MEMORY_JSON_FILE: &str = "project_memory.json";
 const MEMORY_MD_FILE: &str = "MEMORY.md";
+const MEMORY_GRAPH_LAYOUT_FILE: &str = "graph_layout.json";
+const MAX_MEMORY_LAYOUT_NODES: usize = 2000;
 const MAX_RECENT_TURNS: usize = 150;
 const MAX_DECISIONS: usize = 500;
 const MAX_TASKS: usize = 500;
@@ -1083,6 +1086,69 @@ pub fn read_pinned_doc_text(root: &Path, id: &str) -> Option<String> {
     fs::read_to_string(axonweft_dir(&canonical).join(DOCS_DIR).join(format!("{safe_id}.md"))).ok()
 }
 
+/*
+    Load custom Memory Graph node coordinates saved under
+    .axonweft/memory/graph_layout.json, dropping any invalid non-finite entries.
+*/
+pub fn load_memory_graph_layout(root: &Path) -> AxonResult<BTreeMap<String, MemoryNodePosition>> {
+    let canonical = canonicalize_root(root)?;
+    let path = memory_dir(&canonical).join(MEMORY_GRAPH_LAYOUT_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let raw = fs::read_to_string(&path)?;
+    let parsed = serde_json::from_str::<BTreeMap<String, MemoryNodePosition>>(&raw)
+        .unwrap_or_default();
+    let mut clean = BTreeMap::new();
+    for (id, pos) in parsed {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !pos.x.is_finite() || !pos.y.is_finite() {
+            continue;
+        }
+        clean.insert(trimmed.to_string(), pos);
+        if clean.len() >= MAX_MEMORY_LAYOUT_NODES {
+            break;
+        }
+    }
+    Ok(clean)
+}
+
+/*
+    Atomically persist custom Memory Graph node positions into
+    .axonweft/memory/graph_layout.json.
+*/
+pub fn save_memory_graph_layout(
+    root: &Path,
+    positions: &BTreeMap<String, MemoryNodePosition>,
+) -> AxonResult<()> {
+    let canonical = canonicalize_root(root)?;
+    let _ = ensure_axonweft_dir(&canonical)?;
+    let dir = memory_dir(&canonical);
+    fs::create_dir_all(&dir)?;
+
+    let mut clean = BTreeMap::new();
+    for (id, pos) in positions {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !pos.x.is_finite() || !pos.y.is_finite() {
+            continue;
+        }
+        clean.insert(
+            trimmed.to_string(),
+            MemoryNodePosition {
+                x: (pos.x * 10.0).round() / 10.0,
+                y: (pos.y * 10.0).round() / 10.0,
+            },
+        );
+        if clean.len() >= MAX_MEMORY_LAYOUT_NODES {
+            break;
+        }
+    }
+
+    let bytes = serde_json::to_vec_pretty(&clean)?;
+    atomic_write_bytes(&dir.join(MEMORY_GRAPH_LAYOUT_FILE), &bytes)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,5 +1256,40 @@ mod tests {
         .expect("replace");
         assert_eq!(replaced.tasks.len(), 1);
         assert_eq!(replaced.tasks[0].status, "done");
+    }
+
+    #[test]
+    fn persists_and_loads_memory_graph_layout() {
+        let dir = tempdir().expect("tempdir");
+        let empty = load_memory_graph_layout(dir.path()).expect("empty layout");
+        assert!(empty.is_empty());
+
+        let mut layout = BTreeMap::new();
+        layout.insert(
+            "file:src/app.tsx".to_string(),
+            MemoryNodePosition { x: 142.34, y: -88.76 },
+        );
+        layout.insert(
+            "decision:d1".to_string(),
+            MemoryNodePosition { x: -210.0, y: 64.5 },
+        );
+        layout.insert(
+            "invalid-nan".to_string(),
+            MemoryNodePosition { x: f64::NAN, y: 12.0 },
+        );
+
+        save_memory_graph_layout(dir.path(), &layout).expect("save layout");
+        assert!(dir.path().join(".axonweft/memory/graph_layout.json").is_file());
+
+        let loaded = load_memory_graph_layout(dir.path()).expect("load layout");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            loaded.get("file:src/app.tsx"),
+            Some(&MemoryNodePosition { x: 142.3, y: -88.8 })
+        );
+        assert_eq!(
+            loaded.get("decision:d1"),
+            Some(&MemoryNodePosition { x: -210.0, y: 64.5 })
+        );
     }
 }

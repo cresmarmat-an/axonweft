@@ -1239,6 +1239,20 @@ svg.react-flow__connectionline {
   }
 }
 
+@keyframes memory-wire-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.memory-wire-active {
+  stroke-dasharray: 7 5;
+  animation: memory-wire-flow 1.35s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-in,
   .animate-drawer-in,
@@ -1248,7 +1262,8 @@ svg.react-flow__connectionline {
   .animate-popover-in,
   .animate-palette-drop,
   .dock-track-glide,
-  .rail-tile-motion {
+  .rail-tile-motion,
+  .memory-wire-active {
     animation: none !important;
     transition: none !important;
   }

@@ -84,7 +84,7 @@ export function QuotaLimitModal() {
       role="dialog"
       aria-modal="true"
       aria-label="Usage Limit Reached"
-      className="fixed inset-0 z-[75] bg-[var(--backdrop)] backdrop-blur-md flex items-center justify-center p-4 animate-backdrop-in"
+      className="fixed inset-0 z-[90] bg-black/42 backdrop-blur-md flex items-center justify-center p-4 animate-backdrop-in"
     >
       <div className="w-full max-w-[540px] rounded-[var(--radius-lg)] glass-modal overflow-hidden animate-modal-in">
         <div className="px-5 py-4 bg-white/[0.025] shadow-[0_6px_18px_-8px_rgba(0,2,12,0.55)] flex items-start justify-between gap-3">

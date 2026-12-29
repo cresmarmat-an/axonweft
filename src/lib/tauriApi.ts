@@ -48,6 +48,7 @@ import type {
   McpProbeResult,
   McpServerConfig,
   MediaFilePayload,
+  MemoryNodePosition,
   MissionRecord,
   NodeDriftBadge,
   NodeStateEvent,
@@ -108,6 +109,19 @@ export async function pickFolderDialog(): Promise<string | null> {
     title: 'Select Project Folder',
   });
   return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickAnyFilesDialog(
+  title = 'Select Any File to Tag'
+): Promise<string[]> {
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title,
+  });
+  if (typeof selected === 'string') return [selected];
+  if (Array.isArray(selected)) return selected;
+  return [];
 }
 
 export async function pickExternalFilesDialog(
@@ -498,7 +512,51 @@ export const tauriApi = {
     role: string;
     task: string;
     fileScope?: string[];
-  }) => invoke<SubagentRunSummary>('spawn_subagent_turn', params),
+    agentId?: string | null;
+  }) =>
+    invoke<SubagentRunSummary>('spawn_subagent_turn', {
+      folderPath: params.folderPath,
+      provider: params.provider,
+      model: params.model,
+      role: params.role,
+      task: params.task,
+      fileScope: params.fileScope,
+      agentId: params.agentId ?? null,
+    }),
+
+  loadMemoryGraphLayout: async (
+    folderPath: string
+  ): Promise<Record<string, MemoryNodePosition>> => {
+    if (typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)) {
+      try {
+        const raw = window.localStorage.getItem(`axonweft.memoryLayout.${folderPath}`);
+        return raw ? (JSON.parse(raw) as Record<string, MemoryNodePosition>) : {};
+      } catch {
+        return {};
+      }
+    }
+    return invoke<Record<string, MemoryNodePosition>>('load_memory_graph_layout', {
+      folderPath,
+    });
+  },
+
+  saveMemoryGraphLayout: async (
+    folderPath: string,
+    positions: Record<string, MemoryNodePosition>
+  ): Promise<void> => {
+    if (typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)) {
+      try {
+        window.localStorage.setItem(
+          `axonweft.memoryLayout.${folderPath}`,
+          JSON.stringify(positions)
+        );
+      } catch {
+        // Ignore browser storage quota errors in preview mode.
+      }
+      return;
+    }
+    return invoke<void>('save_memory_graph_layout', { folderPath, positions });
+  },
 
   executeFlowRun: (params: {
     folderPath: string;
@@ -1013,6 +1071,9 @@ export const tauriApi = {
 
   onFilesChanged: (handler: (rootPath: string) => void): Promise<UnlistenFn> =>
     safeListen<string>('workspace://files-changed', handler),
+
+  onWorkspaceStateChanged: (handler: (rootPath: string) => void): Promise<UnlistenFn> =>
+    safeListen<string>('workspace://state-changed', handler),
 
   onMemoryUpdated: (handler: (memory: ProjectMemory) => void): Promise<UnlistenFn> =>
     safeListen<ProjectMemory>('workspace://memory-updated', handler),

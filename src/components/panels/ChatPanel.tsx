@@ -111,7 +111,7 @@ interface SlashCommandItem {
 const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/worktree', label: 'Start Isolated Git Worktree for this Chat', hint: 'Sandbox' },
   { cmd: '/snip', label: 'Capture & Annotate Screen Screenshot to Chat', hint: 'Vision' },
-  { cmd: '/agent', label: 'Launch Cross-CLI Subagent (/agent cli:model task)', hint: 'Subagent' },
+  { cmd: '/agent', label: 'Run a focused side task on any AI model or Custom Agent', hint: 'Side Task' },
   { cmd: '/memory', label: 'Open Shared Project Memory Panel', hint: 'Ctrl+7' },
   { cmd: '/canvas', label: 'Open Multi-Canvas Workflows Panel', hint: 'Ctrl+1' },
   { cmd: '/continue', label: 'Continue Paused or Quota-Limited Turn', hint: 'Resume' },
@@ -700,11 +700,11 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
   const dur = formatDurationMs(agent.durationMs);
 
   return (
-    <div className="rounded-xl bg-[var(--background)] border border-[var(--card-border)] overflow-hidden text-xs">
+    <div className="rounded-[var(--radius-md)] glass-card overflow-hidden text-xs">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-card/50 transition-colors"
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-white/[0.04] transition-colors"
       >
         <div className="flex items-center gap-2 min-w-0">
           {running ? (
@@ -713,12 +713,17 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
             <Bot
               size={12}
               strokeWidth={1.75}
-              className={failed ? 'text-[var(--error)] shrink-0' : 'text-[var(--foreground)] shrink-0'}
+              className={failed ? 'text-[var(--error)] shrink-0' : 'text-[var(--accent)] shrink-0'}
             />
           )}
-          <span className="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[10px] uppercase text-[var(--muted-foreground)] shrink-0">
+          <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-well font-mono text-[10px] uppercase text-[var(--muted-foreground)] shrink-0">
             {agent.role}
           </span>
+          {agent.agentName && (
+            <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-pill text-[10.5px] font-medium text-[var(--foreground)] shrink-0">
+              {agent.agentName}
+            </span>
+          )}
           <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--foreground)] truncate">
             <ProviderIcon providerId={agent.provider} size={11} />
             <span className="truncate">
@@ -744,7 +749,7 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
       </button>
 
       {open && (
-        <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--border)] space-y-2">
+        <div className="px-3 pb-2.5 pt-2 bg-black/[0.14] space-y-2">
           <div className="text-[11px] text-[var(--muted-foreground)]">
             <span className="font-mono text-foreground/80">Task:</span> {agent.task}
           </div>
@@ -760,7 +765,7 @@ function SubagentSegmentCard({ agent }: { agent: SubagentRunSummary }) {
                   key={fp}
                   type="button"
                   onClick={() => void openMediaOrFile(fp, true)}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] font-mono text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] glass-pill font-mono text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
                   <FileCode2 size={10} strokeWidth={1.75} />
                   <span className="truncate max-w-[180px]">{fp}</span>
@@ -983,10 +988,10 @@ function TurnContinuationCard({
       {(isQuota || isPowerLoss) && isLastMessage && (
         <div className="text-[11px] text-foreground/85 leading-relaxed">
           {switchedSelection
-            ? `Ready to continue seamlessly with ${activeProviderName} / ${activeModel}. Completed stages, tool results, and shared memory are preserved.`
+            ? `Ready to continue with ${activeProviderName} / ${activeModel}. Completed stages, tool results, and shared memory are preserved.`
             : isPowerLoss
-              ? 'Workspace progress and shared memory are preserved. Click Continue to pick up seamlessly where it stopped, or switch CLI/model.'
-              : 'Progress and provider session state are preserved. Continue here after reset, or switch CLI/model now to keep going seamlessly.'}
+              ? 'Workspace progress and shared memory are preserved. Click Continue to pick up where it stopped, or switch to another model.'
+              : 'Progress and provider session state are preserved. Continue here after reset, or switch to another model now.'}
         </div>
       )}
 
@@ -1009,9 +1014,9 @@ function TurnContinuationCard({
           <button
             type="button"
             onClick={onSwitchModel}
-            className="h-7 px-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] hover:border-[var(--muted-foreground)] text-xs text-[var(--foreground)] transition-colors btn-tactile"
+            className="h-7 px-2.5 rounded-lg glass-pill text-xs text-[var(--foreground)] transition-colors btn-tactile"
           >
-            Switch CLI / Model
+            Switch Model
           </button>
           {canUndo && (
             <button
@@ -1451,12 +1456,16 @@ export function ChatPanel() {
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
   const prevRunningRef = useRef(isRunning);
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
-  const [subagentAgentKey, setSubagentAgentKey] = useState('');
+  const [sideTaskTargetOpen, setSideTaskTargetOpen] = useState(false);
+  const [sideTaskTarget, setSideTaskTarget] = useState<
+    { kind: 'agent'; agentId: string } | { kind: 'model'; provider: string; model: string } | null
+  >(null);
   const [subagentRole, setSubagentRole] = useState<'explore' | 'plan' | 'code' | 'review'>('explore');
   const [subagentTask, setSubagentTask] = useState('');
   const [changesExpanded, setChangesExpanded] = useState(false);
 
   const modelRef = useRef<HTMLButtonElement>(null);
+  const sideTaskTargetRef = useRef<HTMLButtonElement>(null);
   const optionsRef = useRef<HTMLButtonElement>(null);
   const chatActionsRef = useRef<HTMLButtonElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
@@ -1612,9 +1621,8 @@ export function ChatPanel() {
   const runSlashCommand = useCallback(
     (cmd: string) => {
       if (cmd === '/agent') {
-        const first = availableAgentsList[0];
-        setInput(first ? `/agent ${first.key} ` : '/agent claude:model ');
-        composerRef.current?.focus();
+        setInput('');
+        setSubagentModalOpen(true);
         return;
       }
       const customTpl = (globalConfig?.promptTemplates ?? []).find(
@@ -1692,7 +1700,7 @@ export function ChatPanel() {
 
   /*
       Wrap or insert Markdown syntax around the current selection in the chat
-      composer while preserving cursor focus for seamless .md authoring.
+      composer while preserving cursor focus during .md authoring.
   */
   const applyMarkdownFormat = (
     prefix: string,
@@ -2145,7 +2153,7 @@ export function ChatPanel() {
             items: [
               {
                 id: 'no-connected-cli',
-                label: 'No connected CLI models - click to configure',
+                label: 'No AI models connected - click to set up CLI, Local AI, or API',
                 statusDot: 'warn' as const,
                 onSelect: () => openSettings('providers'),
               },
@@ -2224,13 +2232,197 @@ export function ChatPanel() {
         },
         {
           id: 'manage-providers',
-          label: 'Manage Connected CLIs...',
+          label: 'Manage AI Providers & Local Models...',
           icon: <Settings size={12} strokeWidth={1.75} />,
           onSelect: () => openSettings('providers'),
         },
       ],
     },
   ];
+
+  const resolvedSideTaskTarget = useMemo(() => {
+    const providerBadgeFor = (providerId: string): string => {
+      if (providerId === 'local_ai') return 'Local AI';
+      if (providerId === 'direct_api' || providerId.startsWith('api-')) return 'API Key';
+      if (providerId.startsWith('custom-')) return 'Custom CLI';
+      return 'CLI';
+    };
+
+    if (sideTaskTarget?.kind === 'agent') {
+      const persona = agentPersonas.find((a) => a.id === sideTaskTarget.agentId);
+      if (persona) {
+        const prov = persona.providerId || activeProviderId;
+        const mod = persona.model || activeModel || '';
+        return {
+          kind: 'agent' as const,
+          agentId: persona.id,
+          label: persona.name,
+          badge: 'Custom Agent',
+          provider: prov,
+          model: mod,
+          color: persona.color || '#38bdf8',
+          ready: Boolean(prov && mod),
+        };
+      }
+    }
+
+    if (sideTaskTarget?.kind === 'model') {
+      const provObj = connectedProviders.find((p) => p.id === sideTaskTarget.provider);
+      if (provObj) {
+        return {
+          kind: 'model' as const,
+          agentId: null,
+          label: `${provObj.shortName} / ${sideTaskTarget.model}`,
+          badge: providerBadgeFor(provObj.id),
+          provider: provObj.id,
+          model: sideTaskTarget.model,
+          color: null,
+          ready: true,
+        };
+      }
+    }
+
+    if (activeProviderId && activeModel) {
+      return {
+        kind: 'model' as const,
+        agentId: null,
+        label: `${activeProviderName} / ${activeModel}`,
+        badge: providerBadgeFor(activeProviderId),
+        provider: activeProviderId,
+        model: activeModel,
+        color: null,
+        ready: true,
+      };
+    }
+
+    const first = availableAgentsList[0];
+    if (first) {
+      return {
+        kind: 'model' as const,
+        agentId: null,
+        label: `${first.providerName} / ${first.model}`,
+        badge: providerBadgeFor(first.provider),
+        provider: first.provider,
+        model: first.model,
+        color: null,
+        ready: true,
+      };
+    }
+
+    return null;
+  }, [
+    sideTaskTarget,
+    agentPersonas,
+    connectedProviders,
+    activeProviderId,
+    activeProviderName,
+    activeModel,
+    availableAgentsList,
+  ]);
+
+  const sideTaskTargetSections: PopoverSection[] = useMemo(
+    () => [
+      ...(agentPersonas.length > 0
+        ? [
+            {
+              title: 'Custom Agents',
+              items: agentPersonas.map((ap) => {
+                const effModel = ap.model || activeModel || 'active model';
+                return {
+                  id: `side-agent:${ap.id}`,
+                  label: ap.name,
+                  hint: ap.role,
+                  description: ap.providerId ? `${ap.providerId} / ${effModel}` : effModel,
+                  icon: (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: ap.color || '#38bdf8' }}
+                    />
+                  ),
+                  active:
+                    resolvedSideTaskTarget?.kind === 'agent' &&
+                    resolvedSideTaskTarget.agentId === ap.id,
+                  onSelect: () => setSideTaskTarget({ kind: 'agent', agentId: ap.id }),
+                };
+              }),
+            },
+          ]
+        : []),
+      ...connectedProviders.map((p) => ({
+        title: `${p.name} (${p.models.length})`,
+        items: p.models.map((m) => ({
+          id: `side-model:${p.id}:${m}`,
+          label: m,
+          icon: <ProviderIcon providerId={p.id} size={12} />,
+          statusDot: 'ready' as const,
+          active:
+            resolvedSideTaskTarget?.kind === 'model' &&
+            resolvedSideTaskTarget.provider === p.id &&
+            resolvedSideTaskTarget.model === m,
+          onSelect: () => setSideTaskTarget({ kind: 'model', provider: p.id, model: m }),
+        })),
+      })),
+      {
+        items: [
+          {
+            id: 'side-connect-provider',
+            label: 'Connect AI Provider or Local Model...',
+            icon: <Settings size={12} strokeWidth={1.75} />,
+            onSelect: () => {
+              setSideTaskTargetOpen(false);
+              openSettings('providers');
+            },
+          },
+        ],
+      },
+    ],
+    [agentPersonas, connectedProviders, activeModel, resolvedSideTaskTarget, openSettings]
+  );
+
+  const sideTaskModeMeta: Record<
+    'explore' | 'plan' | 'review' | 'code',
+    { label: string; writeAccess: boolean; scopeText: string; placeholder: string }
+  > = {
+    explore: {
+      label: 'Explore',
+      writeAccess: false,
+      scopeText: 'Read-only: inspects files and reports findings without editing code',
+      placeholder: 'What should this side agent find or explain in the codebase?',
+    },
+    plan: {
+      label: 'Plan',
+      writeAccess: false,
+      scopeText: 'Read-only: designs an architecture or refactor plan without editing code',
+      placeholder: 'What feature or refactor should this side agent plan?',
+    },
+    review: {
+      label: 'Review',
+      writeAccess: false,
+      scopeText: 'Read-only: audits files or diffs for bugs and risks without editing code',
+      placeholder: 'What files or changes should this side agent audit for bugs?',
+    },
+    code: {
+      label: 'Code',
+      writeAccess: true,
+      scopeText: 'Write access: edits workspace files and verifies its own changes',
+      placeholder: 'What focused edit or fix should this side agent implement?',
+    },
+  };
+
+  const launchCurrentSideTask = () => {
+    const taskBody = subagentTask.trim();
+    if (!taskBody || !resolvedSideTaskTarget || !resolvedSideTaskTarget.ready) return;
+    setSubagentTask('');
+    setSubagentModalOpen(false);
+    void launchSubagentDirect(
+      resolvedSideTaskTarget.provider,
+      resolvedSideTaskTarget.model,
+      subagentRole,
+      taskBody,
+      [],
+      resolvedSideTaskTarget.agentId
+    );
+  };
 
   useEffect(() => {
     const wasRunning = prevRunningRef.current;
@@ -2263,15 +2455,28 @@ export function ChatPanel() {
       /^\/agent\s+([^\s:]+)(?::([^\s]+))?(?:\s+--role\s+(explore|plan|code|review))?\s+([\s\S]+)$/i
     );
     if (agentMatch) {
-      const [, prov, mdl, roleFlag, taskBody] = agentMatch;
-      const targetProv = providers.find((p) => p.id.toLowerCase() === prov.toLowerCase());
-      const resolvedProv = targetProv?.id ?? prov;
-      const resolvedModel = mdl || targetProv?.models[0] || '';
+      const [, rawTarget, mdl, roleFlag, taskBody] = agentMatch;
+      const matchedPersona = agentPersonas.find(
+        (a) =>
+          a.id.toLowerCase() === rawTarget.toLowerCase() ||
+          a.name.toLowerCase() === rawTarget.toLowerCase()
+      );
+      const targetProv = providers.find((p) => p.id.toLowerCase() === rawTarget.toLowerCase());
+      const resolvedProv = matchedPersona?.providerId || targetProv?.id || activeProviderId || rawTarget;
+      const resolvedModel =
+        mdl || matchedPersona?.model || targetProv?.models[0] || activeModel || '';
       setInput('');
       setComposerMode('write');
       stickToBottomRef.current = true;
       setIsNearBottom(true);
-      void launchSubagentDirect(resolvedProv, resolvedModel, roleFlag || 'code', taskBody);
+      void launchSubagentDirect(
+        resolvedProv,
+        resolvedModel,
+        roleFlag || 'code',
+        taskBody,
+        [],
+        matchedPersona?.id ?? null
+      );
       return;
     }
     const exactSlash = SLASH_COMMANDS.find((item) => item.cmd === trimmed.toLowerCase());
@@ -2710,46 +2915,102 @@ export function ChatPanel() {
           <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-transparent overflow-hidden">
 
       {subagentModalOpen && (
-        <div className="mx-3 mt-2 px-3.5 py-3 rounded-2xl glass-card space-y-2 text-xs shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-[var(--foreground)] inline-flex items-center gap-1.5">
-              <Bot size={12} strokeWidth={1.75} className="text-[var(--accent)]" />
-              <span>Launch Cross-CLI Subagent</span>
-            </span>
+        <div
+          data-side-task-card="true"
+          className="mx-3 mt-2.5 p-3.5 rounded-[var(--radius-lg)] glass-card space-y-2.5 text-xs shrink-0 animate-popover-in"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Bot size={13} strokeWidth={1.85} className="text-[var(--accent)] shrink-0" />
+                <span className="font-semibold text-[var(--foreground)]">
+                  Run Focused Side Task
+                </span>
+                <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-well font-mono text-[9.5px] text-[var(--muted-foreground)]">
+                  Shared Memory
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--muted-foreground)] leading-snug">
+                Run a one-off task on any connected AI model, Local AI, API key, or Custom Agent without changing your main chat.
+              </p>
+            </div>
             <button
               type="button"
+              aria-label="Close side task panel"
               onClick={() => setSubagentModalOpen(false)}
-              className="h-5 w-5 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              className="h-6 w-6 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0"
             >
-              <X size={11} strokeWidth={1.75} />
+              <X size={12} strokeWidth={1.75} />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-1.5">
-            <select
-              value={subagentAgentKey || availableAgentsList[0]?.key || ''}
-              onChange={(ev) => setSubagentAgentKey(ev.target.value)}
-              className="h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] font-mono text-[11px] text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              ref={sideTaskTargetRef}
+              type="button"
+              onClick={() => setSideTaskTargetOpen((o) => !o)}
+              className="h-8 px-2.5 rounded-[var(--radius-sm)] glass-pill flex items-center gap-2 text-xs text-[var(--foreground)] min-w-0 flex-1 sm:max-w-[320px]"
             >
-              {availableAgentsList.map((a) => (
-                <option key={a.key} value={a.key}>
-                  {a.providerName} / {a.model}
-                </option>
-              ))}
-            </select>
-            <select
-              value={subagentRole}
-              onChange={(ev) =>
-                setSubagentRole(ev.target.value as 'explore' | 'plan' | 'code' | 'review')
-              }
-              className="h-7 px-2 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-[11px] text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)] capitalize"
-            >
-              <option value="explore">Explore</option>
-              <option value="plan">Plan</option>
-              <option value="code">Code</option>
-              <option value="review">Review</option>
-            </select>
+              <span className="shrink-0 flex items-center">
+                {resolvedSideTaskTarget?.kind === 'agent' ? (
+                  <Bot
+                    size={12}
+                    style={{ color: resolvedSideTaskTarget.color || 'var(--accent)' }}
+                  />
+                ) : resolvedSideTaskTarget ? (
+                  <ProviderIcon providerId={resolvedSideTaskTarget.provider} size={12} />
+                ) : (
+                  <Settings size={12} className="text-[var(--muted-foreground)]" />
+                )}
+              </span>
+              <span className="font-medium truncate">
+                {resolvedSideTaskTarget?.label ?? 'Select Model or Agent'}
+              </span>
+              {resolvedSideTaskTarget && (
+                <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-well font-mono text-[9.5px] text-[var(--muted-foreground)] shrink-0">
+                  {resolvedSideTaskTarget.badge}
+                </span>
+              )}
+              <ChevronDown
+                size={11}
+                strokeWidth={1.75}
+                className="text-[var(--muted-foreground)] ml-auto shrink-0"
+              />
+            </button>
+
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-[var(--radius-sm)] glass-well shrink-0">
+              {(['explore', 'plan', 'review', 'code'] as const).map((mode) => {
+                const active = subagentRole === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setSubagentRole(mode)}
+                    className={`h-7 px-2.5 rounded-[var(--radius-xs)] text-[11px] transition-all ${
+                      active
+                        ? 'glass-pill text-[var(--foreground)] font-medium'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    {sideTaskModeMeta[mode].label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+
+          <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--muted-foreground)]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                sideTaskModeMeta[subagentRole].writeAccess
+                  ? 'bg-[var(--warning)]'
+                  : 'bg-[var(--success)]'
+              }`}
+            />
+            <span>{sideTaskModeMeta[subagentRole].scopeText}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
             <input
               autoFocus
               type="text"
@@ -2758,35 +3019,23 @@ export function ChatPanel() {
               onKeyDown={(ev) => {
                 if (ev.key === 'Enter' && subagentTask.trim()) {
                   ev.preventDefault();
-                  const chosen =
-                    availableAgentsList.find((a) => a.key === subagentAgentKey) ??
-                    availableAgentsList[0];
-                  if (!chosen) return;
-                  const taskBody = subagentTask.trim();
-                  setSubagentTask('');
+                  launchCurrentSideTask();
+                } else if (ev.key === 'Escape') {
+                  ev.preventDefault();
                   setSubagentModalOpen(false);
-                  void launchSubagentDirect(chosen.provider, chosen.model, subagentRole, taskBody);
                 }
               }}
-              placeholder="Delegate focused task (shared memory stays synced)..."
-              className="flex-1 h-7 px-2.5 rounded-md bg-[var(--background)] border border-[var(--card-border)] text-xs text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
+              placeholder={sideTaskModeMeta[subagentRole].placeholder}
+              className="flex-1 min-w-0 h-8 px-3 rounded-[var(--radius-sm)] glass-well text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none focus:outline-none"
             />
             <button
               type="button"
-              disabled={!subagentTask.trim() || availableAgentsList.length === 0}
-              onClick={() => {
-                const chosen =
-                  availableAgentsList.find((a) => a.key === subagentAgentKey) ??
-                  availableAgentsList[0];
-                if (!chosen || !subagentTask.trim()) return;
-                const taskBody = subagentTask.trim();
-                setSubagentTask('');
-                setSubagentModalOpen(false);
-                void launchSubagentDirect(chosen.provider, chosen.model, subagentRole, taskBody);
-              }}
-              className="h-7 px-2.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium disabled:opacity-35 shrink-0"
+              disabled={!subagentTask.trim() || !resolvedSideTaskTarget?.ready}
+              onClick={launchCurrentSideTask}
+              className="h-8 px-3 rounded-[var(--radius-sm)] glass-gem text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-35 shrink-0"
             >
-              Run
+              <Play size={11} strokeWidth={2} />
+              <span>Run Task</span>
             </button>
           </div>
         </div>
@@ -4241,10 +4490,20 @@ export function ChatPanel() {
         anchorRef={modelRef}
         onClose={() => setModelOpen(false)}
         searchable
-        searchPlaceholder="Filter connected CLI models..."
+        searchPlaceholder="Filter models, Local AI, APIs & agents..."
         preferAbove
         minWidth={264}
         sections={modelSections}
+      />
+
+      <PopoverMenu
+        open={sideTaskTargetOpen}
+        anchorRef={sideTaskTargetRef}
+        onClose={() => setSideTaskTargetOpen(false)}
+        searchable
+        searchPlaceholder="Search Custom Agents, CLIs, Local AI & API keys..."
+        minWidth={286}
+        sections={sideTaskTargetSections}
       />
 
       <PopoverMenu
@@ -4333,22 +4592,15 @@ export function ChatPanel() {
           {
             title: 'Session Actions',
             items: [
-              ...(availableAgentsList.length > 0
-                ? [
-                    {
-                      id: 'launch-subagent',
-                      label: 'Launch Subagent',
-                      hint: 'Parallel',
-                      disabled: isRunning,
-                      onSelect: () => {
-                        if (!subagentAgentKey && availableAgentsList[0]) {
-                          setSubagentAgentKey(availableAgentsList[0].key);
-                        }
-                        setSubagentModalOpen((o) => !o);
-                      },
-                    },
-                  ]
-                : []),
+              {
+                id: 'launch-subagent',
+                label: 'Run Side Task...',
+                hint: 'Any Model',
+                disabled: isRunning,
+                onSelect: () => {
+                  setSubagentModalOpen((o) => !o);
+                },
+              },
               {
                 id: 'compact-session',
                 label: 'Compact Context',
@@ -4396,7 +4648,7 @@ export function ChatPanel() {
                           : plusMenuView === 'workflows'
                             ? 'Tag Workflow Canvases'
                             : plusMenuView === 'agents'
-                              ? 'Pin Cross-CLI Subagents'
+                              ? 'Pin Helper Models'
                               : 'Tag Canvas Nodes'}
                     </span>
                   </button>
@@ -4634,7 +4886,7 @@ export function ChatPanel() {
                 >
                   <span className="flex items-center gap-2 text-[var(--foreground)]">
                     <Bot size={13} strokeWidth={1.75} className="text-violet-400 shrink-0" />
-                    <span>Pin Cross-CLI Subagents</span>
+                    <span>Pin Helper Models</span>
                   </span>
                   <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--muted-foreground)]">
                     <span>
@@ -4798,7 +5050,7 @@ export function ChatPanel() {
                 {showAgentsList && filteredAgents.length > 0 && (
                   <div className="space-y-0.5">
                     <div className="px-2 py-0.5 text-[10px] font-mono uppercase text-[var(--muted-foreground)]">
-                      Cross-CLI Collaborator Models
+                      Connected Collaborator Models (CLI, Local &amp; API)
                     </div>
                     {filteredAgents.map((ag) => {
                       const checked = pinnedAgents.includes(ag.key);

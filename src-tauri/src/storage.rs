@@ -191,7 +191,7 @@ fn sanitize_workflow_id(id: &str) -> String {
 }
 
 /*
-    Load all named Canvas workflows from .axonweft/workflows/, seamlessly
+    Load all named Canvas workflows from .axonweft/workflows/, automatically
     migrating legacy .axonweft/graph.json as "Main Workflow" on first load.
 */
 pub fn load_workflows(root: &Path) -> AxonResult<(Vec<WorkflowCanvas>, String)> {
@@ -737,7 +737,7 @@ pub fn reconcile_interrupted_state_on_open(
                     kind: "power_loss".to_string(),
                     provider,
                     model,
-                    detail: "Turn was interrupted before completion (power loss or unexpected exit). Click Continue to resume seamlessly from the current workspace state, or switch CLI / Model.".to_string(),
+                    detail: "Turn was interrupted before completion (power loss or unexpected exit). Click Continue to resume from the current workspace state, or switch to another model.".to_string(),
                     resets_at: None,
                     had_partial_output: had_partial,
                     is_flow_run: false,
