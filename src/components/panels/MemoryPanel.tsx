@@ -559,6 +559,7 @@ export function MemoryPanel() {
   const [tableQuery, setTableQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<MemoryTableFilter>('memories');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [addDrawerOpen, setAddDrawerOpen] = useState(false);
   const [inspectorTagPickerOpen, setInspectorTagPickerOpen] = useState(false);
   const [addKind, setAddKind] = useState<AddMemoryKind>('tag_file');
@@ -637,6 +638,10 @@ export function MemoryPanel() {
   useEffect(() => {
     nodeOverridesRef.current = nodeOverrides;
   }, [nodeOverrides]);
+
+  useEffect(() => {
+    setHoveredNodeId(null);
+  }, [memTab]);
 
   const schedulePersistLayout = useCallback(
     (nextOverrides: Record<string, MemoryNodePosition>) => {
@@ -965,6 +970,7 @@ export function MemoryPanel() {
       // Middle mouse button hold-drag pans the graph from anywhere (including over cards)
       ev.preventDefault();
       ev.currentTarget.setPointerCapture(ev.pointerId);
+      setHoveredNodeId(null);
       setPanAnimating(false);
       setIsPanning(true);
       dragStateRef.current = {
@@ -991,6 +997,7 @@ export function MemoryPanel() {
     ev.stopPropagation();
     svgRef.current?.setPointerCapture(ev.pointerId);
     userMovedCameraRef.current = true;
+    setHoveredNodeId(null);
     setPanAnimating(false);
     setSelectedNodeId(node.id);
     setAddDrawerOpen(false);
@@ -1595,9 +1602,16 @@ export function MemoryPanel() {
                     : matchedNodeIds !== null
                       ? matchedNodeIds.has(edge.source) || matchedNodeIds.has(edge.target)
                       : false;
+                const isHoverPreview = Boolean(
+                  !isHighlighted &&
+                    hoveredNodeId &&
+                    hoveredNodeId !== selectedNodeId &&
+                    (edge.source === hoveredNodeId || edge.target === hoveredNodeId)
+                );
                 const isDimmed =
-                  (focusNeighbors !== null && !isHighlighted) ||
-                  (focusNeighbors === null && matchedNodeIds !== null && !isHighlighted);
+                  !isHoverPreview &&
+                  ((focusNeighbors !== null && !isHighlighted) ||
+                    (focusNeighbors === null && matchedNodeIds !== null && !isHighlighted));
 
                 return (
                   <line
@@ -1612,10 +1626,13 @@ export function MemoryPanel() {
                         ? edge.relation === 'edited'
                           ? '#38bdf8'
                           : 'var(--accent)'
-                        : 'rgba(186, 206, 232, 0.25)'
+                        : isHoverPreview
+                          ? 'rgba(186, 224, 255, 0.72)'
+                          : 'rgba(186, 206, 232, 0.25)'
                     }
-                    strokeWidth={isHighlighted ? 1.85 : 1}
-                    strokeOpacity={isDimmed ? 0.08 : isHighlighted ? 0.92 : 0.45}
+                    strokeWidth={isHighlighted ? 1.85 : isHoverPreview ? 1.4 : 1}
+                    strokeOpacity={isDimmed ? 0.08 : isHighlighted ? 0.92 : isHoverPreview ? 0.78 : 0.45}
+                    style={{ transition: 'stroke 160ms ease, stroke-opacity 160ms ease, stroke-width 160ms ease' }}
                   />
                 );
               })}
@@ -1663,6 +1680,7 @@ export function MemoryPanel() {
               {/* Rich Visual Cards (Actual Images, Code Cards, Provider Icons, Agent Badges) */}
               {nodesWithPos.map((node) => {
                 const isSelected = selectedNodeId === node.id;
+                const isHovered = hoveredNodeId === node.id;
                 const isDropTarget = dropTargetNodeId === node.id;
                 const isInFocus = focusNeighbors ? focusNeighbors.has(node.id) : true;
                 const isMatched = matchedNodeIds ? matchedNodeIds.has(node.id) : true;
@@ -1683,20 +1701,31 @@ export function MemoryPanel() {
                   ? 'linear-gradient(180deg, rgba(24, 52, 86, 0.98) 0%, rgba(12, 30, 56, 0.98) 100%)'
                   : isSelected
                     ? 'linear-gradient(180deg, rgba(24, 42, 68, 0.98) 0%, rgba(12, 24, 44, 0.98) 100%)'
-                    : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
+                    : isHovered
+                      ? 'linear-gradient(180deg, rgba(22, 37, 60, 0.97) 0%, rgba(12, 23, 41, 0.98) 100%)'
+                      : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
                 const cardShadow = isDropTarget
                   ? '0 0 0 2px var(--accent), 0 12px 30px rgba(0, 2, 12, 0.78)'
                   : isSelected
                     ? `0 0 0 1.6px ${node.color}, 0 10px 26px rgba(0, 2, 12, 0.72)`
-                    : 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 2, 12, 0.52)';
+                    : isHovered
+                      ? `inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 1px ${node.color}58, 0 10px 22px rgba(0, 2, 12, 0.64)`
+                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 2, 12, 0.52)';
 
                 return (
                   <g
                     key={node.id}
                     data-mem-node={node.id}
                     data-mem-kind={node.kind}
+                    data-mem-hovered={isHovered ? 'true' : 'false'}
                     transform={`translate(${node.x}, ${node.y})`}
                     onPointerDown={(ev) => handleNodePointerDown(ev, node)}
+                    onMouseEnter={() => {
+                      if (!dragStateRef.current) setHoveredNodeId(node.id);
+                    }}
+                    onMouseLeave={() =>
+                      setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                    }
                     onDoubleClick={(ev) => {
                       ev.stopPropagation();
                       if (node.meta?.filePath) {
@@ -1705,7 +1734,10 @@ export function MemoryPanel() {
                       }
                     }}
                     className="cursor-pointer"
-                    style={{ opacity: dimmed ? 0.16 : 1, transition: 'opacity 220ms ease' }}
+                    style={{
+                      opacity: dimmed ? (isHovered ? 0.88 : 0.16) : 1,
+                      transition: 'opacity 200ms ease',
+                    }}
                   >
                     <foreignObject
                       x={-node.width / 2}
@@ -1721,6 +1753,12 @@ export function MemoryPanel() {
                           background: cardBg,
                           boxShadow: cardShadow,
                           borderRadius: 'var(--radius-sm)',
+                          transform:
+                            isHovered && !isSelected && !isDropTarget
+                              ? 'translateY(-1.5px) scale(1.018)'
+                              : 'translateY(0px) scale(1)',
+                          transition:
+                            'transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, background 180ms ease',
                         }}
                         className="w-full h-full overflow-hidden flex flex-col justify-between p-2 text-[var(--foreground)] select-none"
                       >
@@ -2017,6 +2055,7 @@ export function MemoryPanel() {
                 ) : (
                   filteredTableNodes.map((node) => {
                     const selected = selectedNodeId === node.id;
+                    const hovered = hoveredNodeId === node.id;
                     const meta = MEMORY_KIND_META[node.kind];
                     const rowImgUrl = node.meta?.filePath
                       ? imageUrls[node.meta.filePath.toLowerCase()]
@@ -2027,11 +2066,17 @@ export function MemoryPanel() {
                       <button
                         key={node.id}
                         type="button"
+                        onMouseEnter={() => setHoveredNodeId(node.id)}
+                        onMouseLeave={() =>
+                          setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                        }
                         onClick={() => focusNodeInGraph(node, true)}
-                        className={`w-full px-2 py-2 rounded-[var(--radius-sm)] grid grid-cols-[1fr_56px_30px] items-start gap-2 text-left transition-colors ${
+                        className={`w-full px-2 py-2 rounded-[var(--radius-sm)] grid grid-cols-[1fr_56px_30px] items-start gap-2 text-left transition-all duration-150 ${
                           selected
                             ? 'glass-pill text-[var(--foreground)]'
-                            : 'text-foreground/85'
+                            : hovered
+                              ? 'bg-white/[0.06] text-[var(--foreground)]'
+                              : 'text-foreground/85 hover:bg-white/[0.06] hover:text-[var(--foreground)]'
                         }`}
                       >
                         <div className="flex items-start gap-2 min-w-0">
