@@ -1,12 +1,12 @@
 {
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Windows desktop graphical-prompting and coding harness for local agent CLIs",
   "homepage": "https://github.com/cresmarmat-an/axonweft",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.4.2/Axonweft_0.4.2_x64-setup.exe#/setup.exe",
-      "hash": "4ea64593c4749d0811ffc34d7171ac6a172e727528b52b1243f3b56daadef812"
+      "url": "https://github.com/cresmarmat-an/axonweft/releases/download/v0.4.3/Axonweft_0.4.3_x64-setup.exe#/setup.exe",
+      "hash": "2b20c2a74003d6b53e8868b3d3e7862a1bc7c1c98b6e536910604cab74e53dab"
     }
   },
   "installer": {

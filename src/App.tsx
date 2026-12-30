@@ -52,6 +52,7 @@ export function App() {
   const refreshFiles = useWorkspaceStore((s) => s.refreshFiles);
   const refreshGitStatus = useWorkspaceStore((s) => s.refreshGitStatus);
   const refreshProjectMemory = useWorkspaceStore((s) => s.refreshProjectMemory);
+  const refreshRunManifests = useWorkspaceStore((s) => s.refreshRunManifests);
   const refreshPinnedFacts = useWorkspaceStore((s) => s.refreshPinnedFacts);
   const refreshPinnedDocs = useWorkspaceStore((s) => s.refreshPinnedDocs);
   const refreshAgentPersonas = useWorkspaceStore((s) => s.refreshAgentPersonas);
@@ -145,6 +146,7 @@ export function App() {
     bind(
       tauriApi.onWorkspaceStateChanged(() => {
         void refreshProjectMemory();
+        void refreshRunManifests();
         void refreshPinnedFacts();
         void refreshPinnedDocs();
         void refreshAgentPersonas();
@@ -206,6 +208,7 @@ export function App() {
     refreshFiles,
     refreshGitStatus,
     refreshProjectMemory,
+    refreshRunManifests,
     refreshPinnedFacts,
     refreshPinnedDocs,
     refreshAgentPersonas,

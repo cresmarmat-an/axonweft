@@ -1092,7 +1092,7 @@ function createStarterTemplateGraph(): FlowGraph {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initialized: false,
-  appVersion: '0.4.2',
+  appVersion: '0.4.3',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1220,7 +1220,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.2') : Promise.resolve('0.4.2'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.3') : Promise.resolve('0.4.3'),
       ]);
       if (globalConfig.layoutJson) {
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
@@ -1763,6 +1763,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         modelUsage: initialUsage,
         pendingAttachments: [],
         runs: loaded.runs,
+        runManifests: [],
         flowContinuation: loaded.flowContinuation ?? null,
         snapshots: loaded.snapshots,
         files: loaded.files,
@@ -1791,6 +1792,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshAgentPersonas(),
         get().refreshCustomTeams(),
         get().refreshSwarmRuns(),
+        get().refreshRunManifests(),
+        get().refreshPinnedFacts(),
+        get().refreshPinnedDocs(),
+        get().refreshPersonalMemory(),
         get().refreshWorktrees(),
         get().refreshMissions(),
         get().refreshLspStatus(),
