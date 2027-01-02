@@ -25,6 +25,7 @@ function formatParentPath(folderPath: string): string {
 export function StartScreen() {
   const globalConfig = useWorkspaceStore((s) => s.globalConfig);
   const providers = useWorkspaceStore((s) => s.providers);
+  const detectingProviders = useWorkspaceStore((s) => s.detectingProviders);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
   const updateState = useWorkspaceStore((s) => s.updateState);
   const openFolderPicker = useWorkspaceStore((s) => s.openFolderPicker);
@@ -234,7 +235,22 @@ export function StartScreen() {
               <div className="px-3 text-[11.5px] font-medium text-muted-foreground/75">
                 Recent Folders
               </div>
-              {recent.length === 0 ? (
+              {!globalConfig ? (
+                <div className="space-y-1">
+                  {[118, 96, 132, 108].map((w, idx) => (
+                    <div
+                      key={idx}
+                      className="px-3 py-2 rounded-[var(--radius-md)] bg-white/[0.02] flex items-center justify-between gap-4"
+                    >
+                      <div
+                        className="h-3.5 rounded-[var(--radius-sm)] skeleton-shimmer"
+                        style={{ width: `${w}px` }}
+                      />
+                      <div className="h-3 w-28 rounded-[var(--radius-sm)] skeleton-shimmer skeleton-shimmer-subtle" />
+                    </div>
+                  ))}
+                </div>
+              ) : recent.length === 0 ? (
                 <div className="px-3 py-2 text-[12px] text-muted-foreground/60">
                   No recent folders yet. Open a project folder to start.
                 </div>
@@ -292,7 +308,26 @@ export function StartScreen() {
                 </button>
               </div>
               <div className="space-y-0.5 max-h-[300px] overflow-y-auto hairline-scroll">
-                {enabledProviders.map((p) => {
+                {detectingProviders && enabledProviders.length === 0
+                  ? [104, 122, 92, 114].map((w, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-4 px-3 py-2 rounded-[var(--radius-md)] bg-white/[0.02]"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="h-4 w-4 rounded-[var(--radius-sm)] skeleton-shimmer shrink-0" />
+                          <div
+                            className="h-3.5 rounded-[var(--radius-sm)] skeleton-shimmer"
+                            style={{ width: `${w}px` }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="h-3 w-16 rounded-[var(--radius-sm)] skeleton-shimmer skeleton-shimmer-subtle" />
+                          <div className="h-2 w-2 rounded-full skeleton-shimmer" />
+                        </div>
+                      </div>
+                    ))
+                  : enabledProviders.map((p) => {
                   const ready = p.installed && p.authenticated && p.models.length > 0;
                   const needsSetup = p.installed && !ready;
                   const statusLabel = ready

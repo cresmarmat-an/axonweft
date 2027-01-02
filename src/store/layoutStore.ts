@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getCachedLayoutSnapshot } from '../lib/sessionPersistence';
 import type { PanelId, WorkspaceMode, ZoneId, ZoneMode } from '../types/domain';
 
 export const DOCK_ZONES: ZoneId[] = ['left', 'center', 'bottom', 'right'];
@@ -68,6 +69,8 @@ export interface DockLayoutSnapshot {
   zoneMode: Partial<Record<ZoneId, ZoneMode>>;
   colWeights: ColWeights3;
   rowWeights: RowWeights2;
+  maximizedPanel?: PanelId | null;
+  canvasDrawerTab?: CanvasDrawerTab;
 }
 
 export type PresetKey =
@@ -209,6 +212,7 @@ interface LayoutState extends DockLayoutSnapshot {
   draggingPanel: PanelId | null;
   resizingSash: boolean;
   maximizedPanel: PanelId | null;
+  focusedPanel: PanelId;
   canvasDrawerTab: CanvasDrawerTab;
   workspaceDrawerOpen: boolean;
   setWorkspaceMode: (mode: WorkspaceMode) => void;
@@ -216,6 +220,7 @@ interface LayoutState extends DockLayoutSnapshot {
   setWorkspaceDrawerOpen: (open: boolean) => void;
   togglePanel: (id: PanelId) => void;
   openPanel: (id: PanelId) => void;
+  focusPanel: (id: PanelId) => void;
   closePanel: (id: PanelId) => void;
   movePanelToZone: (id: PanelId, zone: ZoneId) => void;
   setActiveZoneTab: (zone: ZoneId, id: PanelId) => void;
@@ -256,6 +261,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   draggingPanel: null,
   resizingSash: false,
   maximizedPanel: null,
+  focusedPanel: 'canvas',
   canvasDrawerTab: null,
   workspaceDrawerOpen: false,
 
@@ -310,6 +316,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       set({
         panels: { ...state.panels, canvas: { ...cur, open: true } },
         activeZoneTab: { ...state.activeZoneTab, [cur.zone]: 'canvas' },
+        focusedPanel: 'canvas',
         maximizedPanel:
           state.maximizedPanel && state.maximizedPanel !== 'canvas'
             ? null
@@ -326,17 +333,23 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       [id]: { ...current, open: nextOpen },
       canvas: { ...state.panels.canvas, open: true },
     };
+    const nextZoneActive = nextOpen
+      ? id
+      : nextActiveForZone(panels, current.zone, state.activeZoneTab[current.zone] ?? null);
     const activeZoneTab = {
       ...state.activeZoneTab,
-      [current.zone]: nextOpen
-        ? id
-        : nextActiveForZone(panels, current.zone, state.activeZoneTab[current.zone] ?? null),
+      [current.zone]: nextZoneActive,
     };
     const maximizedPanel =
       state.maximizedPanel && (state.maximizedPanel === id || nextOpen)
         ? null
         : state.maximizedPanel;
-    set({ panels, activeZoneTab, maximizedPanel });
+    const focusedPanel = nextOpen
+      ? id
+      : state.focusedPanel === id
+        ? nextZoneActive ?? 'canvas'
+        : state.focusedPanel;
+    set({ panels, activeZoneTab, maximizedPanel, focusedPanel });
   },
 
   openPanel: (id) => {
@@ -351,6 +364,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
           spec: { ...state.panels.spec, open: false },
         },
         activeZoneTab: { ...state.activeZoneTab, [canvasZone]: 'canvas' },
+        focusedPanel: 'canvas',
         canvasDrawerTab: id,
         maximizedPanel:
           state.maximizedPanel && state.maximizedPanel !== 'canvas'
@@ -365,9 +379,14 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     set({
       panels: { ...state.panels, [id]: { ...current, open: true } },
       activeZoneTab: { ...state.activeZoneTab, [current.zone]: id },
+      focusedPanel: id,
       maximizedPanel:
         state.maximizedPanel && state.maximizedPanel !== id ? null : state.maximizedPanel,
     });
+  },
+
+  focusPanel: (id) => {
+    get().openPanel(id);
   },
 
   closePanel: (id) => {
@@ -381,16 +400,19 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       [id]: { ...current, open: false },
       canvas: { ...state.panels.canvas, open: true },
     };
+    const nextZoneActive = nextActiveForZone(
+      panels,
+      current.zone,
+      state.activeZoneTab[current.zone] ?? null
+    );
     set({
       panels,
       activeZoneTab: {
         ...state.activeZoneTab,
-        [current.zone]: nextActiveForZone(
-          panels,
-          current.zone,
-          state.activeZoneTab[current.zone] ?? null
-        ),
+        [current.zone]: nextZoneActive,
       },
+      focusedPanel:
+        state.focusedPanel === id ? nextZoneActive ?? 'canvas' : state.focusedPanel,
       maximizedPanel: state.maximizedPanel === id ? null : state.maximizedPanel,
     });
   },
@@ -409,6 +431,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
         [prev.zone]: nextActiveForZone(panels, prev.zone, state.activeZoneTab[prev.zone] ?? null),
         [zone]: id,
       },
+      focusedPanel: id,
       maximizedPanel: null,
     });
   },
@@ -416,6 +439,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   setActiveZoneTab: (zone, id) => {
     set((state) => ({
       activeZoneTab: { ...state.activeZoneTab, [zone]: id },
+      focusedPanel: id,
     }));
   },
 
@@ -586,6 +610,17 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
         ? candidate.rowWeights
         : DEFAULT_ROW_WEIGHTS;
 
+    const savedMax =
+      candidate.maximizedPanel &&
+      CORE_PANEL_ORDER.includes(candidate.maximizedPanel) &&
+      mergedPanels[candidate.maximizedPanel]?.open
+        ? candidate.maximizedPanel
+        : null;
+    const savedDrawerTab: CanvasDrawerTab =
+      candidate.canvasDrawerTab === 'inspector' || candidate.canvasDrawerTab === 'spec'
+        ? candidate.canvasDrawerTab
+        : null;
+
     set({
       layoutVersion: CURRENT_LAYOUT_VERSION,
       panels: mergedPanels,
@@ -600,7 +635,8 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
         clampWeight(savedRow[0], DEFAULT_ROW_WEIGHTS[0]),
         clampWeight(savedRow[1], DEFAULT_ROW_WEIGHTS[1]),
       ],
-      maximizedPanel: null,
+      maximizedPanel: savedMax,
+      canvasDrawerTab: savedDrawerTab,
     });
   },
 
@@ -613,6 +649,13 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       zoneMode: s.zoneMode,
       colWeights: s.colWeights,
       rowWeights: s.rowWeights,
+      maximizedPanel: s.maximizedPanel,
+      canvasDrawerTab: s.canvasDrawerTab,
     };
   },
 }));
+
+const initialCachedLayout = getCachedLayoutSnapshot();
+if (initialCachedLayout) {
+  useLayoutStore.getState().hydrateFromJson(initialCachedLayout);
+}

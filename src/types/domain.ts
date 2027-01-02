@@ -352,6 +352,7 @@ export interface DesktopConfig {
 export interface GlobalConfig {
   schemaVersion: string;
   recentFolders: string[];
+  lastOpenFolder?: string | null;
   enabledProviders: Record<string, boolean>;
   customBinaryPaths: Record<string, string>;
   customClis: CustomCliConfig[];

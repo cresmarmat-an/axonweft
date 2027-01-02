@@ -118,6 +118,7 @@ export function StatusBar() {
   const gitStatus = useWorkspaceStore((s) => s.gitStatus);
   const trusted = useWorkspaceStore((s) => s.trusted);
   const providers = useWorkspaceStore((s) => s.providers);
+  const detectingProviders = useWorkspaceStore((s) => s.detectingProviders);
   const isRunning = useWorkspaceStore((s) => s.isRunning);
   const runProgressLabel = useWorkspaceStore((s) => s.runProgressLabel);
   const flowDebugState = useWorkspaceStore((s) => s.flowDebugState);
@@ -374,6 +375,11 @@ export function StatusBar() {
           >
             {connectedProviders.length > 0 ? (
               connectedProviders.map((p) => renderProviderBadge(p))
+            ) : detectingProviders ? (
+              <div className="flex items-center gap-1.5 px-1" aria-label="Detecting AI providers">
+                <div className="h-[16px] w-[58px] rounded-[var(--radius-xs)] skeleton-shimmer" />
+                <div className="h-[16px] w-[58px] rounded-[var(--radius-xs)] skeleton-shimmer" />
+              </div>
             ) : (
               <button
                 type="button"

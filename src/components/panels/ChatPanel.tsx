@@ -60,6 +60,10 @@ import {
   getConnectedProviders,
   resolveActiveModelSelection,
 } from '../../lib/providers';
+import {
+  loadCachedWorkspaceActivity,
+  saveWorkspaceActivity,
+} from '../../lib/sessionPersistence';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import { extractVideoKeyFrames } from '../../lib/videoFrames';
 import {
@@ -1326,6 +1330,7 @@ function formatLimitReset(raw: string | null | undefined, includeDate = false): 
 }
 
 export function ChatPanel() {
+  const rootPath = useWorkspaceStore((s) => s.rootPath);
   const chat = useWorkspaceStore((s) => s.chat);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
   const activeChatSessionId = useWorkspaceStore((s) => s.activeChatSessionId);
@@ -1407,7 +1412,38 @@ export function ChatPanel() {
 
   const openPanel = useLayoutStore((s) => s.openPanel);
 
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(() =>
+    rootPath
+      ? loadCachedWorkspaceActivity(rootPath)?.chatDraftsBySession?.[activeChatSessionId] ?? ''
+      : ''
+  );
+  const lastDraftKeyRef = useRef<string>(`${rootPath ?? ''}|${activeChatSessionId}`);
+
+  useEffect(() => {
+    const nextKey = `${rootPath ?? ''}|${activeChatSessionId}`;
+    if (lastDraftKeyRef.current === nextKey) return;
+    lastDraftKeyRef.current = nextKey;
+    const restored = rootPath
+      ? loadCachedWorkspaceActivity(rootPath)?.chatDraftsBySession?.[activeChatSessionId] ?? ''
+      : '';
+    setInput(restored);
+  }, [rootPath, activeChatSessionId]);
+
+  useEffect(() => {
+    if (!rootPath) return;
+    const curKey = `${rootPath}|${activeChatSessionId}`;
+    if (lastDraftKeyRef.current !== curKey) return;
+    const prevMap = loadCachedWorkspaceActivity(rootPath)?.chatDraftsBySession ?? {};
+    const prevVal = prevMap[activeChatSessionId] ?? '';
+    if (prevVal === input) return;
+    const nextMap = { ...prevMap };
+    if (input) {
+      nextMap[activeChatSessionId] = input;
+    } else {
+      delete nextMap[activeChatSessionId];
+    }
+    saveWorkspaceActivity(rootPath, { chatDraftsBySession: nextMap });
+  }, [rootPath, activeChatSessionId, input]);
   const [composerMode, setComposerMode] = useState<'write' | 'preview'>('write');
   const [showMdBar, setShowMdBar] = useState(false);
   const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
@@ -2772,7 +2808,7 @@ export function ChatPanel() {
     >
       <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-transparent overflow-hidden">
         {/* Clean 3-Part Top Bar: Left Drawer Toggle | Centered Session Title | Right More */}
-        <div className="h-9 px-2.5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.58)] bg-white/[0.018] grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
+        <div className="h-9 px-2.5 shadow-[0_6px_18px_-10px_rgba(0,2,12,0.58)] bg-white/[0.018] grid grid-cols-[minmax(max-content,1fr)_minmax(0,260px)_minmax(max-content,1fr)] items-center gap-2 shrink-0 overflow-hidden">
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
@@ -3911,7 +3947,7 @@ export function ChatPanel() {
                       type="button"
                       title="Mark all tasks done"
                       onClick={() => void markAllMemoryTasksDone()}
-                      className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--success)] transition-colors"
+                      className="cq-chat-label text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--success)] transition-colors"
                     >
                       Check all
                     </button>
@@ -3921,7 +3957,7 @@ export function ChatPanel() {
                       type="button"
                       title="Remove completed tasks"
                       onClick={() => void clearCompletedMemoryTasks()}
-                      className="text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                      className="cq-chat-label text-[10px] font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
                     >
                       Clear done
                     </button>
@@ -4279,8 +4315,8 @@ export function ChatPanel() {
               )}
             </div>
 
-            <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-1.5 flex-nowrap">
-              <div className="flex items-center gap-1 min-w-0 flex-1">
+            <div className="px-2.5 sm:px-3 pb-2.5 pt-1 flex items-center justify-between gap-1.5 flex-nowrap min-w-0">
+              <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
                 <button
                   ref={plusBtnRef}
                   type="button"
@@ -4303,7 +4339,7 @@ export function ChatPanel() {
                   type="button"
                   title="Select AI Model, Custom Agent, or Custom Team"
                   onClick={() => setModelOpen((o) => !o)}
-                  className="h-8 px-2.5 rounded-[var(--radius-sm)] glass-pill flex items-center gap-1.5 text-xs text-[var(--foreground)] min-w-0 max-w-[260px]"
+                  className="h-8 px-2 rounded-[var(--radius-sm)] glass-pill flex items-center gap-1.5 text-xs text-[var(--foreground)] min-w-0 shrink max-w-[260px]"
                 >
                   <span className="shrink-0 flex items-center">
                     {activeTeam ? (

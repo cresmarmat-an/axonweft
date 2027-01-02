@@ -981,12 +981,36 @@ impl Default for DesktopConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBoundsState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl Default for WindowBoundsState {
+    fn default() -> Self {
+        Self {
+            x: 100,
+            y: 80,
+            width: 1440,
+            height: 900,
+            maximized: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: String,
     pub recent_folders: Vec<String>,
+    #[serde(default)]
+    pub last_open_folder: Option<String>,
     pub enabled_providers: HashMap<String, bool>,
     pub custom_binary_paths: HashMap<String, String>,
     pub custom_clis: Vec<CustomCliConfig>,
@@ -1043,6 +1067,7 @@ impl Default for GlobalConfig {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             recent_folders: Vec::new(),
+            last_open_folder: None,
             enabled_providers,
             custom_binary_paths: HashMap::new(),
             custom_clis: Vec::new(),

@@ -20,6 +20,49 @@ export function maybeHydrateDevPreview() {
   const mode = params.get('preview');
   if (!mode) return;
 
+  if (mode === 'skeleton-start') {
+    useWorkspaceStore.setState({
+      initialized: false,
+      loadingWorkspace: false,
+      loadingWorkspacePath: null,
+      rootPath: null,
+    });
+    return;
+  }
+
+  if (mode === 'skeleton') {
+    useLayoutStore.setState({
+      panels: {
+        canvas: { open: true, zone: 'center' },
+        chat: { open: true, zone: 'right' },
+        swarm: { open: false, zone: 'right' },
+        files: { open: true, zone: 'left' },
+        editor: { open: false, zone: 'center' },
+        terminal: { open: true, zone: 'bottom' },
+        browser: { open: false, zone: 'right' },
+        memory: { open: false, zone: 'center' },
+        inspector: { open: false, zone: 'right' },
+        spec: { open: false, zone: 'right' },
+      },
+      activeZoneTab: {
+        left: 'files',
+        center: 'canvas',
+        bottom: 'terminal',
+        right: 'chat',
+      },
+      colWeights: [0.58, 1.48, 0.94],
+      rowWeights: [1.38, 0.62],
+      maximizedPanel: null,
+    });
+    useWorkspaceStore.setState({
+      initialized: true,
+      loadingWorkspace: true,
+      loadingWorkspacePath:
+        'C:\\Users\\Cresmar Mat-an\\Desktop\\PROJECTS\\GITHUB\\cresmarmat-an\\axonweft',
+    });
+    return;
+  }
+
   const providers: ProviderDetection[] = [
     {
       id: 'claude',

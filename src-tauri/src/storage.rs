@@ -14,7 +14,7 @@ use crate::security::{app_config_dir, canonicalize_inside_root, canonicalize_roo
 use crate::types::{
     ChatMessage, ChatSession, CompiledSpec, FlowContinuationState, FlowGraph, GlobalConfig,
     InFlightChatTurn, NodeRunState, ProjectConfig, RunRecord, SnapshotMeta, TurnInterruption,
-    TurnRevertResult, WorkflowCanvas, CURRENT_SCHEMA_VERSION,
+    TurnRevertResult, WindowBoundsState, WorkflowCanvas, CURRENT_SCHEMA_VERSION,
 };
 
 const AXONWEFT_DIR: &str = ".axonweft";
@@ -36,6 +36,12 @@ const MAX_CHECKPOINT_BLOB_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECKPOINT_FILES: usize = 50_000;
 const MAX_RETAINED_TURN_CHECKPOINTS: usize = 40;
 const GLOBAL_CONFIG_FILE: &str = "config.json";
+const WINDOW_STATE_FILE: &str = "window_state.json";
+const UI_SESSIONS_FILE: &str = "ui_sessions.json";
+const MAX_SAVED_UI_SESSIONS: usize = 30;
+
+static WINDOW_STATE_LOCK: Mutex<()> = Mutex::new(());
+static UI_SESSIONS_LOCK: Mutex<()> = Mutex::new(());
 
 /*
     Atomically write bytes via a sibling temporary file, fsync to disk, and rename
@@ -131,10 +137,133 @@ pub fn record_recent_folder(root: &Path) -> AxonResult<GlobalConfig> {
     let key = canonical.to_string_lossy().to_string();
     let mut config = load_global_config()?;
     config.recent_folders.retain(|existing| existing != &key);
-    config.recent_folders.insert(0, key);
+    config.recent_folders.insert(0, key.clone());
     config.recent_folders.truncate(10);
+    config.last_open_folder = Some(key);
     save_global_config(&config)?;
     Ok(config)
+}
+
+/*
+    Persist native OS window size, position, and maximized state in a dedicated
+    file isolated from config.json so resize/move events never race with
+    frontend update_global_config writes.
+*/
+pub fn load_window_state() -> Option<WindowBoundsState> {
+    let _guard = WINDOW_STATE_LOCK.lock().ok()?;
+    let path = app_config_dir().ok()?.join(WINDOW_STATE_FILE);
+    let raw = fs::read_to_string(&path).ok()?;
+    let parsed: WindowBoundsState = serde_json::from_str(&raw).ok()?;
+    if parsed.width < 320 || parsed.height < 240 {
+        return None;
+    }
+    Some(parsed)
+}
+
+pub fn save_window_state(bounds: &WindowBoundsState) -> AxonResult<()> {
+    let _guard = WINDOW_STATE_LOCK.lock().map_err(|_| {
+        AxonError::InvalidInput("Window state lock poisoned".to_string())
+    })?;
+    let path = app_config_dir()?.join(WINDOW_STATE_FILE);
+    let bytes = serde_json::to_vec_pretty(bounds)?;
+    atomic_write_bytes(&path, &bytes)
+}
+
+/*
+    Verify that a restored window rectangle has a reachable titlebar/body area
+    on at least one currently connected monitor so an unplugged display never
+    strands Axonweft off-screen.
+*/
+pub fn is_window_rect_visible_on_monitors(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    monitors: &[(i32, i32, u32, u32)],
+) -> bool {
+    if monitors.is_empty() {
+        return true;
+    }
+    let x1 = x as i64;
+    let y1 = y as i64;
+    let x2 = x1 + width as i64;
+    let y2 = y1 + height as i64;
+    for &(mx, my, mw, mh) in monitors {
+        let mx1 = mx as i64;
+        let my1 = my as i64;
+        let mx2 = mx1 + mw as i64;
+        let my2 = my1 + mh as i64;
+        let overlap_x = x2.min(mx2) - x1.max(mx1);
+        let overlap_y = y2.min(my2) - y1.max(my1);
+        if overlap_x >= 120 && overlap_y >= 60 && y1 >= my1 - 16 && y1 < my2 - 48 {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_ui_session_key(folder_path: &str) -> String {
+    let normalized = folder_path
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    #[cfg(windows)]
+    {
+        normalized.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        normalized
+    }
+}
+
+pub fn load_workspace_ui_session(folder_path: &str) -> Option<serde_json::Value> {
+    let key = normalize_ui_session_key(folder_path);
+    if key.is_empty() {
+        return None;
+    }
+    let _guard = UI_SESSIONS_LOCK.lock().ok()?;
+    let path = app_config_dir().ok()?.join(UI_SESSIONS_FILE);
+    let raw = fs::read_to_string(&path).ok()?;
+    let map: BTreeMap<String, serde_json::Value> = serde_json::from_str(&raw).ok()?;
+    map.get(&key).cloned()
+}
+
+pub fn save_workspace_ui_session(folder_path: &str, session: serde_json::Value) -> AxonResult<()> {
+    let key = normalize_ui_session_key(folder_path);
+    if key.is_empty() {
+        return Ok(());
+    }
+    let _guard = UI_SESSIONS_LOCK.lock().map_err(|_| {
+        AxonError::InvalidInput("UI session lock poisoned".to_string())
+    })?;
+    let path = app_config_dir()?.join(UI_SESSIONS_FILE);
+    let mut map: BTreeMap<String, serde_json::Value> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    map.insert(key, session);
+    if map.len() > MAX_SAVED_UI_SESSIONS {
+        let mut by_age: Vec<(String, String)> = map
+            .iter()
+            .map(|(k, v)| {
+                let ts = v
+                    .get("updatedAt")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                (ts, k.clone())
+            })
+            .collect();
+        by_age.sort();
+        let excess = map.len() - MAX_SAVED_UI_SESSIONS;
+        for (_, old_key) in by_age.into_iter().take(excess) {
+            map.remove(&old_key);
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&map)?;
+    atomic_write_bytes(&path, &bytes)
 }
 
 pub fn load_graph(root: &Path) -> AxonResult<FlowGraph> {
@@ -1714,5 +1843,25 @@ mod tests {
             Some("power_loss")
         );
         assert!(load_inflight_chat_turn(root).unwrap().is_none());
+    }
+
+    #[test]
+    fn window_visibility_checks_primary_secondary_and_unplugged_monitors() {
+        let monitors = vec![(0, 0, 1920, 1080), (-1920, 0, 1920, 1080)];
+        assert!(is_window_rect_visible_on_monitors(120, 80, 1280, 800, &monitors));
+        assert!(is_window_rect_visible_on_monitors(-1500, 100, 1200, 760, &monitors));
+        // Unplugged right-hand display or Windows minimized sentinel coordinates
+        assert!(!is_window_rect_visible_on_monitors(2600, 120, 1200, 800, &monitors));
+        assert!(!is_window_rect_visible_on_monitors(-32000, -32000, 160, 40, &monitors));
+    }
+
+    #[test]
+    fn global_config_serializes_last_open_folder_cleanly() {
+        let mut cfg = GlobalConfig::default();
+        assert!(cfg.last_open_folder.is_none());
+        cfg.last_open_folder = Some("C:\\work\\axonweft".to_string());
+        let json = serde_json::to_string(&cfg).expect("serialize global config");
+        let parsed: GlobalConfig = serde_json::from_str(&json).expect("deserialize global config");
+        assert_eq!(parsed.last_open_folder.as_deref(), Some("C:\\work\\axonweft"));
     }
 }

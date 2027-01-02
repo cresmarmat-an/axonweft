@@ -371,6 +371,75 @@ export function computeCardAttachedPopoverPosition(params: {
 }
 
 /*
+    Expand one Memory Graph card inline and deterministically push overlapping
+    neighbor cards outward so the expanded card never covers neighboring cards
+    or wires. Temporary push-aside offsets live only on the returned array and
+    never mutate persisted graph_layout.json coordinates.
+*/
+export function resolveExpandedCardLayout(
+  nodes: MemoryGraphNode[],
+  expandedId: string | null,
+  expandedSize?: { width: number; height: number } | null
+): MemoryGraphNode[] {
+  if (!expandedId || !expandedSize || nodes.length === 0) return nodes;
+  const targetIdx = nodes.findIndex((n) => n.id === expandedId);
+  if (targetIdx < 0) return nodes;
+
+  const out: MemoryGraphNode[] = nodes.map((n, idx) =>
+    idx === targetIdx
+      ? {
+          ...n,
+          width: Math.max(n.width, Math.round(expandedSize.width)),
+          height: Math.max(n.height, Math.round(expandedSize.height)),
+        }
+      : { ...n }
+  );
+
+  const gapX = 28;
+  const gapY = 24;
+
+  for (let pass = 0; pass < 24; pass++) {
+    let moved = false;
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i];
+        const b = out[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const reqX = (a.width + b.width) / 2 + gapX;
+        const reqY = (a.height + b.height) / 2 + gapY;
+        const ox = reqX - Math.abs(dx);
+        const oy = reqY - Math.abs(dy);
+        if (ox <= 0 || oy <= 0) continue;
+
+        moved = true;
+        const aFixed = i === targetIdx;
+        const bFixed = j === targetIdx;
+        const wA = aFixed ? 0 : bFixed ? 1 : 0.5;
+        const wB = bFixed ? 0 : aFixed ? 1 : 0.5;
+
+        if (ox / reqX < oy / reqY) {
+          const dir = dx >= 0 ? 1 : -1;
+          a.x -= dir * ox * wA;
+          b.x += dir * ox * wB;
+        } else {
+          const dir = dy >= 0 ? 1 : -1;
+          a.y -= dir * oy * wA;
+          b.y += dir * oy * wB;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+
+  for (const n of out) {
+    n.x = Math.round(n.x * 10) / 10;
+    n.y = Math.round(n.y * 10) / 10;
+  }
+  return out;
+}
+
+/*
     Build a deterministic, collision-free knowledge graph interconnecting project
     memories, tagged files & images, AI models, custom agents, chat edits,
     Canvas workflow stages, and Team runs with full edit provenance.

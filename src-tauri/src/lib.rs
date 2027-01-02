@@ -40,7 +40,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, RunEvent, Size, State,
+    WindowEvent,
+};
 use crate::backends::local_ai::{discover_local_ai_endpoints, start_or_test_local_ai};
 use crate::backends::{
     detect_all_providers_async, detect_single_provider_async, test_api_provider_async,
@@ -106,12 +109,14 @@ use crate::skills::{
 };
 use crate::storage::{
     atomic_write_bytes, clear_flow_continuation, create_snapshot,
-    create_turn_checkpoint as storage_create_turn_checkpoint, detect_git_branch, list_snapshots,
-    load_chat_messages, load_chat_sessions, load_global_config, load_graph, load_project_config,
-    load_run_records, load_workflows, reconcile_interrupted_state_on_open, record_recent_folder,
-    reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
+    create_turn_checkpoint as storage_create_turn_checkpoint, detect_git_branch,
+    is_window_rect_visible_on_monitors, list_snapshots, load_chat_messages, load_chat_sessions,
+    load_global_config, load_graph, load_project_config, load_run_records, load_window_state,
+    load_workflows, load_workspace_ui_session, reconcile_interrupted_state_on_open,
+    record_recent_folder, reset_workspace_clean as storage_reset_workspace_clean, restore_snapshot,
     restore_turn_checkpoint as storage_restore_turn_checkpoint, rewrite_chat_messages,
-    save_chat_sessions, save_global_config, save_graph, save_project_config, save_workflows,
+    save_chat_sessions, save_global_config, save_graph, save_project_config, save_window_state,
+    save_workflows, save_workspace_ui_session as storage_save_workspace_ui_session,
 };
 use crate::project_db::{
     delete_pinned_fact as db_delete_pinned_fact, invalidate_node_cache as db_invalidate_node_cache,
@@ -180,8 +185,8 @@ use crate::types::{
     SemanticCodeChunk, SkillInfo, SnapshotMeta, SqliteQueryResult, SqliteTableSummary,
     StagedUpdateInfo, SubagentRunSummary, SubagentSpec, SwarmMergeReport, SwarmRun,
     SystemHardwareInfo, TelemetrySummary, TimelineEntry, TurnRevertResult, UpdateCheckResult,
-    VoiceRecordingResult, WebhookConfig, WirePacket, WorkflowCanvas, WorkspaceDiagnostic,
-    WorkspaceLoadResult, WslDistroInfo,
+    VoiceRecordingResult, WebhookConfig, WindowBoundsState, WirePacket, WorkflowCanvas,
+    WorkspaceDiagnostic, WorkspaceLoadResult, WslDistroInfo,
 };
 use crate::updater::{
     check_github_updates, download_github_update, install_staged_update,
@@ -206,6 +211,7 @@ pub struct AppState {
     pub remote: RemoteCompanionManager,
     pub bridge: Arc<Mutex<Option<HarnessBridgeHandle>>>,
     pub diagnostics: Arc<DiagnosticsLogger>,
+    pub window_bounds: Arc<Mutex<WindowBoundsState>>,
 }
 
 fn require_trusted(state: &AppState, folder: &Path) -> AxonResult<()> {
@@ -335,6 +341,16 @@ fn get_global_config() -> AxonResult<GlobalConfig> {
 fn update_global_config(config: GlobalConfig) -> AxonResult<GlobalConfig> {
     save_global_config(&config)?;
     Ok(config)
+}
+
+#[tauri::command]
+fn get_workspace_ui_session(folder_path: String) -> Option<serde_json::Value> {
+    load_workspace_ui_session(&folder_path)
+}
+
+#[tauri::command]
+fn save_workspace_ui_session(folder_path: String, session: serde_json::Value) -> AxonResult<()> {
+    storage_save_workspace_ui_session(&folder_path, session)
 }
 
 #[tauri::command]
@@ -2019,6 +2035,10 @@ pub fn run() {
     let swarm = Arc::new(SwarmManager::new());
     let lsp = LspManager::new();
     let remote = RemoteCompanionManager::new();
+    let saved_window_state = load_window_state();
+    let window_bounds = Arc::new(Mutex::new(
+        saved_window_state.clone().unwrap_or_default(),
+    ));
     let app_state = AppState {
         trust_store,
         watcher: WorkspaceWatcher::default(),
@@ -2031,15 +2051,105 @@ pub fn run() {
         remote,
         bridge: Arc::new(Mutex::new(None)),
         diagnostics,
+        window_bounds: window_bounds.clone(),
     };
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.maximize();
+                let initial = saved_window_state.clone().unwrap_or_default();
+                let monitors: Vec<(i32, i32, u32, u32)> = main_win
+                    .available_monitors()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| {
+                        let pos = m.position();
+                        let size = m.size();
+                        (pos.x, pos.y, size.width, size.height)
+                    })
+                    .collect();
+                let w = initial.width.max(640);
+                let h = initial.height.max(480);
+                let _ = main_win.set_size(Size::Physical(PhysicalSize::new(w, h)));
+                if saved_window_state.is_some()
+                    && is_window_rect_visible_on_monitors(initial.x, initial.y, w, h, &monitors)
+                {
+                    let _ = main_win.set_position(Position::Physical(PhysicalPosition::new(
+                        initial.x, initial.y,
+                    )));
+                } else {
+                    let _ = main_win.center();
+                }
+                if initial.maximized {
+                    let _ = main_win.maximize();
+                }
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+
+                let bounds_ref = window_bounds.clone();
+                let win_ref = main_win.clone();
+                let last_persisted = Arc::new(Mutex::new(
+                    std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(std::time::Instant::now),
+                ));
+                main_win.on_window_event(move |event| {
+                    let force_flush = matches!(
+                        event,
+                        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                    );
+                    if !force_flush
+                        && !matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+                    {
+                        return;
+                    }
+                    let minimized = win_ref.is_minimized().unwrap_or(false);
+                    let snapshot = {
+                        let Ok(mut guard) = bounds_ref.lock() else {
+                            return;
+                        };
+                        if !minimized {
+                            let is_max = win_ref.is_maximized().unwrap_or(false);
+                            guard.maximized = is_max;
+                            if !is_max {
+                                if let (Ok(pos), Ok(size)) =
+                                    (win_ref.outer_position(), win_ref.inner_size())
+                                {
+                                    if size.width >= 320
+                                        && size.height >= 240
+                                        && pos.x > -16_000
+                                        && pos.y > -16_000
+                                    {
+                                        guard.x = pos.x;
+                                        guard.y = pos.y;
+                                        guard.width = size.width;
+                                        guard.height = size.height;
+                                    }
+                                }
+                            }
+                        }
+                        guard.clone()
+                    };
+
+                    let should_write = if force_flush {
+                        true
+                    } else if let Ok(mut ts) = last_persisted.lock() {
+                        if ts.elapsed() >= std::time::Duration::from_millis(400) {
+                            *ts = std::time::Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if should_write {
+                        let _ = save_window_state(&snapshot);
+                    }
+                });
             }
             let state = app.state::<AppState>();
             if let Some(handle) = start_harness_bridge(
@@ -2103,6 +2213,8 @@ pub fn run() {
             open_workspace,
             get_global_config,
             update_global_config,
+            get_workspace_ui_session,
+            save_workspace_ui_session,
             list_trusted_folders,
             trust_workspace,
             revoke_workspace_trust,
@@ -2285,8 +2397,11 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            close_all_browser_webviews(app_handle);
             let state = app_handle.state::<AppState>();
+            if let Ok(guard) = state.window_bounds.lock() {
+                let _ = save_window_state(&guard);
+            }
+            close_all_browser_webviews(app_handle);
             state.voice.stop(None);
             state.swarm.stop_all();
             state.lsp.shutdown_all();

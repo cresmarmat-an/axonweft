@@ -56,6 +56,10 @@ import {
 } from 'lucide-react';
 import { getThemePreset } from '../../lib/appearance';
 import { buildStageStatusSummary } from '../../lib/canvasStatus';
+import {
+  loadCachedWorkspaceActivity,
+  saveWorkspaceActivity,
+} from '../../lib/sessionPersistence';
 import { formatIpcError, tauriApi } from '../../lib/tauriApi';
 import {
   buildPortList,
@@ -171,9 +175,34 @@ function CanvasInner() {
   const canvasDrawerTab = useLayoutStore((s) => s.canvasDrawerTab);
   const setCanvasDrawerTab = useLayoutStore((s) => s.setCanvasDrawerTab);
 
-  const { zoomIn, zoomOut, fitView, screenToFlowPosition, getZoom } = useReactFlow();
+  const { zoomIn, zoomOut, fitView, screenToFlowPosition, getZoom, setViewport } = useReactFlow();
 
-  const [zoomPct, setZoomPct] = useState(100);
+  const initialCanvasViewport = useMemo(() => {
+    if (!rootPath || !activeWorkflowId) return null;
+    const saved = loadCachedWorkspaceActivity(rootPath)?.canvasViewports?.[activeWorkflowId];
+    if (
+      saved &&
+      Number.isFinite(saved.x) &&
+      Number.isFinite(saved.y) &&
+      Number.isFinite(saved.zoom) &&
+      saved.zoom >= 0.22 &&
+      saved.zoom <= 1.6
+    ) {
+      return saved;
+    }
+    return null;
+  }, [rootPath, activeWorkflowId]);
+
+  const [zoomPct, setZoomPct] = useState(() =>
+    initialCanvasViewport ? Math.round(initialCanvasViewport.zoom * 100) : 100
+  );
+
+  useEffect(() => {
+    if (!initialCanvasViewport) return;
+    void setViewport(initialCanvasViewport, { duration: 0 });
+    setZoomPct(Math.round(initialCanvasViewport.zoom * 100));
+    setCanvasZoom(initialCanvasViewport.zoom);
+  }, [initialCanvasViewport, setViewport, setCanvasZoom]);
   const [spacePanning, setSpacePanning] = useState(false);
   const [lintOpen, setLintOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -838,7 +867,7 @@ function CanvasInner() {
       onClick={() => setContextMenu(null)}
     >
       {/* Clean Top Bar: Drawer Toggle + Selected Canvas Name | Tidy, Inspect, Run, More */}
-      <div className="h-9 px-2.5 bg-white/[0.018] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none">
+      <div className="h-9 px-2.5 bg-white/[0.018] shadow-[0_3px_10px_-6px_rgba(0,2,12,0.42)] flex items-center justify-between gap-2 shrink-0 select-none overflow-hidden">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
@@ -1474,10 +1503,23 @@ function CanvasInner() {
             setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
           }}
           onPaneClick={() => setSelectedEdgeId(null)}
-          onMoveEnd={() => {
-            const z = getZoom();
+          onMoveEnd={(_ev, vp) => {
+            const z = vp?.zoom ?? getZoom();
             setZoomPct(Math.round(z * 100));
             setCanvasZoom(z);
+            if (rootPath && activeWorkflowId && vp) {
+              const prev = loadCachedWorkspaceActivity(rootPath)?.canvasViewports ?? {};
+              saveWorkspaceActivity(rootPath, {
+                canvasViewports: {
+                  ...prev,
+                  [activeWorkflowId]: {
+                    x: Math.round(vp.x * 10) / 10,
+                    y: Math.round(vp.y * 10) / 10,
+                    zoom: Math.round(vp.zoom * 1000) / 1000,
+                  },
+                },
+              });
+            }
           }}
           snapToGrid
           snapGrid={[8, 8]}
@@ -1488,7 +1530,8 @@ function CanvasInner() {
           zoomOnDoubleClick={false}
           minZoom={0.22}
           maxZoom={1.6}
-          fitView
+          defaultViewport={initialCanvasViewport ?? undefined}
+          fitView={!initialCanvasViewport}
           fitViewOptions={{ padding: 0.18, maxZoom: 0.94 }}
         >
           {showMinimap && !isEmpty && (

@@ -52,6 +52,7 @@ import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { MediaFileKind, WorkspaceDiagnostic } from '../../types/domain';
 import { MarkdownView } from '../ui/MarkdownView';
+import { EditorContentSkeleton } from '../ui/WorkspaceSkeleton';
 
 const MAX_HIGHLIGHT_LINES = 2600;
 
@@ -1016,10 +1017,7 @@ export function EditorPanel() {
       )}
 
       {isLoading ? (
-        <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-[var(--muted-foreground)] gap-2">
-          <Loader2 size={13} strokeWidth={2} className="animate-spin" />
-          <span className="font-mono">Loading {fileBasename(selectedFilePath)}...</span>
-        </div>
+        <EditorContentSkeleton binary={isBinary} />
       ) : diffMode && fileDiffText !== null ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="px-2.5 py-1.5 border-b border-[var(--border)] bg-sidebar/60 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">

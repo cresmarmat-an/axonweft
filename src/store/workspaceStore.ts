@@ -20,6 +20,13 @@ import {
   resolveActiveModelSelection,
 } from '../lib/providers';
 import {
+  getCachedLastOpenFolder,
+  reconcileRestoredWorkspaceState,
+  resolveWorkspaceActivity,
+  setCachedLastOpenFolder,
+  setCachedLayoutSnapshot,
+} from '../lib/sessionPersistence';
+import {
   formatIpcError,
   pickExternalFilesDialog,
   pickFolderDialog,
@@ -170,6 +177,8 @@ export interface AppUpdateState {
 
 interface WorkspaceStore {
   initialized: boolean;
+  loadingWorkspace: boolean;
+  loadingWorkspacePath: string | null;
   appVersion: string;
   updateState: AppUpdateState;
   globalConfig: GlobalConfig | null;
@@ -301,7 +310,10 @@ interface WorkspaceStore {
   refreshQuotaUsage: () => Promise<void>;
   refreshAllProviderQuotas: () => Promise<void>;
   openFolderPicker: () => Promise<void>;
-  openWorkspaceFolder: (folderPath: string) => Promise<void>;
+  openWorkspaceFolder: (
+    folderPath: string,
+    opts?: { silentRestore?: boolean }
+  ) => Promise<void>;
   closeWorkspaceFolder: () => void;
   removeRecentFolder: (folderPath: string) => Promise<void>;
   trustCurrentFolder: () => Promise<void>;
@@ -1090,8 +1102,12 @@ function createStarterTemplateGraph(): FlowGraph {
   };
 }
 
-export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
+export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
+  const initialResumeFolder = isTauriRuntime() ? getCachedLastOpenFolder() : null;
+  return {
   initialized: false,
+  loadingWorkspace: Boolean(initialResumeFolder),
+  loadingWorkspacePath: initialResumeFolder,
   appVersion: '0.4.3',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
@@ -1213,7 +1229,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   initializeApp: async () => {
     if (!isTauriRuntime()) {
       const appearance = applyAppearanceToDom(get().appearance);
-      set({ appearance, initialized: true });
+      const previewMode =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('preview')
+          : null;
+      if (previewMode === 'skeleton-start') {
+        set({ appearance, initialized: false, loadingWorkspace: false, loadingWorkspacePath: null });
+        return;
+      }
+      if (previewMode === 'skeleton') {
+        set({ appearance, initialized: true });
+        return;
+      }
+      set({ appearance, initialized: true, loadingWorkspace: false, loadingWorkspacePath: null });
       return;
     }
     try {
@@ -1223,6 +1251,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.3') : Promise.resolve('0.4.3'),
       ]);
       if (globalConfig.layoutJson) {
+        setCachedLayoutSnapshot(globalConfig.layoutJson);
         useLayoutStore.getState().hydrateFromJson(globalConfig.layoutJson);
       }
       const appearance = applyAppearanceToDom(globalConfig.appearance);
@@ -1230,17 +1259,25 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         globalConfig.appearance?.theme !== appearance.theme ||
         (globalConfig.appearance?.themeVersion ?? 0) !== appearance.themeVersion;
       const mergedGlobalConfig = { ...globalConfig, appearance };
+      const resumeFolder = mergedGlobalConfig.lastOpenFolder?.trim() || null;
+      if (!resumeFolder) {
+        setCachedLastOpenFolder(null);
+      }
       set({
         appVersion,
         globalConfig: mergedGlobalConfig,
         appearance,
         trustedFolders,
         initialized: true,
+        loadingWorkspace: Boolean(resumeFolder),
+        loadingWorkspacePath: resumeFolder,
       });
       if (needsThemePersist && isTauriRuntime()) {
         void tauriApi.updateGlobalConfig(mergedGlobalConfig).catch(() => {});
       }
-      await Promise.all([
+
+      // Run global background probes without blocking workspace restoration
+      void Promise.allSettled([
         get().refreshProviders(),
         get().refreshSkills(),
         get().refreshTasks(),
@@ -1251,13 +1288,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshCustomTeams(),
         get().refreshRemoteStatus(),
       ]);
+
+      if (resumeFolder) {
+        await get().openWorkspaceFolder(resumeFolder, { silentRestore: true });
+      }
       if (isTauriRuntime()) {
         window.setTimeout(() => {
           void get().checkForUpdates({ silent: true });
         }, 2000);
       }
     } catch (err) {
-      set({ initialized: true });
+      set({ initialized: true, loadingWorkspace: false, loadingWorkspacePath: null });
       get().showToast(formatIpcError(err), 'error');
     }
   },
@@ -1599,12 +1640,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   closeWorkspaceFolder: () => {
+    setCachedLastOpenFolder(null);
     if (isTauriRuntime()) {
       void tauriApi.browserWebviewHideAll().catch(() => {});
       void tauriApi.terminalKillAll().catch(() => {});
     }
     const freshSession = createEmptyChatSession(1);
     set({
+      loadingWorkspace: false,
+      loadingWorkspacePath: null,
       rootPath: null,
       folderName: '',
       parentPath: '',
@@ -1653,6 +1697,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       pinnedFacts: [],
       schemaIssues: [],
     });
+    void get().updateGlobalConfig({ lastOpenFolder: null });
   },
 
   removeRecentFolder: async (folderPath) => {
@@ -1662,11 +1707,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     await get().updateGlobalConfig({ recentFolders: next });
   },
 
-  openWorkspaceFolder: async (folderPath) => {
+  openWorkspaceFolder: async (folderPath, opts) => {
+    useLayoutStore.getState().setWorkspaceDrawerOpen(false);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    set({
+      loadingWorkspace: true,
+      loadingWorkspacePath: folderPath,
+      trustModalOpen: false,
+    });
     try {
-      const loaded = await tauriApi.openWorkspace(folderPath);
-      const firstFile = loaded.files.find((f) => !f.isDir && !f.isAxonweft)?.path ?? null;
-      const globalConfig = await tauriApi.getGlobalConfig();
+      const [loaded, globalConfig, savedActivity] = await Promise.all([
+        tauriApi.openWorkspace(folderPath),
+        tauriApi.getGlobalConfig(),
+        resolveWorkspaceActivity(folderPath),
+      ]);
 
       const normalizedGraph: FlowGraph = {
         ...loaded.graph,
@@ -1701,15 +1755,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
                 graph: normalizedGraph,
               },
             ];
-      const activeWorkflowId =
+      const defaultWorkflowId =
         loaded.activeWorkflowId &&
         normalizedWorkflows.some((w) => w.id === loaded.activeWorkflowId)
           ? loaded.activeWorkflowId
           : normalizedWorkflows[0].id;
-      const activeWfGraph =
-        normalizedWorkflows.find((w) => w.id === activeWorkflowId)?.graph ?? normalizedGraph;
 
-      const firstNodeId = activeWfGraph.nodes[0]?.id ?? null;
       const sessions =
         loaded.chatSessions && loaded.chatSessions.length > 0
           ? loaded.chatSessions.map((s) => ({
@@ -1724,8 +1775,30 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
                 s.selectedTeamIds ?? (s.activeTeamId ? [s.activeTeamId] : []),
             }))
           : [createEmptyChatSession(1, loaded.chat ?? [])];
-      const activeSession = sessions[0];
+
+      const restored = reconcileRestoredWorkspaceState({
+        files: loaded.files,
+        workflows: normalizedWorkflows,
+        defaultWorkflowId,
+        sessions,
+        saved: savedActivity,
+      });
+
+      const activeWfGraph =
+        normalizedWorkflows.find((w) => w.id === restored.activeWorkflowId)?.graph ??
+        normalizedGraph;
+      const activeSession =
+        sessions.find((s) => s.id === restored.activeChatSessionId) ?? sessions[0];
       const initialUsage = usageFromSession(activeSession);
+
+      const restoredBrowserTabs = restored.browserTabs ?? [INITIAL_BROWSER_TAB];
+      const restoredActiveBrowserId =
+        restored.activeBrowserTabId ?? restoredBrowserTabs[0].id;
+      const restoredActiveBrowser =
+        restoredBrowserTabs.find((t) => t.id === restoredActiveBrowserId) ??
+        restoredBrowserTabs[0];
+
+      setCachedLastOpenFolder(loaded.rootPath);
 
       set({
         globalConfig,
@@ -1738,7 +1811,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         selectedGitDiff: null,
         graph: activeWfGraph,
         workflows: normalizedWorkflows,
-        activeWorkflowId,
+        activeWorkflowId: restored.activeWorkflowId,
         projectMemory: loaded.memory ?? {
           schemaVersion: '1.0',
           overview: '',
@@ -1750,9 +1823,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         },
         undoStack: [],
         redoStack: [],
-        selectedNodeId: firstNodeId,
-        selectedNodeIds: firstNodeId ? [firstNodeId] : [],
-        scopedNodeId: null,
+        selectedNodeId: restored.selectedNodeId,
+        selectedNodeIds: restored.selectedNodeIds,
+        scopedNodeId: restored.scopedNodeId,
+        showMinimap: restored.showMinimap,
+        canvasSubView: restored.canvasSubView,
         config: loaded.config,
         spec: loaded.spec,
         chat: activeSession.messages,
@@ -1767,28 +1842,30 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         flowContinuation: loaded.flowContinuation ?? null,
         snapshots: loaded.snapshots,
         files: loaded.files,
-        fileFilter: '',
+        fileFilter: restored.fileFilter,
         searchQuery: '',
         searchResults: [],
-        selectedFilePath: firstFile,
+        selectedFilePath: restored.selectedFilePath,
         filePreview: null,
         mediaPreviews: {},
         loadingMediaPath: null,
-        openFilePaths: firstFile ? [firstFile] : [],
-        editorDrafts: {},
-        trustModalOpen: !loaded.trusted,
+        openFilePaths: restored.openFilePaths,
+        editorDrafts: { ...restored.unsavedEditorDrafts },
+        browserTabs: restoredBrowserTabs,
+        activeBrowserTabId: restoredActiveBrowserId,
+        browserUrl: restoredActiveBrowser.url,
+        browserLoading: false,
+        trustModalOpen: false,
         pendingTrustCallback: null,
       });
 
-      if (firstFile) {
-        await get().selectFile(firstFile, false);
-      }
-      await Promise.all([
-        get().refreshProviders(),
+      const fastLocalHydration = Promise.allSettled([
+        restored.selectedFilePath
+          ? get().selectFile(restored.selectedFilePath, false)
+          : Promise.resolve(),
         get().refreshSkills(),
         get().refreshTasks(),
         get().refreshGitStatus(),
-        get().refreshQuotaUsage(),
         get().refreshAgentPersonas(),
         get().refreshCustomTeams(),
         get().refreshSwarmRuns(),
@@ -1798,11 +1875,56 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         get().refreshPersonalMemory(),
         get().refreshWorktrees(),
         get().refreshMissions(),
-        get().refreshLspStatus(),
       ]);
-      get().showToast(`Opened ${loaded.name}`, 'success');
+
+      await Promise.race([
+        fastLocalHydration,
+        new Promise<void>((resolve) => globalThis.setTimeout(resolve, 650)),
+      ]);
+
+      // Re-apply unsaved drafts in case selectFile populated filePreview after open
+      if (Object.keys(restored.unsavedEditorDrafts).length > 0) {
+        set((s) => ({
+          editorDrafts: { ...s.editorDrafts, ...restored.unsavedEditorDrafts },
+        }));
+      }
+
+      // Run external CLI/quota/LSP probes asynchronously so slow subprocesses never stall entry
+      void get().refreshProviders();
+      void get().refreshQuotaUsage();
+      void get().refreshLspStatus();
+
+      const elapsed =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+      if (elapsed < 240) {
+        await new Promise<void>((resolve) =>
+          globalThis.setTimeout(resolve, Math.round(240 - elapsed))
+        );
+      }
+
+      set({
+        loadingWorkspace: false,
+        loadingWorkspacePath: null,
+        trustModalOpen: !loaded.trusted,
+      });
+      if (!opts?.silentRestore) {
+        get().showToast(`Opened ${loaded.name}`, 'success');
+      }
     } catch (err) {
-      get().showToast(formatIpcError(err), 'error');
+      if (opts?.silentRestore) {
+        setCachedLastOpenFolder(null);
+        void get().updateGlobalConfig({ lastOpenFolder: null });
+      }
+      set({
+        loadingWorkspace: false,
+        loadingWorkspacePath: null,
+      });
+      get().showToast(
+        opts?.silentRestore
+          ? `Could not restore previous folder: ${formatIpcError(err)}`
+          : formatIpcError(err),
+        opts?.silentRestore ? 'info' : 'error'
+      );
     }
   },
 
@@ -6734,4 +6856,5 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       'info'
     );
   },
-}));
+};
+});

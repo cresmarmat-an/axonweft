@@ -257,6 +257,12 @@ export const tauriApi = {
   updateGlobalConfig: (config: GlobalConfig) =>
     invoke<GlobalConfig>('update_global_config', { config }),
 
+  getWorkspaceUiSession: (folderPath: string) =>
+    invoke<unknown | null>('get_workspace_ui_session', { folderPath }),
+
+  saveWorkspaceUiSession: (folderPath: string, session: unknown) =>
+    invoke<void>('save_workspace_ui_session', { folderPath, session }),
+
   listTrustedFolders: () => invoke<string[]>('list_trusted_folders'),
 
   trustWorkspace: (folderPath: string) =>

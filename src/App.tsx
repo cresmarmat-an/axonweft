@@ -21,6 +21,12 @@ import { SpecPanel } from './components/panels/SpecPanel';
 import { SwarmPanel } from './components/panels/SwarmPanel';
 import { TerminalPanel } from './components/panels/TerminalPanel';
 import { ToastViewport } from './components/ui/ToastViewport';
+import { StartScreenSkeleton, WorkspaceSkeleton } from './components/ui/WorkspaceSkeleton';
+import {
+  flushPendingWorkspaceActivity,
+  saveWorkspaceActivity,
+  setCachedLayoutSnapshot,
+} from './lib/sessionPersistence';
 import { tauriApi } from './lib/tauriApi';
 import { SIDEBAR_PANEL_ORDER, useLayoutStore } from './store/layoutStore';
 import { useWorkspaceStore } from './store/workspaceStore';
@@ -29,6 +35,7 @@ import type { PanelId } from './types/domain';
 export function App() {
   const rootPath = useWorkspaceStore((s) => s.rootPath);
   const initialized = useWorkspaceStore((s) => s.initialized);
+  const loadingWorkspace = useWorkspaceStore((s) => s.loadingWorkspace);
   const updateState = useWorkspaceStore((s) => s.updateState);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const trustModalOpen = useWorkspaceStore((s) => s.trustModalOpen);
@@ -287,30 +294,84 @@ export function App() {
     let timer: number | null = null;
     let lastPersistedJson = JSON.stringify(useLayoutStore.getState().exportSnapshot());
 
+    const flushLayoutNow = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const latest = useWorkspaceStore.getState();
+      if (!latest.globalConfig) return;
+      const freshSnap = useLayoutStore.getState().exportSnapshot();
+      const freshJson = JSON.stringify(freshSnap);
+      setCachedLayoutSnapshot(freshSnap);
+      if (freshJson === lastPersistedJson) return;
+      lastPersistedJson = freshJson;
+      void latest.updateGlobalConfig({ layoutJson: freshSnap });
+    };
+
     const unsub = useLayoutStore.subscribe((state) => {
       if (state.resizingSash || state.draggingPanel !== null) return;
+      const snapshot = state.exportSnapshot();
+      setCachedLayoutSnapshot(snapshot);
       const store = useWorkspaceStore.getState();
       if (!store.globalConfig) return;
-      const snapshot = state.exportSnapshot();
       const serialized = JSON.stringify(snapshot);
       if (serialized === lastPersistedJson) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        const latest = useWorkspaceStore.getState();
-        if (!latest.globalConfig) return;
-        const freshSnap = useLayoutStore.getState().exportSnapshot();
-        const freshJson = JSON.stringify(freshSnap);
-        if (freshJson === lastPersistedJson) return;
-        lastPersistedJson = freshJson;
-        void latest.updateGlobalConfig({ layoutJson: freshSnap });
-      }, 350);
+        flushLayoutNow();
+      }, 280);
     });
+
+    const onUnload = () => {
+      flushLayoutNow();
+      flushPendingWorkspaceActivity();
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
 
     return () => {
       if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
       unsub();
     };
+  }, []);
+
+  // Persist last workspace activity (tabs, active file, unsaved drafts, chat session, canvas selection)
+  useEffect(() => {
+    let lastSignature = '';
+    const unsub = useWorkspaceStore.subscribe((state) => {
+      if (!state.rootPath || state.loadingWorkspace) return;
+      const dirtyDrafts: Record<string, string> = {};
+      for (const fp of state.openFilePaths) {
+        const draft = state.editorDrafts[fp];
+        if (draft === undefined) continue;
+        if (state.filePreview?.path === fp && draft === state.filePreview.content) continue;
+        dirtyDrafts[fp] = draft;
+      }
+      const payload = {
+        activeWorkflowId: state.activeWorkflowId,
+        selectedNodeId: state.selectedNodeId,
+        selectedNodeIds: state.selectedNodeIds,
+        scopedNodeId: state.scopedNodeId,
+        showMinimap: state.showMinimap,
+        canvasSubView: state.canvasSubView,
+        activeChatSessionId: state.activeChatSessionId,
+        openFilePaths: state.openFilePaths,
+        selectedFilePath: state.selectedFilePath,
+        unsavedEditorDrafts: dirtyDrafts,
+        fileFilter: state.fileFilter,
+        browserTabs: state.browserTabs,
+        activeBrowserTabId: state.activeBrowserTabId,
+      };
+      const sig = `${state.rootPath}|${JSON.stringify(payload)}`;
+      if (sig === lastSignature) return;
+      lastSignature = sig;
+      saveWorkspaceActivity(state.rootPath, payload);
+    });
+    return () => unsub();
   }, []);
 
   useEffect(() => {
@@ -430,29 +491,35 @@ export function App() {
     }
   }, []);
 
-  const hasFullScreenModal = Boolean(
-    settingsOpen ||
-      (trustModalOpen && rootPath) ||
-      quotaLimitPrompt !== null ||
-      shortcutsOpen ||
-      fullDiffPayload !== null
-  );
+  const hasFullScreenModal =
+    !loadingWorkspace &&
+    Boolean(
+      settingsOpen ||
+        (trustModalOpen && rootPath) ||
+        quotaLimitPrompt !== null ||
+        shortcutsOpen ||
+        fullDiffPayload !== null
+    );
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden glass-stage text-[var(--foreground)]">
       <div
         data-axonweft-shell="true"
         data-modal-blurred={hasFullScreenModal ? 'true' : 'false'}
-        className={`flex-1 min-h-0 flex flex-col overflow-hidden transition-[filter] duration-300 ease-out ${
+        className={`w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col overflow-hidden transition-[filter] duration-300 ease-out ${
           hasFullScreenModal
             ? 'blur-[16px] brightness-[0.68] saturate-[1.12] pointer-events-none select-none'
             : ''
         }`}
       >
         <TitleBar />
-        <UpdateBanner />
-        <TrustBanner />
-        {rootPath ? (
+        {!loadingWorkspace && <UpdateBanner />}
+        {!loadingWorkspace && <TrustBanner />}
+        {loadingWorkspace ? (
+          <WorkspaceSkeleton />
+        ) : !initialized ? (
+          <StartScreenSkeleton />
+        ) : rootPath ? (
           <DockWorkspace
             renderPanel={renderPanel}
             onOpenSettings={() => openSettings('providers')}
@@ -460,7 +527,7 @@ export function App() {
         ) : (
           <StartScreen />
         )}
-        {rootPath && <StatusBar />}
+        {rootPath && !loadingWorkspace && <StatusBar />}
       </div>
 
       <TrustModal />

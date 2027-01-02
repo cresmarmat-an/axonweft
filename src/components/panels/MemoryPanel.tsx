@@ -6,6 +6,8 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   Database,
@@ -44,13 +46,17 @@ import { handleHorizontalWheel } from '../../lib/horizontalScroll';
 import { base64ToBlobUrl, classifyFileKind, fileBasename, fileExtension } from '../../lib/mediaFiles';
 import {
   buildMemoryKnowledgeGraph,
-  computeCardAttachedPopoverPosition,
   computeEdgeBorderPoints,
   computeMemoryGraphFit,
   MEMORY_KIND_META,
+  resolveExpandedCardLayout,
   type MemoryGraphNode,
   type MemoryNodeKind,
 } from '../../lib/memoryGraph';
+import {
+  loadCachedWorkspaceActivity,
+  saveWorkspaceActivity,
+} from '../../lib/sessionPersistence';
 import { formatIpcError, pickAnyFilesDialog, tauriApi } from '../../lib/tauriApi';
 import { useLayoutStore } from '../../store/layoutStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -103,6 +109,41 @@ const ADD_KIND_HELP: Record<AddMemoryKind, string> = {
   task: 'Add a shared checklist item linked to target files so AI models and agents track it across sessions.',
   overview: 'Write a short summary of this repository so every AI model starts with shared context.',
 };
+
+/*
+    Provide an immediate synchronous size estimate for an inline expanded card
+    before ResizeObserver locks onto the measured content height.
+*/
+function estimateExpandedCardDimensions(
+  node: MemoryGraphNode,
+  connectionCount: number,
+  tagPickerOpen: boolean,
+  hasImage: boolean,
+  hasCode: boolean,
+  hasActions: boolean
+): { width: number; height: number } {
+  const width = tagPickerOpen ? 324 : 304;
+  let height = 96;
+  if (hasImage) {
+    height += 96;
+  } else if (hasCode) {
+    height += 68;
+  } else if (node.detail && node.detail !== node.fullTitle) {
+    height += Math.min(76, Math.max(30, Math.ceil(node.detail.length / 40) * 16));
+  }
+  if (node.kind === 'file' && (node.meta?.editors?.length ?? 0) > 0) {
+    height += 48;
+  }
+  if (tagPickerOpen) {
+    height += 210;
+  } else if (connectionCount > 0) {
+    height += Math.min(120, 28 + Math.ceil(connectionCount / 2) * 26);
+  }
+  if (hasActions) {
+    height += 38;
+  }
+  return { width, height: Math.max(152, Math.min(440, height)) };
+}
 
 const CODE_EXTENSIONS = new Set([
   'ts',
@@ -554,7 +595,22 @@ export function MemoryPanel() {
   const openMediaOrFile = useWorkspaceStore((s) => s.openMediaOrFile);
   const openPanel = useLayoutStore((s) => s.openPanel);
 
-  const [memTab, setMemTab] = useState<'graph' | 'personal' | 'docs'>('graph');
+  const [memTab, setMemTab] = useState<'graph' | 'personal' | 'docs'>(() => {
+    if (!rootPath) return 'graph';
+    const saved = loadCachedWorkspaceActivity(rootPath)?.memoryTab;
+    return saved === 'personal' || saved === 'docs' ? saved : 'graph';
+  });
+
+  useEffect(() => {
+    if (!rootPath) return;
+    const saved = loadCachedWorkspaceActivity(rootPath)?.memoryTab;
+    setMemTab(saved === 'personal' || saved === 'docs' ? saved : 'graph');
+  }, [rootPath]);
+
+  useEffect(() => {
+    if (!rootPath) return;
+    saveWorkspaceActivity(rootPath, { memoryTab: memTab });
+  }, [rootPath, memTab]);
   const [tableDrawerOpen, setTableDrawerOpen] = useState(false);
   const [tableQuery, setTableQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<MemoryTableFilter>('memories');
@@ -570,11 +626,8 @@ export function MemoryPanel() {
   // Full-bleed graph viewport measurement and pan/zoom/node-drag state
   const graphBoxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const inspectorRef = useRef<HTMLDivElement>(null);
-  const [inspectorSize, setInspectorSize] = useState<{ width: number; height: number }>({
-    width: 336,
-    height: 290,
-  });
+  const expandedContentRef = useRef<HTMLDivElement>(null);
+  const [measuredExpandedHeight, setMeasuredExpandedHeight] = useState<number | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 920,
     height: 620,
@@ -583,6 +636,7 @@ export function MemoryPanel() {
   const [zoom, setZoom] = useState(0.76);
   const [panAnimating, setPanAnimating] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [isDraggingNode, setIsDraggingNode] = useState(false);
   const [nodeOverrides, setNodeOverrides] = useState<Record<string, MemoryNodePosition>>({});
   const nodeOverridesRef = useRef<Record<string, MemoryNodePosition>>({});
   const layoutSaveTimerRef = useRef<number | null>(null);
@@ -603,6 +657,7 @@ export function MemoryPanel() {
         startClientY: number;
         startX: number;
         startY: number;
+        wasAlreadySelected: boolean;
         moved: boolean;
       }
     | null
@@ -703,7 +758,12 @@ export function MemoryPanel() {
 
   useEffect(() => {
     setInspectorTagPickerOpen(false);
+    setMeasuredExpandedHeight(null);
   }, [selectedNodeId]);
+
+  useEffect(() => {
+    setMeasuredExpandedHeight(null);
+  }, [inspectorTagPickerOpen, addDrawerOpen]);
 
   // Dismiss drawers or node inspector cleanly with Escape
   useEffect(() => {
@@ -847,28 +907,6 @@ export function MemoryPanel() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [files, mergedMediaPreviews]);
 
-  const nodesWithPos = useMemo(
-    () =>
-      knowledgeGraph.nodes.map((n) => {
-        const ov = nodeOverrides[n.id];
-        return ov ? { ...n, x: ov.x, y: ov.y } : n;
-      }),
-    [knowledgeGraph.nodes, nodeOverrides]
-  );
-
-  const nodeMap = useMemo(
-    () => new Map(nodesWithPos.map((n) => [n.id, n])),
-    [nodesWithPos]
-  );
-
-  // Auto-fit card constellation cleanly on load or resize until user moves camera
-  useEffect(() => {
-    if (userMovedCameraRef.current || selectedNodeId) return;
-    const fit = computeMemoryGraphFit(nodesWithPos, viewport.width, viewport.height);
-    setZoom(fit.zoom);
-    setPan({ x: fit.panX, y: fit.panY });
-  }, [nodesWithPos, viewport.width, viewport.height, selectedNodeId]);
-
   const adjacency = useMemo(() => {
     const map = new Map<string, { neighborId: string; relation: string }[]>();
     for (const e of knowledgeGraph.edges) {
@@ -879,6 +917,108 @@ export function MemoryPanel() {
     }
     return map;
   }, [knowledgeGraph.edges]);
+
+  // Base card coordinates with persisted user overrides (before temporary push-aside)
+  const baseNodesWithPos = useMemo(
+    () =>
+      knowledgeGraph.nodes.map((n) => {
+        const ov = nodeOverrides[n.id];
+        return ov ? { ...n, x: ov.x, y: ov.y } : n;
+      }),
+    [knowledgeGraph.nodes, nodeOverrides]
+  );
+
+  const baseNodeMap = useMemo(
+    () => new Map(baseNodesWithPos.map((n) => [n.id, n])),
+    [baseNodesWithPos]
+  );
+
+  const expandedNodeId = selectedNodeId && !addDrawerOpen ? selectedNodeId : null;
+
+  const activeExpandedDims = useMemo(() => {
+    if (!expandedNodeId) return null;
+    const target = baseNodeMap.get(expandedNodeId);
+    if (!target) return null;
+    const connCount = (adjacency.get(target.id) ?? []).length;
+    const hasImg = Boolean(
+      target.kind === 'file' &&
+        target.meta?.fileKind === 'image' &&
+        target.meta?.filePath &&
+        imageUrls[target.meta.filePath.toLowerCase()]
+    );
+    const hasCode = Boolean(target.kind === 'file' && target.meta?.codeSnippet);
+    const hasActions = Boolean(
+      target.meta?.filePath ||
+        target.kind === 'hub' ||
+        target.kind === 'decision' ||
+        target.kind === 'fact' ||
+        target.kind === 'task' ||
+        target.meta?.ruleIndex !== undefined ||
+        target.meta?.docUrl
+    );
+    const estimated = estimateExpandedCardDimensions(
+      target,
+      connCount,
+      inspectorTagPickerOpen,
+      hasImg,
+      hasCode,
+      hasActions
+    );
+    return {
+      width: estimated.width,
+      height: measuredExpandedHeight ?? estimated.height,
+    };
+  }, [expandedNodeId, baseNodeMap, adjacency, imageUrls, inspectorTagPickerOpen, measuredExpandedHeight]);
+
+  const nodesWithPos = useMemo(
+    () => resolveExpandedCardLayout(baseNodesWithPos, expandedNodeId, activeExpandedDims),
+    [baseNodesWithPos, expandedNodeId, activeExpandedDims]
+  );
+
+  const nodeMap = useMemo(
+    () => new Map(nodesWithPos.map((n) => [n.id, n])),
+    [nodesWithPos]
+  );
+
+  // Paint the expanded card last in SVG DOM order so it sits cleanly above siblings during transitions
+  const orderedNodesForRender = useMemo(() => {
+    if (!expandedNodeId) return nodesWithPos;
+    const rest: MemoryGraphNode[] = [];
+    let expanded: MemoryGraphNode | null = null;
+    for (const n of nodesWithPos) {
+      if (n.id === expandedNodeId) {
+        expanded = n;
+      } else {
+        rest.push(n);
+      }
+    }
+    return expanded ? [...rest, expanded] : nodesWithPos;
+  }, [nodesWithPos, expandedNodeId]);
+
+  // Measure the expanded card's natural zoom-independent inner height for exact SVG sizing
+  useEffect(() => {
+    if (!expandedNodeId) return;
+    const el = expandedContentRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const next = Math.max(140, Math.min(440, Math.ceil(el.offsetHeight) + 2));
+      setMeasuredExpandedHeight((prev) =>
+        prev !== null && Math.abs(prev - next) < 2 ? prev : next
+      );
+    };
+    syncHeight();
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [expandedNodeId, inspectorTagPickerOpen, knowledgeGraph.nodes]);
+
+  // Auto-fit card constellation cleanly on load or resize until user moves camera
+  useEffect(() => {
+    if (userMovedCameraRef.current || selectedNodeId) return;
+    const fit = computeMemoryGraphFit(baseNodesWithPos, viewport.width, viewport.height);
+    setZoom(fit.zoom);
+    setPan({ x: fit.panX, y: fit.panY });
+  }, [baseNodesWithPos, viewport.width, viewport.height, selectedNodeId]);
 
   const memoryCount = useMemo(
     () => nodesWithPos.filter((n) => n.isMemory).length,
@@ -931,26 +1071,26 @@ export function MemoryPanel() {
         setTableDrawerOpen(false);
       }
       const drawerStaysOpen = tableDrawerOpen && !willCloseDrawer;
-      const targetZoom = Math.max(zoom, 0.86);
-      const xOffset = viewport.width >= 760 ? (drawerStaysOpen ? 30 : -110) : 0;
-      const yOffset = viewport.height >= 480 ? -24 : 0;
+      const targetBase = baseNodeMap.get(node.id) ?? node;
+      const targetZoom = Math.max(zoom, 0.9);
+      const xOffset = viewport.width >= 760 && drawerStaysOpen ? 150 : 0;
       setPanAnimating(true);
       setZoom(targetZoom);
-      setPan({ x: -node.x * targetZoom + xOffset, y: -node.y * targetZoom + yOffset });
+      setPan({ x: -targetBase.x * targetZoom + xOffset, y: -targetBase.y * targetZoom });
       window.setTimeout(() => setPanAnimating(false), 380);
     },
-    [zoom, viewport.width, viewport.height, tableDrawerOpen]
+    [zoom, viewport.width, tableDrawerOpen, baseNodeMap]
   );
 
   const resetGraphView = useCallback(() => {
     userMovedCameraRef.current = false;
     setSelectedNodeId(null);
-    const fit = computeMemoryGraphFit(nodesWithPos, viewport.width, viewport.height);
+    const fit = computeMemoryGraphFit(baseNodesWithPos, viewport.width, viewport.height);
     setPanAnimating(true);
     setZoom(fit.zoom);
     setPan({ x: fit.panX, y: fit.panY });
     window.setTimeout(() => setPanAnimating(false), 380);
-  }, [nodesWithPos, viewport.width, viewport.height]);
+  }, [baseNodesWithPos, viewport.width, viewport.height]);
 
   const clearCustomLayout = useCallback(() => {
     userMovedCameraRef.current = false;
@@ -994,20 +1134,31 @@ export function MemoryPanel() {
 
   const handleNodePointerDown = (ev: React.PointerEvent, node: MemoryGraphNode) => {
     if (ev.button !== 0) return;
+    // Allow interactive controls inside expanded cards to handle clicks and inputs natively
+    const targetEl = ev.target as HTMLElement | null;
+    if (targetEl?.closest('button, input, textarea, a, [data-no-card-drag="true"]')) {
+      ev.stopPropagation();
+      return;
+    }
     ev.stopPropagation();
     svgRef.current?.setPointerCapture(ev.pointerId);
     userMovedCameraRef.current = true;
     setHoveredNodeId(null);
     setPanAnimating(false);
-    setSelectedNodeId(node.id);
+    const wasAlreadySelected = selectedNodeId === node.id && !addDrawerOpen;
+    if (!wasAlreadySelected) {
+      setSelectedNodeId(node.id);
+    }
     setAddDrawerOpen(false);
+    const baseNode = baseNodeMap.get(node.id) ?? node;
     dragStateRef.current = {
       mode: 'node',
       nodeId: node.id,
       startClientX: ev.clientX,
       startClientY: ev.clientY,
-      startX: node.x,
-      startY: node.y,
+      startX: baseNode.x,
+      startY: baseNode.y,
+      wasAlreadySelected,
       moved: false,
     };
   };
@@ -1021,6 +1172,9 @@ export function MemoryPanel() {
     if (!drag.moved && Math.hypot(dx, dy) >= threshold) {
       drag.moved = true;
       userMovedCameraRef.current = true;
+      if (drag.mode === 'node') {
+        setIsDraggingNode(true);
+      }
     }
     if (!drag.moved) return;
     if (drag.mode === 'pan') {
@@ -1040,8 +1194,13 @@ export function MemoryPanel() {
     const drag = dragStateRef.current;
     dragStateRef.current = null;
     setIsPanning(false);
-    if (drag?.mode === 'node' && drag.moved) {
-      schedulePersistLayout(nodeOverridesRef.current);
+    setIsDraggingNode(false);
+    if (drag?.mode === 'node') {
+      if (drag.moved) {
+        schedulePersistLayout(nodeOverridesRef.current);
+      } else if (drag.wasAlreadySelected) {
+        setSelectedNodeId(null);
+      }
     }
   };
 
@@ -1164,48 +1323,11 @@ export function MemoryPanel() {
     return set;
   }, [hoveredNodeId, selectedNodeId, adjacency]);
 
-  useEffect(() => {
-    const el = inspectorRef.current;
-    if (!el || !selectedNode || addDrawerOpen) return;
-    const syncInspector = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 40 && rect.height > 40) {
-        setInspectorSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
-      }
-    };
-    syncInspector();
-    const ro = new ResizeObserver(syncInspector);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [selectedNode?.id, addDrawerOpen, inspectorTagPickerOpen]);
-
-  const inspectorPos = useMemo(() => {
-    if (!selectedNode) return null;
-    return computeCardAttachedPopoverPosition({
-      nodeX: selectedNode.x,
-      nodeY: selectedNode.y,
-      nodeWidth: selectedNode.width,
-      nodeHeight: selectedNode.height,
-      zoom,
-      panX: pan.x,
-      panY: pan.y,
-      viewportWidth: viewport.width,
-      viewportHeight: viewport.height,
-      popoverWidth: Math.min(inspectorSize.width, Math.max(240, viewport.width - 24)),
-      popoverHeight: Math.min(inspectorSize.height, Math.max(180, viewport.height - 24)),
-      leftObstruction: tableDrawerOpen ? 324 : 0,
-    });
-  }, [
-    selectedNode,
-    zoom,
-    pan.x,
-    pan.y,
-    viewport.width,
-    viewport.height,
-    inspectorSize.width,
-    inspectorSize.height,
-    tableDrawerOpen,
-  ]);
+  const selectedAttachedPaths = useMemo(() => {
+    if (!selectedNode || !memory) return [];
+    if (selectedNode.kind === 'hub') return memory.taggedFiles ?? [];
+    return selectedNode.meta?.linkedFiles ?? [];
+  }, [selectedNode, memory]);
 
   if (!memory) {
     return (
@@ -1295,16 +1417,6 @@ export function MemoryPanel() {
       selectedNode.kind === 'decision' ||
       selectedNode.kind === 'fact' ||
       selectedNode.kind === 'task');
-
-  const selectedAttachedPaths = useMemo(() => {
-    if (!selectedNode) return [];
-    if (selectedNode.kind === 'hub') return memory.taggedFiles ?? [];
-    return selectedNode.meta?.linkedFiles ?? [];
-  }, [selectedNode, memory.taggedFiles]);
-
-  const selectedFileImageUrl = selectedNode?.meta?.filePath
-    ? imageUrls[selectedNode.meta.filePath.toLowerCase()]
-    : undefined;
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col bg-transparent overflow-hidden">
@@ -1656,6 +1768,8 @@ export function MemoryPanel() {
                   if (!src || !tgt) return null;
                   const pts = computeEdgeBorderPoints(src, tgt);
                   const pillW = Math.max(44, edge.relation.length * 6.5 + 14);
+                  // Hide midpoint pills on short wires so badges never clip behind card borders
+                  if (Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) < pillW + 12) return null;
                   return (
                     <g
                       key={`rel:${edge.id}`}
@@ -1686,9 +1800,10 @@ export function MemoryPanel() {
                   );
                 })}
 
-              {/* Rich Visual Cards (Actual Images, Code Cards, Provider Icons, Agent Badges) */}
-              {nodesWithPos.map((node) => {
+              {/* Rich Inline-Expandable Visual Cards (Actual Images, Code Cards, Provider Icons, Agent Badges) */}
+              {orderedNodesForRender.map((node) => {
                 const isSelected = selectedNodeId === node.id;
+                const isExpanded = isSelected && !addDrawerOpen;
                 const isHovered = hoveredNodeId === node.id;
                 const isHoverNeighbor = Boolean(
                   !isSelected && !isHovered && hoverNeighbors?.has(node.id)
@@ -1711,22 +1826,26 @@ export function MemoryPanel() {
 
                 const cardBg = isDropTarget
                   ? 'linear-gradient(180deg, rgba(24, 52, 86, 0.98) 0%, rgba(12, 30, 56, 0.98) 100%)'
-                  : isSelected
-                    ? 'linear-gradient(180deg, rgba(24, 42, 68, 0.98) 0%, rgba(12, 24, 44, 0.98) 100%)'
-                    : isHovered
-                      ? 'linear-gradient(180deg, rgba(25, 42, 68, 0.98) 0%, rgba(13, 25, 45, 0.98) 100%)'
-                      : isHoverNeighbor
-                        ? 'linear-gradient(180deg, rgba(20, 33, 54, 0.96) 0%, rgba(11, 20, 37, 0.97) 100%)'
-                        : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
+                  : isExpanded
+                    ? 'linear-gradient(180deg, rgba(20, 34, 58, 0.99) 0%, rgba(10, 20, 38, 0.99) 100%)'
+                    : isSelected
+                      ? 'linear-gradient(180deg, rgba(24, 42, 68, 0.98) 0%, rgba(12, 24, 44, 0.98) 100%)'
+                      : isHovered
+                        ? 'linear-gradient(180deg, rgba(25, 42, 68, 0.98) 0%, rgba(13, 25, 45, 0.98) 100%)'
+                        : isHoverNeighbor
+                          ? 'linear-gradient(180deg, rgba(20, 33, 54, 0.96) 0%, rgba(11, 20, 37, 0.97) 100%)'
+                          : 'linear-gradient(180deg, rgba(16, 27, 45, 0.95) 0%, rgba(9, 17, 31, 0.96) 100%)';
                 const cardShadow = isDropTarget
                   ? '0 0 0 2px var(--accent), 0 12px 30px rgba(0, 2, 12, 0.78)'
-                  : isSelected
-                    ? `0 0 0 1.6px ${node.color}, 0 10px 26px rgba(0, 2, 12, 0.72)`
-                    : isHovered
-                      ? `inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1.35px ${node.color}aa, 0 10px 24px rgba(0, 2, 12, 0.68)`
-                      : isHoverNeighbor
-                        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 0 0 1px rgba(125, 211, 252, 0.38), 0 6px 16px rgba(0, 2, 12, 0.56)'
-                        : 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 2, 12, 0.52)';
+                  : isExpanded
+                    ? `inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 1.6px ${node.color}, 0 18px 40px rgba(0, 2, 12, 0.82)`
+                    : isSelected
+                      ? `0 0 0 1.6px ${node.color}, 0 10px 26px rgba(0, 2, 12, 0.72)`
+                      : isHovered
+                        ? `inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1.35px ${node.color}aa, 0 10px 24px rgba(0, 2, 12, 0.68)`
+                        : isHoverNeighbor
+                          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 0 0 1px rgba(125, 211, 252, 0.38), 0 6px 16px rgba(0, 2, 12, 0.56)'
+                          : 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 2, 12, 0.52)';
                 const hoverLiftY = isHovered && !isSelected && !isDropTarget ? -2 : 0;
 
                 const onEnterCard = () => {
@@ -1741,9 +1860,9 @@ export function MemoryPanel() {
                     key={node.id}
                     data-mem-node={node.id}
                     data-mem-kind={node.kind}
+                    data-mem-expanded={isExpanded ? 'true' : 'false'}
                     data-mem-hovered={isHovered ? 'true' : 'false'}
                     data-mem-hover-neighbor={isHoverNeighbor ? 'true' : 'false'}
-                    transform={`translate(${node.x}, ${node.y + hoverLiftY})`}
                     onPointerDown={(ev) => handleNodePointerDown(ev, node)}
                     onPointerEnter={onEnterCard}
                     onPointerLeave={onLeaveCard}
@@ -1758,8 +1877,11 @@ export function MemoryPanel() {
                     }}
                     className="cursor-pointer"
                     style={{
+                      transform: `translate(${node.x}px, ${node.y + hoverLiftY}px)`,
                       opacity: dimmed ? (isHovered ? 0.92 : isHoverNeighbor ? 0.65 : 0.16) : 1,
-                      transition: 'opacity 180ms ease',
+                      transition: isDraggingNode
+                        ? 'opacity 180ms ease'
+                        : 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease',
                     }}
                   >
                     <foreignObject
@@ -1772,17 +1894,354 @@ export function MemoryPanel() {
                       <div
                         onPointerEnter={onEnterCard}
                         onPointerLeave={onLeaveCard}
+                        onWheel={isExpanded ? (ev) => ev.stopPropagation() : undefined}
                         style={{
                           width: node.width,
                           height: node.height,
                           background: cardBg,
                           boxShadow: cardShadow,
-                          borderRadius: 'var(--radius-sm)',
+                          borderRadius: isExpanded ? 'var(--radius-md)' : 'var(--radius-sm)',
                           transition: 'box-shadow 160ms ease, background 160ms ease',
                         }}
-                        className="w-full h-full overflow-hidden flex flex-col justify-between p-2 text-[var(--foreground)] select-none"
+                        className={
+                          isExpanded
+                            ? 'w-full h-full overflow-y-auto hairline-scroll text-[var(--foreground)] select-none'
+                            : 'w-full h-full overflow-hidden flex flex-col justify-between p-2 text-[var(--foreground)] select-none'
+                        }
                       >
-                        {isImage ? (
+                        {isExpanded ? (
+                          <div
+                            ref={expandedContentRef}
+                            className="p-3 text-xs space-y-2.5 text-[var(--foreground)]"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--radius-xs)] glass-well text-[10px] font-medium text-[var(--foreground)]">
+                                    <MemoryNodeGlyph node={node} imageUrl={cardImgUrl} size={11} />
+                                    <span>
+                                      {node.kind === 'file' && node.meta?.fileKind === 'image'
+                                        ? 'Tagged Image'
+                                        : MEMORY_KIND_META[node.kind].label}
+                                    </span>
+                                  </span>
+                                  {node.meta?.gitCode && (
+                                    <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-amber-500/20 text-amber-300 font-mono text-[9.5px]">
+                                      Git {node.meta.gitCode}
+                                    </span>
+                                  )}
+                                  {node.meta?.factStale && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-amber-500/15 text-amber-300 text-[9.5px]">
+                                      <AlertTriangle size={10} />
+                                      <span>Needs review</span>
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-semibold text-[12.5px] text-[var(--foreground)] leading-snug break-words">
+                                  {node.fullTitle}
+                                </div>
+                                <div className="text-[10px] text-[var(--muted-foreground)] truncate">
+                                  {node.subtitle}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label="Collapse card"
+                                title="Collapse card"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  setSelectedNodeId(null);
+                                }}
+                                className="h-6 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0"
+                              >
+                                <ChevronUp size={13} />
+                              </button>
+                            </div>
+
+                            {isImage && cardImgUrl && (
+                              <button
+                                type="button"
+                                title="Open full image in Viewer"
+                                onClick={() => {
+                                  if (!node.meta?.filePath) return;
+                                  openPanel('editor');
+                                  void openMediaOrFile(node.meta.filePath, false);
+                                }}
+                                className="w-full h-[88px] rounded-[var(--radius-sm)] overflow-hidden bg-black/55 shadow-[0_6px_18px_rgba(0,0,0,0.45)] block hover:brightness-110 transition-all"
+                              >
+                                <img
+                                  src={cardImgUrl}
+                                  alt={node.fullTitle}
+                                  draggable={false}
+                                  className="w-full h-full object-contain"
+                                />
+                              </button>
+                            )}
+
+                            {node.kind === 'file' && node.meta?.codeSnippet ? (
+                              <pre
+                                data-no-card-drag="true"
+                                onWheel={(ev) => ev.stopPropagation()}
+                                className="p-2 rounded-[var(--radius-xs)] bg-black/45 font-mono text-[10px] text-sky-100/85 overflow-x-auto whitespace-pre leading-relaxed max-h-20 hairline-scroll select-text"
+                              >
+                                {node.meta.codeSnippet}
+                              </pre>
+                            ) : (
+                              node.detail !== node.fullTitle && (
+                                <p
+                                  data-no-card-drag="true"
+                                  onWheel={(ev) => ev.stopPropagation()}
+                                  className="text-[10.5px] text-foreground/80 leading-relaxed whitespace-pre-wrap max-h-24 overflow-y-auto hairline-scroll select-text"
+                                >
+                                  {node.detail}
+                                </p>
+                              )
+                            )}
+
+                            {node.kind === 'file' && (node.meta?.editors?.length ?? 0) > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+                                  Edited &amp; Touched By
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {node.meta!.editors!.map((ed) => (
+                                    <button
+                                      key={ed.actorId}
+                                      type="button"
+                                      onClick={() => {
+                                        const target = nodeMap.get(ed.actorId);
+                                        if (target) focusNodeInGraph(target);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-pill text-[10px] text-[var(--foreground)] hover:brightness-110"
+                                    >
+                                      {ed.kind === 'agent' ? (
+                                        <Bot size={10} className="text-pink-300 shrink-0" />
+                                      ) : (
+                                        <ProviderIcon providerId={ed.providerId} size={10} />
+                                      )}
+                                      <span className="text-[9.5px] text-[var(--accent)]">
+                                        {ed.action}:
+                                      </span>
+                                      <span>{ed.label}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {(inspectorTagPickerOpen && canAttachFilesToSelected) ||
+                            selectedConnections.length > 0 ? (
+                              <div
+                                data-no-card-drag="true"
+                                onWheel={(ev) => ev.stopPropagation()}
+                                className="space-y-1.5"
+                              >
+                                <div className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+                                  {inspectorTagPickerOpen && canAttachFilesToSelected
+                                    ? 'Attach Files or Images'
+                                    : `Interconnected (${selectedConnections.length})`}
+                                </div>
+                                {inspectorTagPickerOpen && canAttachFilesToSelected ? (
+                                  <WorkspaceFileMultiPicker
+                                    allPaths={workspaceFilePaths}
+                                    selectedPaths={selectedAttachedPaths}
+                                    imageUrls={imageUrls}
+                                    rootPath={rootPath}
+                                    onBrowseDisk={(paths) => {
+                                      for (const fp of paths) {
+                                        void attachFileToMemoryNode(node.id, fp);
+                                      }
+                                    }}
+                                    onToggle={(fp) => {
+                                      const exists = selectedAttachedPaths.some(
+                                        (p) => p.toLowerCase() === fp.toLowerCase()
+                                      );
+                                      if (exists) {
+                                        void detachFileFromMemoryNode(node.id, fp);
+                                      } else {
+                                        void attachFileToMemoryNode(node.id, fp);
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto hairline-scroll pr-0.5">
+                                    {selectedConnections.map(({ node: nb, relation }) => {
+                                      const nbImg = nb.meta?.filePath
+                                        ? imageUrls[nb.meta.filePath.toLowerCase()]
+                                        : undefined;
+                                      return (
+                                        <button
+                                          key={nb.id}
+                                          type="button"
+                                          onClick={() => focusNodeInGraph(nb)}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] glass-well hover:bg-white/[0.08] text-[10px] text-[var(--foreground)] max-w-[190px]"
+                                        >
+                                          {nb.kind === 'model' ? (
+                                            <ProviderIcon
+                                              providerId={nb.meta?.providerId || 'custom'}
+                                              size={10}
+                                            />
+                                          ) : nb.kind === 'file' &&
+                                            nb.meta?.fileKind === 'image' &&
+                                            nbImg ? (
+                                            <img
+                                              src={nbImg}
+                                              alt={nb.label}
+                                              className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0"
+                                            />
+                                          ) : (
+                                            <span
+                                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                                              style={{ backgroundColor: nb.color }}
+                                            />
+                                          )}
+                                          {relation !== 'context' && (
+                                            <span className="text-[9px] text-[var(--accent)] shrink-0">
+                                              {relation}:
+                                            </span>
+                                          )}
+                                          <span className="truncate">{nb.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+
+                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {node.meta?.filePath && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    openPanel('editor');
+                                    void openMediaOrFile(node.meta!.filePath!, false);
+                                  }}
+                                  className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[10.5px] text-[var(--accent)] inline-flex items-center gap-1"
+                                >
+                                  {node.meta.fileKind === 'image' ? (
+                                    <ImageIcon size={10.5} />
+                                  ) : (
+                                    <FileCode2 size={10.5} />
+                                  )}
+                                  <span>
+                                    {node.meta.fileKind === 'image'
+                                      ? 'Open Image'
+                                      : 'Open in Editor'}
+                                  </span>
+                                </button>
+                              )}
+                              {canAttachFilesToSelected && (
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectorTagPickerOpen((o) => !o)}
+                                  className={`h-6 px-2 rounded-[var(--radius-sm)] text-[10.5px] inline-flex items-center gap-1 ${
+                                    inspectorTagPickerOpen
+                                      ? 'glass-gem font-medium'
+                                      : 'glass-pill text-[var(--foreground)]'
+                                  }`}
+                                >
+                                  <Paperclip size={10.5} />
+                                  <span>Tag File</span>
+                                </button>
+                              )}
+                              {node.meta?.taskId && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void toggleMemoryTaskDone(node.meta!.taskId!)}
+                                    className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[10.5px] text-[var(--foreground)] inline-flex items-center gap-1"
+                                  >
+                                    {node.meta.taskStatus === 'done' ? (
+                                      <Circle size={10.5} />
+                                    ) : (
+                                      <CheckCircle2 size={10.5} className="text-[var(--success)]" />
+                                    )}
+                                    <span>
+                                      {node.meta.taskStatus === 'done' ? 'Reopen' : 'Done'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void deleteMemoryTask(node.meta!.taskId!);
+                                      setSelectedNodeId(null);
+                                    }}
+                                    className="h-6 px-2 rounded-[var(--radius-sm)] glass-well text-[10.5px] text-[var(--error)]"
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              )}
+                              {node.meta?.factId && (
+                                <>
+                                  {node.meta.factStale && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void verifyPinnedFact(node.meta!.factId!)}
+                                      className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[10.5px] text-[var(--success)] inline-flex items-center gap-1"
+                                    >
+                                      <AlertTriangle size={10.5} />
+                                      <span>Verify</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void removePinnedFact(node.meta!.factId!);
+                                      setSelectedNodeId(null);
+                                    }}
+                                    className="h-6 px-2 rounded-[var(--radius-sm)] glass-well text-[10.5px] text-[var(--error)]"
+                                  >
+                                    Remove
+                                  </button>
+                                </>
+                              )}
+                              {node.meta?.decisionId && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveDecision(node.meta!.decisionId!)}
+                                  className="h-6 px-2 rounded-[var(--radius-sm)] glass-well text-[10.5px] text-[var(--error)]"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                              {node.meta?.ruleIndex !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveRule(node.meta!.ruleIndex!)}
+                                  className="h-6 px-2 rounded-[var(--radius-sm)] glass-well text-[10.5px] text-[var(--error)]"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                              {node.kind === 'hub' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAddKind('overview');
+                                    setAddDrawerOpen(true);
+                                  }}
+                                  className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[10.5px] text-[var(--accent)] inline-flex items-center gap-1"
+                                >
+                                  <Layers size={10.5} />
+                                  <span>Edit Overview</span>
+                                </button>
+                              )}
+                              {node.meta?.docUrl && (
+                                <a
+                                  href={node.meta.docUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="h-6 px-2 rounded-[var(--radius-sm)] glass-pill text-[10.5px] text-[var(--accent)] inline-flex items-center gap-1"
+                                >
+                                  <ExternalLink size={10.5} />
+                                  <span>Open URL</span>
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ) : isImage ? (
                           <>
                             <div className="relative w-full h-[62px] rounded-[4px] overflow-hidden bg-black/60 flex items-center justify-center shrink-0">
                               {cardImgUrl ? (
@@ -1814,17 +2273,22 @@ export function MemoryPanel() {
                               <div className="text-[10.5px] font-medium leading-tight truncate text-[var(--foreground)]">
                                 {node.label}
                               </div>
-                              <div className="mt-0.5 flex items-center gap-1 min-w-0 text-[9.5px] text-[var(--muted-foreground)]">
-                                {primaryEditor ? (
-                                  primaryEditor.kind === 'agent' ? (
-                                    <Bot size={9.5} className="text-pink-300 shrink-0" />
+                              <div className="mt-0.5 flex items-center justify-between gap-1 min-w-0 text-[9.5px] text-[var(--muted-foreground)]">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  {primaryEditor ? (
+                                    primaryEditor.kind === 'agent' ? (
+                                      <Bot size={9.5} className="text-pink-300 shrink-0" />
+                                    ) : (
+                                      <ProviderIcon providerId={primaryEditor.providerId} size={10} />
+                                    )
                                   ) : (
-                                    <ProviderIcon providerId={primaryEditor.providerId} size={10} />
-                                  )
-                                ) : (
-                                  <Paperclip size={9} className="text-sky-300 shrink-0" />
+                                    <Paperclip size={9} className="text-sky-300 shrink-0" />
+                                  )}
+                                  <span className="truncate">{node.subtitle}</span>
+                                </div>
+                                {isHovered && (
+                                  <ChevronDown size={10} className="text-sky-300/80 shrink-0" />
                                 )}
-                                <span className="truncate">{node.subtitle}</span>
                               </div>
                             </div>
                           </>
@@ -1856,17 +2320,22 @@ export function MemoryPanel() {
                                 {node.meta.codeSnippet.split('\n')[0]}
                               </div>
                             )}
-                            <div className="flex items-center gap-1 min-w-0 text-[9.5px] text-[var(--muted-foreground)]">
-                              {primaryEditor ? (
-                                primaryEditor.kind === 'agent' ? (
-                                  <Bot size={9.5} className="text-pink-300 shrink-0" />
+                            <div className="flex items-center justify-between gap-1 min-w-0 text-[9.5px] text-[var(--muted-foreground)]">
+                              <div className="flex items-center gap-1 min-w-0">
+                                {primaryEditor ? (
+                                  primaryEditor.kind === 'agent' ? (
+                                    <Bot size={9.5} className="text-pink-300 shrink-0" />
+                                  ) : (
+                                    <ProviderIcon providerId={primaryEditor.providerId} size={10} />
+                                  )
                                 ) : (
-                                  <ProviderIcon providerId={primaryEditor.providerId} size={10} />
-                                )
-                              ) : (
-                                <FileCode2 size={9.5} className="text-sky-300 shrink-0" />
+                                  <FileCode2 size={9.5} className="text-sky-300 shrink-0" />
+                                )}
+                                <span className="truncate">{node.subtitle}</span>
+                              </div>
+                              {isHovered && (
+                                <ChevronDown size={10} className="text-sky-300/80 shrink-0" />
                               )}
-                              <span className="truncate">{node.subtitle}</span>
                             </div>
                           </>
                         ) : node.kind === 'model' ? (
@@ -1882,6 +2351,9 @@ export function MemoryPanel() {
                                 {node.subtitle}
                               </div>
                             </div>
+                            {isHovered && (
+                              <ChevronDown size={11} className="text-sky-300/80 shrink-0" />
+                            )}
                           </div>
                         ) : node.kind === 'agent' ? (
                           <div className="flex items-center gap-2 h-full min-w-0">
@@ -1902,6 +2374,9 @@ export function MemoryPanel() {
                                 <span className="truncate">{node.subtitle}</span>
                               </div>
                             </div>
+                            {isHovered && (
+                              <ChevronDown size={11} className="text-sky-300/80 shrink-0" />
+                            )}
                           </div>
                         ) : node.kind === 'hub' ? (
                           <div className="flex items-center gap-2.5 h-full min-w-0 px-0.5">
@@ -1914,6 +2389,9 @@ export function MemoryPanel() {
                                 {memoryCount} memories | {fileCount} files
                               </div>
                             </div>
+                            {isHovered && (
+                              <ChevronDown size={11} className="text-sky-300/80 shrink-0" />
+                            )}
                           </div>
                         ) : (
                           <>
@@ -1934,12 +2412,17 @@ export function MemoryPanel() {
                                   {node.meta?.modelName || MEMORY_KIND_META[node.kind].short}
                                 </span>
                               </div>
-                              {(node.meta?.linkedFiles?.length ?? 0) > 0 && (
-                                <span className="inline-flex items-center gap-0.5 px-1 rounded-[3px] bg-white/[0.06] text-[9px] text-sky-300 shrink-0">
-                                  <Paperclip size={8.5} />
-                                  <span>{node.meta!.linkedFiles!.length}</span>
-                                </span>
-                              )}
+                              <div className="flex items-center gap-1 shrink-0">
+                                {(node.meta?.linkedFiles?.length ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 px-1 rounded-[3px] bg-white/[0.06] text-[9px] text-sky-300">
+                                    <Paperclip size={8.5} />
+                                    <span>{node.meta!.linkedFiles!.length}</span>
+                                  </span>
+                                )}
+                                {isHovered && (
+                                  <ChevronDown size={10} className="text-sky-300/80" />
+                                )}
+                              </div>
                             </div>
                           </>
                         )}
@@ -2138,321 +2621,6 @@ export function MemoryPanel() {
                 </span>
               </div>
             </aside>
-          )}
-
-          {/* Dynamic Card-Following Floating Inspector (Anchors Beside Selected Card) */}
-          {selectedNode && inspectorPos && !addDrawerOpen && (
-            <div
-              ref={inspectorRef}
-              data-memory-inspector="true"
-              data-inspector-placement={inspectorPos.placement}
-              style={{
-                left: inspectorPos.left,
-                top: inspectorPos.top,
-                transition: panAnimating
-                  ? 'left 340ms cubic-bezier(0.16, 1, 0.3, 1), top 340ms cubic-bezier(0.16, 1, 0.3, 1)'
-                  : 'none',
-              }}
-              className="absolute z-[15] w-[336px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] overflow-y-auto hairline-scroll rounded-[var(--radius-md)] glass-popover p-3.5 text-xs space-y-2.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--radius-xs)] glass-well text-[10.5px] font-medium text-[var(--foreground)]">
-                      <MemoryNodeGlyph node={selectedNode} imageUrl={selectedFileImageUrl} size={12} />
-                      <span>
-                        {selectedNode.kind === 'file' && selectedNode.meta?.fileKind === 'image'
-                          ? 'Tagged Image'
-                          : MEMORY_KIND_META[selectedNode.kind].label}
-                      </span>
-                    </span>
-                    {selectedNode.meta?.gitCode && (
-                      <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-amber-500/20 text-amber-300 font-mono text-[10px]">
-                        Git {selectedNode.meta.gitCode}
-                      </span>
-                    )}
-                    {selectedNode.meta?.factStale && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-amber-500/15 text-amber-300 text-[10px]">
-                        <AlertTriangle size={10} />
-                        <span>Needs review</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="font-semibold text-[13px] text-[var(--foreground)] leading-snug">
-                    {selectedNode.fullTitle}
-                  </div>
-                  <div className="text-[10.5px] text-[var(--muted-foreground)] truncate">
-                    {selectedNode.subtitle}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Close inspector"
-                  onClick={() => setSelectedNodeId(null)}
-                  className="h-6 w-6 rounded flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-white/[0.08] shrink-0"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-
-              {selectedNode.kind === 'file' &&
-                selectedNode.meta?.fileKind === 'image' &&
-                selectedFileImageUrl && (
-                  <button
-                    type="button"
-                    title="Open full image in Viewer"
-                    onClick={() => {
-                      if (!selectedNode.meta?.filePath) return;
-                      openPanel('editor');
-                      void openMediaOrFile(selectedNode.meta.filePath, false);
-                    }}
-                    className="w-full h-[96px] rounded-[var(--radius-sm)] overflow-hidden bg-black/55 shadow-[0_6px_18px_rgba(0,0,0,0.45)] block hover:brightness-110 transition-all"
-                  >
-                    <img
-                      src={selectedFileImageUrl}
-                      alt={selectedNode.fullTitle}
-                      className="w-full h-full object-contain"
-                    />
-                  </button>
-                )}
-
-              {selectedNode.kind === 'file' && selectedNode.meta?.codeSnippet ? (
-                <pre className="p-2 rounded-[var(--radius-xs)] bg-black/45 font-mono text-[10.5px] text-sky-100/85 overflow-x-auto whitespace-pre leading-relaxed max-h-20">
-                  {selectedNode.meta.codeSnippet}
-                </pre>
-              ) : (
-                selectedNode.detail !== selectedNode.fullTitle && (
-                  <p className="text-[11px] text-foreground/80 leading-relaxed whitespace-pre-wrap max-h-24 overflow-y-auto hairline-scroll">
-                    {selectedNode.detail}
-                  </p>
-                )
-              )}
-
-              {selectedNode.kind === 'file' && (selectedNode.meta?.editors?.length ?? 0) > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
-                    Edited &amp; Touched By
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedNode.meta!.editors!.map((ed) => (
-                      <button
-                        key={ed.actorId}
-                        type="button"
-                        onClick={() => {
-                          const target = nodeMap.get(ed.actorId);
-                          if (target) focusNodeInGraph(target);
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] glass-pill text-[10.5px] text-[var(--foreground)] hover:brightness-110"
-                      >
-                        {ed.kind === 'agent' ? (
-                          <Bot size={10} className="text-pink-300 shrink-0" />
-                        ) : (
-                          <ProviderIcon providerId={ed.providerId} size={11} />
-                        )}
-                        <span className="text-[10px] text-[var(--accent)]">{ed.action}:</span>
-                        <span>{ed.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
-                  {inspectorTagPickerOpen
-                    ? 'Attach Files or Images'
-                    : `Interconnected (${selectedConnections.length})`}
-                </div>
-                {inspectorTagPickerOpen && canAttachFilesToSelected ? (
-                  <WorkspaceFileMultiPicker
-                    allPaths={workspaceFilePaths}
-                    selectedPaths={selectedAttachedPaths}
-                    imageUrls={imageUrls}
-                    rootPath={rootPath}
-                    onBrowseDisk={(paths) => {
-                      for (const fp of paths) {
-                        void attachFileToMemoryNode(selectedNode.id, fp);
-                      }
-                    }}
-                    onToggle={(fp) => {
-                      const exists = selectedAttachedPaths.some(
-                        (p) => p.toLowerCase() === fp.toLowerCase()
-                      );
-                      if (exists) {
-                        void detachFileFromMemoryNode(selectedNode.id, fp);
-                      } else {
-                        void attachFileToMemoryNode(selectedNode.id, fp);
-                      }
-                    }}
-                  />
-                ) : (
-                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto hairline-scroll">
-                    {selectedConnections.slice(0, 10).map(({ node: nb, relation }) => {
-                      const nbImg = nb.meta?.filePath
-                        ? imageUrls[nb.meta.filePath.toLowerCase()]
-                        : undefined;
-                      return (
-                        <button
-                          key={nb.id}
-                          type="button"
-                          onClick={() => focusNodeInGraph(nb)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] glass-well hover:bg-white/[0.08] text-[10.5px] text-[var(--foreground)] max-w-[200px]"
-                        >
-                          {nb.kind === 'model' ? (
-                            <ProviderIcon providerId={nb.meta?.providerId || 'custom'} size={10} />
-                          ) : nb.kind === 'file' && nb.meta?.fileKind === 'image' && nbImg ? (
-                            <img
-                              src={nbImg}
-                              alt={nb.label}
-                              className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0"
-                            />
-                          ) : (
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: nb.color }}
-                            />
-                          )}
-                          {relation !== 'context' && (
-                            <span className="text-[9.5px] text-[var(--accent)] shrink-0">
-                              {relation}:
-                            </span>
-                          )}
-                          <span className="truncate">{nb.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                {selectedNode.meta?.filePath && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openPanel('editor');
-                      void openMediaOrFile(selectedNode.meta!.filePath!, false);
-                    }}
-                    className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--accent)] inline-flex items-center gap-1"
-                  >
-                    {selectedNode.meta.fileKind === 'image' ? (
-                      <ImageIcon size={11} />
-                    ) : (
-                      <FileCode2 size={11} />
-                    )}
-                    <span>
-                      {selectedNode.meta.fileKind === 'image' ? 'Open Image' : 'Open in Editor'}
-                    </span>
-                  </button>
-                )}
-                {canAttachFilesToSelected && (
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTagPickerOpen((o) => !o)}
-                    className={`h-7 px-2.5 rounded-[var(--radius-sm)] text-[11px] inline-flex items-center gap-1 ${
-                      inspectorTagPickerOpen ? 'glass-gem font-medium' : 'glass-pill text-[var(--foreground)]'
-                    }`}
-                  >
-                    <Paperclip size={11} />
-                    <span>Tag File</span>
-                  </button>
-                )}
-                {selectedNode.meta?.taskId && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void toggleMemoryTaskDone(selectedNode.meta!.taskId!)}
-                      className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--foreground)] inline-flex items-center gap-1"
-                    >
-                      {selectedNode.meta.taskStatus === 'done' ? (
-                        <Circle size={11} />
-                      ) : (
-                        <CheckCircle2 size={11} className="text-[var(--success)]" />
-                      )}
-                      <span>
-                        {selectedNode.meta.taskStatus === 'done' ? 'Reopen' : 'Done'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void deleteMemoryTask(selectedNode.meta!.taskId!);
-                        setSelectedNodeId(null);
-                      }}
-                      className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-well text-[11px] text-[var(--error)]"
-                    >
-                      Delete
-                    </button>
-                  </>
-                )}
-                {selectedNode.meta?.factId && (
-                  <>
-                    {selectedNode.meta.factStale && (
-                      <button
-                        type="button"
-                        onClick={() => void verifyPinnedFact(selectedNode.meta!.factId!)}
-                        className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--success)] inline-flex items-center gap-1"
-                      >
-                        <AlertTriangle size={11} />
-                        <span>Verify</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void removePinnedFact(selectedNode.meta!.factId!);
-                        setSelectedNodeId(null);
-                      }}
-                      className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-well text-[11px] text-[var(--error)]"
-                    >
-                      Remove
-                    </button>
-                  </>
-                )}
-                {selectedNode.meta?.decisionId && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveDecision(selectedNode.meta!.decisionId!)}
-                    className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-well text-[11px] text-[var(--error)]"
-                  >
-                    Remove
-                  </button>
-                )}
-                {selectedNode.meta?.ruleIndex !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveRule(selectedNode.meta!.ruleIndex!)}
-                    className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-well text-[11px] text-[var(--error)]"
-                  >
-                    Remove
-                  </button>
-                )}
-                {selectedNode.kind === 'hub' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddKind('overview');
-                      setAddDrawerOpen(true);
-                    }}
-                    className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--accent)] inline-flex items-center gap-1"
-                  >
-                    <Layers size={11} />
-                    <span>Edit Overview</span>
-                  </button>
-                )}
-                {selectedNode.meta?.docUrl && (
-                  <a
-                    href={selectedNode.meta.docUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-7 px-2.5 rounded-[var(--radius-sm)] glass-pill text-[11px] text-[var(--accent)] inline-flex items-center gap-1"
-                  >
-                    <ExternalLink size={11} />
-                    <span>Open URL</span>
-                  </a>
-                )}
-              </div>
-            </div>
           )}
 
           {/* Unified Floating Right Drawer: Tag Files & Add Memory (0px Layout Shift) */}

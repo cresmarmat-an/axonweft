@@ -1239,6 +1239,36 @@ svg.react-flow__connectionline {
   }
 }
 
+.cq-skeleton-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: center;
+}
+
+.cq-skeleton-card-2,
+.cq-skeleton-card-3 {
+  display: none;
+}
+
+@container panel (min-width: 440px) {
+  .cq-skeleton-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cq-skeleton-card-2 {
+    display: flex;
+  }
+}
+
+@container panel (min-width: 680px) {
+  .cq-skeleton-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cq-skeleton-card-3 {
+    display: block;
+  }
+}
+
 @keyframes memory-wire-flow {
   from {
     stroke-dashoffset: 24;
@@ -1251,6 +1281,47 @@ svg.react-flow__connectionline {
 .memory-wire-active {
   stroke-dasharray: 7 5;
   animation: memory-wire-flow 1.35s linear infinite;
+}
+
+@keyframes axonSkeletonShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/*
+    Pure-depth glass shimmer primitive using GPU-composited translateX on an
+    overlay pseudo-element so loading skeletons never trigger paint storms or
+    render 1px outline borders.
+*/
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--foreground) 7%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+.skeleton-shimmer-subtle {
+  background-color: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    105deg,
+    transparent 18%,
+    color-mix(in srgb, var(--accent) 12%, rgba(255, 255, 255, 0.14)) 50%,
+    transparent 82%
+  );
+  animation: axonSkeletonShimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1266,5 +1337,10 @@ svg.react-flow__connectionline {
   .memory-wire-active {
     animation: none !important;
     transition: none !important;
+  }
+
+  .skeleton-shimmer::after {
+    animation: none !important;
+    display: none;
   }
 }
