@@ -1108,7 +1108,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
   initialized: false,
   loadingWorkspace: Boolean(initialResumeFolder),
   loadingWorkspacePath: initialResumeFolder,
-  appVersion: '0.4.3',
+  appVersion: '0.4.4',
   updateState: INITIAL_UPDATE_STATE,
   globalConfig: null,
   appearance: DEFAULT_APPEARANCE,
@@ -1248,7 +1248,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       const [globalConfig, trustedFolders, appVersion] = await Promise.all([
         tauriApi.getGlobalConfig(),
         tauriApi.listTrustedFolders(),
-        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.3') : Promise.resolve('0.4.3'),
+        isTauriRuntime() ? tauriApi.getAppVersion().catch(() => '0.4.4') : Promise.resolve('0.4.4'),
       ]);
       if (globalConfig.layoutJson) {
         setCachedLayoutSnapshot(globalConfig.layoutJson);
